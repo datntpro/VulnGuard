@@ -66,6 +66,7 @@ def get_settings(user: User = Depends(current_user)):
     if user.role == UserRole.ADMIN:
         from scanner.pentest.settings import pentest_settings as ps
         out["policy"] = pol
+        out["policy_dropped"] = ai_policy.policy_dropped(cfg)   # field / mục allowlist đã lưu bị bỏ khi làm sạch
         out["advanced"] = {"pentest_models": {"planner": ps.llm_planner_model, "executor": ps.llm_executor_model,
                                               "summarizer": ps.llm_summarizer_model}}
     return out

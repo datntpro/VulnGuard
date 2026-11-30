@@ -279,6 +279,7 @@
     const q = p.org_quota || {};
     setVal('aiu-p-usd', q.usd_per_user_month == null ? '' : q.usd_per_user_month); setVal('aiu-p-rpm', q.rpm_per_user == null ? '' : q.rpm_per_user);
     setVal('aiu-p-sched', p.scheduled_jobs_credential || 'org'); setVal('aiu-p-baseurl', p.custom_base_url || 'admin_only');
+    renderPolicyDropped(d.policy_dropped);
     setVal('aiu-route-cw', (h.tasks && h.tasks.coworker) || 'local');
     S.azMap = Object.entries(p.azure_deployment_models || {}).map(([k, m]) => { const i = k.indexOf('/'); return { res: k.slice(0, i), dep: k.slice(i + 1), model: m }; });
     renderAzMap();
@@ -527,6 +528,19 @@
     }).join('') || `<tr><td colspan="4">—</td></tr>`);
   }
   function renderPolicyBits() { if (isAdmin() && (S.ukeys || S.usage)) renderAdminTables(); }
+
+  /* ── Cảnh báo các field / mục allowlist đã lưu bị bỏ khi làm sạch policy (admin biết 1 mục đã bị lờ đi) ── */
+  function renderPolicyDropped(rep) {
+    const el = $('aiu-policy-dropped'); if (!el) return;
+    const fields = (rep && rep.dropped_fields) || [];
+    const entries = (rep && rep.dropped_allowlist) || [];
+    if (!fields.length && !entries.length) { el.classList.add('aiu-hide'); el.textContent = ''; return; }
+    const parts = [];
+    if (entries.length) parts.push(t('policyDroppedAllow', { n: entries.length }) + ' ' + entries.map(esc).join(', '));
+    if (fields.length) parts.push(t('policyDroppedFields', { n: fields.length }) + ' ' + fields.map(esc).join(', '));
+    el.innerHTML = parts.join('<br>');
+    el.classList.remove('aiu-hide');
+  }
 
   /* ── Azure OpenAI: ánh xạ deployment → model thật (policy.azure_deployment_models, ADMIN) ── */
   const AZ_KEY = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;

@@ -100,6 +100,8 @@
  "s4sub": "Khoá riêng của bạn, dùng cho phân tích và pentest do BẠN khởi chạy. Chỉ bạn dùng được; admin chỉ thấy đã có khoá hay chưa.",
  "policyNote": "Chính sách tổ chức: {byok} · Provider cho phép: {prov} · Khi không có khoá riêng: {fb}.",
  "policyNoteNA": "Chính sách tổ chức chưa khả dụng.",
+ "policyDroppedAllow": "{n} mục allowlist base URL đã lưu không hợp lệ và bị bỏ qua:",
+ "policyDroppedFields": "{n} field policy đã lưu không hợp lệ và đã đặt lại mặc định:",
  "polByok.allowed": "được tự dùng khoá riêng",
  "polByok.required": "bắt buộc dùng khoá riêng",
  "polByok.off": "không dùng khoá riêng",
