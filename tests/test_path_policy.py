@@ -219,10 +219,11 @@ def fa(monkeypatch, root):
     return root
 
 
-def test_fa_disabled_by_default_404():
-    assert Settings_default() is False
+def test_fa_enabled_by_default_200():
+    # D-8 đảo lại (#165): UI + WebSocket streaming đã xong → File Assistant bật mặc định.
+    assert Settings_default() is True
     c, h = _client(UserRole.ADMIN)
-    assert c.get("/api/file-assistant/health", headers=h).status_code == 404
+    assert c.get("/api/file-assistant/health", headers=h).status_code == 200
 
 
 def Settings_default():
