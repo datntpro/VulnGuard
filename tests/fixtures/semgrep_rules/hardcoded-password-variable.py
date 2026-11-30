@@ -10,3 +10,12 @@ GOOGLE_TOKEN_URL = "https://oauth2.googleapis.com/token"
 password = "short"
 # ok: hardcoded-password-variable
 PASSWORD_HELP = "at least ten characters please"
+# field-name / header-name constants hold a NAME, not a secret — must not be flagged
+# ok: hardcoded-password-variable
+TOKEN_HEADER = "Authorization"
+# ok: hardcoded-password-variable
+PASSWORD_FIELD = "password_hash"
+# ok: hardcoded-password-variable
+SECRET_NAME = "db-prod-credentials"
+# ok: hardcoded-password-variable
+API_KEY_HEADER = "X-Api-Key"
