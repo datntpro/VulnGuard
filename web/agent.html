@@ -407,7 +407,7 @@ function renderTranscript() {
 
 function renderConfirm(pending) {
   const p = pending.preview || {};
-  const risky = !!pending.requires_explicit;
+  const risky = !!pending.risky;      // chỉ hộp đỏ "Risky action" cho pending THẬT SỰ rủi ro; cloud pending thường vẫn phải duyệt tay qua requires_explicit
   const T = window.VGRoute.t;
   const card = el("confirm" + (risky ? " risky" : ""));
   if (pending.kind === "sensitive_exec") {
