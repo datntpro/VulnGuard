@@ -5,3 +5,5 @@ pytest>=8.0
 bandit>=1.7
 playwright>=1.40
 dnslib>=0.9.26   # P2-3: test DNS allow-list của egress gateway (docker/pentest-egress)
+cmarkgfm>=2024.1.14   # #98: đối chiếu md_inline với cmark-gfm thật (test_pentest_report autolink)
+cvss>=3.1   # #98: đối chiếu score_cvss4 với thư viện tham chiếu (test_finding_schema)
