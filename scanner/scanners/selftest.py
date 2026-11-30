@@ -24,6 +24,25 @@ from typing import Callable, List, Tuple
 # (tên check, mô tả lỗi, số finding tối thiểu hoặc None cho check phiên bản)
 Result = Tuple[str, str, str]  # (name, status, detail)
 
+# MANIFEST rule bundled semgrep (danh sách rule id CHÍNH XÁC). Smoke đối chiếu rule trong file với manifest
+# này (không đếm theo số rule có trong file) → xoá/đổi 1 bundled rule làm smoke ĐỎ thay vì vẫn "N/N".
+# Khi cố ý thêm/bớt rule: cập nhật manifest cùng lúc (test_scanner_smoke_contract giữ manifest ⇔ file đồng bộ).
+SEMGREP_RULE_MANIFEST = (
+    "sql-injection-string-concat",
+    "sql-injection-format",
+    "subprocess-shell-true",
+    "os-system-injection",
+    "pickle-loads",
+    "yaml-unsafe-load",
+    "weak-hash-md5",
+    "weak-hash-sha1",
+    "hardcoded-password-variable",
+    "open-with-user-input",
+    "flask-debug-true",
+    "django-debug-true",
+    "requests-with-user-url",
+)
+
 
 def _count(scanner_cls, path: str) -> int:
     return len(asyncio.run(scanner_cls(path).scan()))
@@ -42,13 +61,19 @@ def _semgrep(root: str) -> Tuple[int, str]:
     from scanner.scanners.sast import BUNDLED_RULES_DIR, SemgrepScanner
 
     with open(os.path.join(BUNDLED_RULES_DIR, "python-security.yaml"), encoding="utf-8") as f:
-        ids = [r["id"] for r in yaml.safe_load(f)["rules"]]
+        file_ids = {r["id"] for r in yaml.safe_load(f)["rules"]}
+    manifest = set(SEMGREP_RULE_MANIFEST)
+    # Đối chiếu với MANIFEST (không phải số rule trong file): xoá 1 bundled rule → thiếu so với manifest → lỗi.
+    if file_ids != manifest:
+        extra, missing_rule = sorted(file_ids - manifest), sorted(manifest - file_ids)
+        raise RuntimeError(f"bundled rule set khác manifest: thiếu {missing_rule or '[]'}, thừa {extra or '[]'} "
+                           f"(cập nhật SEMGREP_RULE_MANIFEST nếu thay đổi là cố ý)")
     findings = asyncio.run(SemgrepScanner(os.path.join(root, "semgrep_rules")).scan())
-    hit = {i for i in ids if any(str(f["rule_id"]).split(".")[-1] == i for f in findings)}
-    missing = sorted(set(ids) - hit)
+    hit = {i for i in manifest if any(str(f["rule_id"]).split(".")[-1] == i for f in findings)}
+    missing = sorted(manifest - hit)
     if missing:
-        raise RuntimeError(f"rule không khớp fixture nào: {', '.join(missing)}")
-    return len(findings), f"{len(ids)}/{len(ids)} rule"
+        raise RuntimeError(f"rule trong manifest không khớp fixture nào: {', '.join(missing)}")
+    return len(findings), f"{len(manifest)}/{len(manifest)} rule (manifest)"
 
 
 def _pip_audit_isolation() -> Tuple[int, str]:
@@ -212,6 +237,116 @@ def _semgrep_isolation(root: str) -> Tuple[int, str]:
         shutil.rmtree(td, ignore_errors=True)
 
 
+def smoke_scanner_classes() -> list:
+    """Mọi scanner đóng gói sẵn, để smoke kiểm is_available() của TỪNG cái."""
+    from scanner.scanners.container import GrypeScanner
+    from scanner.scanners.iac import CheckovScanner, HadolintScanner, TrivyIaCScanner
+    from scanner.scanners.sast import BanditScanner, SemgrepScanner
+    from scanner.scanners.sca import PipAuditScanner, TrivySCAScanner
+    from scanner.scanners.secrets import DetectSecretsScanner, GitleaksScanner
+    return [BanditScanner, SemgrepScanner, CheckovScanner, HadolintScanner, TrivyIaCScanner,
+            GitleaksScanner, DetectSecretsScanner, TrivySCAScanner, PipAuditScanner, GrypeScanner]
+
+
+def _availability() -> Tuple[int, str]:
+    """[#129-2] Gọi is_available() của TỪNG scanner. Bắt lớp lỗi 'trivy-iac luôn bị skip' (override
+    is_available dò 'trivy' chứ không phải binary 'trivy-iac' không tồn tại) và tool thiếu khỏi image."""
+    classes = smoke_scanner_classes()
+    bad = [c.__name__ for c in classes if not c(".").is_available()]
+    if bad:
+        raise RuntimeError(f"is_available()=False (tool thiếu hoặc override hỏng): {', '.join(bad)}")
+    return len(classes), f"{len(classes)} scanner available"
+
+
+class _ArgvCaptured(Exception):
+    pass
+
+
+def _capture_argv(scanner_cls, module_name: str, target: str) -> List[str]:
+    """Bắt argv THẬT mà scan() dựng (patch run_command, không chạy tool) → guard không lệch với code thật."""
+    import importlib
+
+    mod = importlib.import_module(module_name)
+    orig = mod.run_command
+    orig_env = getattr(mod, "trivy_env", None)        # có side effect makedirs cache; vô hiệu khi chỉ bắt argv
+    box: dict = {}
+
+    async def _grab(cmd, *a, **k):
+        box["cmd"] = list(cmd)
+        raise _ArgvCaptured()
+
+    mod.run_command = _grab
+    if orig_env is not None:
+        mod.trivy_env = lambda: {}
+    try:
+        try:
+            asyncio.run(scanner_cls(target).scan())
+        except _ArgvCaptured:
+            pass
+    finally:
+        mod.run_command = orig
+        if orig_env is not None:
+            mod.trivy_env = orig_env
+    if "cmd" not in box:
+        raise RuntimeError(f"{scanner_cls.__name__}: không bắt được argv (scan() không gọi run_command)")
+    return box["cmd"]
+
+
+def argv_specs(tmpdir: str) -> list:
+    """[(name, scanner_cls, module, target, help_cmd, binary)] cho trivy SCA / pip-audit / grype."""
+    from scanner.scanners.container import GrypeScanner
+    from scanner.scanners.sca import PipAuditScanner, TrivySCAScanner
+
+    sca_t = os.path.join(tmpdir, "sca"); os.makedirs(sca_t, exist_ok=True)
+    pa_t = os.path.join(tmpdir, "pa"); os.makedirs(pa_t, exist_ok=True)
+    with open(os.path.join(pa_t, "requirements.txt"), "w") as f:
+        f.write("requests==2.0.0\n")                            # 1 dòng pinned để scan() dựng argv pip-audit
+    gr_t = os.path.join(tmpdir, "gr"); os.makedirs(gr_t, exist_ok=True)
+    return [
+        ("trivy-sca", TrivySCAScanner, "scanner.scanners.sca", sca_t, ["trivy", "fs", "--help"], "trivy"),
+        ("pip-audit", PipAuditScanner, "scanner.scanners.sca", pa_t, ["pip-audit", "--help"], "pip-audit"),
+        ("grype", GrypeScanner, "scanner.scanners.container", gr_t, ["grype", "--help"], "grype"),
+    ]
+
+
+def argv_flags(argv: List[str]) -> List[str]:
+    return [t for t in argv if t.startswith("-")]
+
+
+def flag_in_help(flag: str, help_text: str) -> bool:
+    import re
+    return re.search(r"(?<![\w-])" + re.escape(flag) + r"(?![\w-])", help_text) is not None
+
+
+def _help_text(cmd: List[str]) -> str:
+    p = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
+    return (p.stdout or "") + "\n" + (p.stderr or "")
+
+
+def _argv_drift() -> Tuple[int, str]:
+    """[#129-3] Contract: mỗi flag ta truyền cho trivy SCA / pip-audit / grype PHẢI còn trong `--help` của
+    bản đã pin → bắt khi phiên bản mới đổi/bỏ flag. Trong image mọi binary có sẵn; thiếu binary = lỗi."""
+    td = tempfile.mkdtemp(prefix="vg-argv-drift-")
+    try:
+        verified, problems = 0, []
+        for name, cls, module, target, help_cmd, binary in argv_specs(td):
+            if shutil.which(binary) is None:
+                problems.append(f"{name}: binary '{binary}' thiếu")
+                continue
+            flags = argv_flags(_capture_argv(cls, module, target))
+            help_text = _help_text(help_cmd)
+            gone = [f for f in flags if not flag_in_help(f, help_text)]
+            if gone:
+                problems.append(f"{name}: flag không còn trong --help: {', '.join(gone)}")
+            else:
+                verified += len(flags)
+        if problems:
+            raise RuntimeError("; ".join(problems))
+        return verified, f"{verified} flag khớp --help"
+    finally:
+        shutil.rmtree(td, ignore_errors=True)
+
+
 def build_checks(root: str) -> List[Tuple[str, Callable[[], Tuple[int, str]], int]]:
     from scanner.scanners.iac import CheckovScanner, HadolintScanner, TrivyIaCScanner
     from scanner.scanners.sast import BanditScanner
@@ -236,6 +371,10 @@ def build_checks(root: str) -> List[Tuple[str, Callable[[], Tuple[int, str]], in
         ("semgrep-target-config-isolation", lambda: _semgrep_isolation(root), 1),
         ("pip-audit --version", lambda: (_version("pip-audit", "--version"), ""), 1),
         ("semgrep --version", lambda: (_version("semgrep", "--version"), ""), 1),
+        # [#129-2] từng scanner phải is_available() = True (bắt 'trivy-iac luôn bị skip')
+        ("scanner-availability", _availability, 1),
+        # [#129-3] flag ta truyền cho trivy SCA / pip-audit / grype còn trong --help bản đã pin
+        ("argv-drift", _argv_drift, 1),
     ]
 
 
