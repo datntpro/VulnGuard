@@ -5,6 +5,7 @@ from datetime import datetime, timedelta
 import pytest
 
 from api.ai_cred_models import AiCredential, AiUsageEvent
+from api.auth_models import User, UserRole  # noqa: F401 — đăng ký bảng `users` TRƯỚC create_all (test dùng db.get(User))
 from api.database import Base, SessionLocal, engine
 from api.services import ai_credentials as creds
 from api.services import ai_policy, ai_usage
@@ -48,7 +49,6 @@ def _policy(**kw):
 
 
 def _ensure_user(db, uid):
-    from api.auth_models import User, UserRole
     if db.get(User, uid) is None:
         db.add(User(id=uid, email=f"{uid}-{datetime.utcnow().timestamp()}@t.local", name=uid, password_hash="x", role=UserRole.ANALYST))
         db.commit()
