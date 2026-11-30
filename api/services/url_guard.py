@@ -37,6 +37,7 @@ from scanner.pentest.egress_policy import BASE_ALWAYS_DENY
 _log = logging.getLogger(__name__)
 
 BAD_BASE_URL = "BAD_BASE_URL"
+BAD_VERTEX_PROJECT = "BAD_VERTEX_PROJECT"
 MAX_RESPONSE_BYTES = 2 * 1024 * 1024
 
 _ALWAYS_DENY_NETS = tuple(ipaddress.ip_network(n) for n in BASE_ALWAYS_DENY)
@@ -52,12 +53,14 @@ _DEFAULT_PORTS = {"cloud": (443,), "ollama": (11434, 80, 443)}
 
 
 class UrlRejected(ValueError):
-    """URL bị từ chối. `reason` là slug ngắn (an toàn để trả UI); message tự viết, không có dữ liệu ngoài."""
+    """URL/tham số bị từ chối. `reason` là slug ngắn (an toàn để trả UI); message tự viết, không có dữ liệu ngoài.
+    `code` cho phép mã lỗi riêng (vd BAD_VERTEX_PROJECT) để UI hiện đúng thông báo thay vì luôn là BAD_BASE_URL."""
     code = BAD_BASE_URL
 
-    def __init__(self, reason: str):
-        super().__init__(f"{BAD_BASE_URL}: {reason}")
+    def __init__(self, reason: str, code: str = BAD_BASE_URL):
+        super().__init__(f"{code}: {reason}")
         self.reason = reason
+        self.code = code
 
 
 @dataclass(frozen=True)

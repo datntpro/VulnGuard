@@ -521,10 +521,14 @@
     uk.innerHTML = S.ukeys == null ? `<tr><td>${esc(t('err.unavailable'))}</td></tr>` : hk + (S.ukeys.map((c) => `<tr><td>${esc((c.owner && (c.owner.email || c.owner.id)) || c.owner_user_id || '—')}</td><td>${esc(PROV_NAME[c.provider] || c.provider)}</td><td class="aiu-mono">${esc(c.key_hint || '••••')}</td><td>${statusTag(c)}</td><td>${esc(rel(c.last_used_at) || '—')}</td><td>${esc(c.calls_30d == null ? '—' : c.calls_30d)}</td><td>${c.status === 'revoked' || c.status === 'disabled' ? '' : `<button type="button" class="btn btn-ghost btn-sm aiu-danger" data-act="uk-revoke" data-id="${esc(c.id)}">${esc(t('revoke'))}</button>`}</td></tr>`).join('') || `<tr><td colspan="7">${esc(t('noKeys'))}</td></tr>`);
     const hu = `<tr><th>${esc(t('thUser'))}</th><th>${esc(t('thCred'))}</th><th>${esc(t('thCalls'))}</th><th>${esc(t('thCost'))}</th></tr>`;
     us.innerHTML = S.usage == null ? `<tr><td>${esc(t('err.unavailable'))}</td></tr>` : hu + (S.usage.map((u) => {
-      const own = u.credential_scope === 'user' || u.scope === 'own';
-      const who = u.user_email || u.user || (u.credential_scope === 'system' || u.scope === 'system' ? t('sched') : '—');
+      const scope = u.credential_scope || u.scope;
+      const own = scope === 'user' || scope === 'own';
+      const system = scope === 'system';                        // #130 F4: job hệ thống/lịch quét — không phải "org"
+      const who = u.user_email || u.user || (system ? t('sched') : '—');
       const cost = u.est_cost_usd == null ? '—' : Number(u.est_cost_usd).toLocaleString(S.lang === 'vi' ? 'vi-VN' : 'en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) + ' USD';
-      return `<tr><td>${esc(who)}</td><td><span class="aiu-tag ${own ? 'b' : ''}">${esc(own ? t('own') : t('org'))}</span> ${esc(PROV_NAME[u.provider] || u.provider || '')} ${esc(u.key_hint || '')}</td><td>${esc(u.calls == null ? '—' : u.calls)}</td><td>${esc(cost)}${u.quota_pct != null ? ` <span class="aiu-tag warn">${esc(u.quota_pct)}%</span>` : ''}</td></tr>`;
+      const tagCls = own ? 'b' : (system ? 'warn' : '');
+      const tagTxt = own ? t('own') : (system ? t('sysScope') : t('org'));
+      return `<tr><td>${esc(who)}</td><td><span class="aiu-tag ${tagCls}">${esc(tagTxt)}</span> ${esc(PROV_NAME[u.provider] || u.provider || '')} ${esc(u.key_hint || '')}</td><td>${esc(u.calls == null ? '—' : u.calls)}</td><td>${esc(cost)}${u.quota_pct != null ? ` <span class="aiu-tag warn">${esc(u.quota_pct)}%</span>` : ''}</td></tr>`;
     }).join('') || `<tr><td colspan="4">—</td></tr>`);
   }
   function renderPolicyBits() { if (isAdmin() && (S.ukeys || S.usage)) renderAdminTables(); }
