@@ -187,6 +187,8 @@ _TYPE_VAL = re.compile(r"^(?:str|int|bool|bytes|float|list|dict|Any|None|[A-Z][A
 _LINE_CAP = 30000
 _LINE_OVERLAP = 2000
 _DELIMS = " \t"      # chỉ cắt tại khoảng trắng (không bao giờ giữa `key=value`)
+# Marker dòng diff đứng trước `key = value` / `key: value` (một dấu +/-, không phải header ++/--).
+_DIFF_KV = re.compile(r"^[+-](?![+-])[ \t]*(?=[\w.\-]{1,60}[ \t]*[:=](?![=~>]))")
 
 
 def _quoted_like(v: str, repl: str) -> str:
@@ -283,6 +285,12 @@ def _hdr_ws_cb(m):
 
 
 def _redact_line(line: str) -> str:
+    # Dòng diff `-key = value` / `+key = value`: dấu `-` ở đầu khiến `-password`… bị nhận nhầm là cờ CLI (-p…)
+    # nên value bị lọt. Tách MỘT marker +/- (không phải header `++`/`--`/`+++`/`---`) rồi che phần còn lại
+    # như dòng key=value bình thường (giữ nguyên marker + thụt lề).
+    md = _DIFF_KV.match(line)
+    if md:
+        return line[:md.end()] + _redact_line(line[md.end():])
     low = line.lower()
     if _PGPASS.match(line):
         return _PGPASS.sub(lambda m: m.group(1) + _R, line)

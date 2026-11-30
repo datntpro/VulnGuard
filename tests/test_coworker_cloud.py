@@ -849,8 +849,11 @@ def test_cloud_write_file_auto_is_409_and_explicit_runs(env, monkeypatch):
 
 
 RISKY_EXEC = ["cat .env", "tail -n +2 deploy/id_ed25519", "cut -d= -f2 .env", "grep -o x secrets.yaml", "git show HEAD~5:.env",
-              "git log -p", "git diff HEAD~1", "git cat-file -p abc123", "git stash show -p", "head ~/.ssh/config", "cat 'unbalanced"]
-SAFE_EXEC = ["ls", "cat README.md", "pytest -q", "git status"]
+              "git log -p", "git diff HEAD~1", "git cat-file -p abc123", "git stash show -p", "head ~/.ssh/config", "cat 'unbalanced",
+              # [#144] các dạng xem lịch sử/diff mới: git log cờ diff, git blame, grep đệ quy
+              "git log -U999", "git log --unified=5", "git log -W", "git log --word-diff", "git log -L1,2:README",
+              "git blame README.md", "grep -r x .", "grep -R foo src", "grep --recursive foo ."]
+SAFE_EXEC = ["ls", "cat README.md", "pytest -q", "git status", "git log --oneline", "grep foo README.md"]
 
 
 @pytest.mark.parametrize("cmd", RISKY_EXEC)
@@ -859,10 +862,38 @@ def test_sensitive_exec_is_explicit_only(env, monkeypatch, cmd):
     cid = w.new_conv()
     p = w.step(cid, message="chạy", folder_id="f1").json()["pending"]
     assert p["kind"] == "sensitive_exec" and p["requires_explicit"] is True
-    assert p["warning"]["reason"] in ("sensitive_path", "git_history")
+    assert p["warning"]["reason"] in ("sensitive_path", "git_history", "recursive_grep")
     assert all("/" not in x for x in p["warning"]["paths"])
     r = w.step(cid, approve=p["id"], ack=p["confirm_token"], auto=True)
     assert r.status_code == 409 and not [c for c in w.host.calls if c[1] == "/fs/exec"]
+
+
+def test_classify_exec_symlink_to_sensitive(env, monkeypatch, tmp_path):
+    # [#144] tham số là symlink trỏ tới file nhạy cảm (resolve rồi so) → NHẠY CẢM.
+    from api.routes.coworker_agent import _classify_exec
+    (tmp_path / ".ssh").mkdir()
+    (tmp_path / ".ssh" / "id_rsa").write_text("KEY\n")
+    (tmp_path / "notes.txt").symlink_to(tmp_path / ".ssh" / "id_rsa")
+    w = _classify_exec("cat notes.txt", cwd=str(tmp_path))
+    assert w is not None and w["reason"] == "sensitive_path"
+    # file bình thường không bị gắn cờ
+    (tmp_path / "plain.txt").write_text("hi\n")
+    assert _classify_exec("cat plain.txt", cwd=str(tmp_path)) is None
+
+
+def test_redaction_masks_diff_removed_line_values(env=None):
+    # [#144] dấu `-` ở đầu dòng diff từng khiến `-password` bị nhận là cờ CLI → value bị LỌT.
+    from api.services import coworker_cloud as cc
+    assert "secret123" not in cc.redact_egress("-password = secret123")
+    assert "hunter2pass" not in cc.redact_egress("-DB_PASSWORD = hunter2pass")
+    assert "tok9value0" not in cc.redact_egress("+api_key = tok9value0")
+    for s in ["-password = secret123", "+api_key = tok9value0", "-    client_secret = abcXYZ123"]:
+        assert "[REDACTED]" in cc.redact_egress(s)
+    assert cc.redact_egress("-timeout = 30") == "-timeout = 30"           # không over-redact
+    assert cc.redact_egress("--- a/config.ini") == "--- a/config.ini"     # header diff giữ nguyên
+    assert cc.redact_egress("+++ b/config.ini") == "+++ b/config.ini"
+    once = cc.redact_egress("-password = secret123")
+    assert cc.redact_egress(once) == once                                 # idempotent
 
 
 @pytest.mark.parametrize("cmd", SAFE_EXEC)
@@ -880,6 +911,12 @@ def test_local_pending_view_unchanged_by_cloud_policy():
         id, action, args, kind, warning, conversation_id = "p", "exec", {"command": "ls"}, "side_effect", None, "c"
     assert _pending_view(Row, {})["requires_explicit"] is False
     assert _pending_view(Row, {}, route_kind="cloud")["requires_explicit"] is True
+    # UI chỉ hiện hộp đỏ theo `risky`: side_effect KHÔNG rủi ro dù là cloud (requires_explicit vẫn True).
+    assert _pending_view(Row, {}, route_kind="cloud")["risky"] is False
+
+    class RiskyRow:
+        id, action, args, kind, warning, conversation_id = "p", "read_file", {"path": ".env"}, "sensitive_read", None, "c"
+    assert _pending_view(RiskyRow, {})["risky"] is True
 
 
 def test_route_message_and_legacy_messages(env, monkeypatch):
@@ -899,6 +936,16 @@ def test_route_message_and_legacy_messages(env, monkeypatch):
                                                          {"role": "user", "content": "LAST"}]}).status_code == 200
     assert "xin chào" in seen[0] and "FIRST" in seen[1] and "LAST" not in seen[1]
     assert w.c.post(url, headers=w.h, json={"message": "x" * 5000}).status_code == 422
+
+
+def test_legacy_step_caps_messages(env, monkeypatch):
+    from api.routes import coworker_agent as ca
+    w = W(monkeypatch, [])
+    url = "/api/coworker/agent/step"
+    too_many = [{"role": "user", "content": "x"} for _ in range(ca.MAX_LEGACY_MESSAGES + 1)]
+    assert w.c.post(url, headers=w.h, json={"folder_id": "f1", "messages": too_many}).status_code == 422
+    too_big = [{"role": "user", "content": "x" * (ca.MAX_LEGACY_MESSAGE_CHARS + 1)}]
+    assert w.c.post(url, headers=w.h, json={"folder_id": "f1", "messages": too_big}).status_code == 422
 
 
 def test_ack_is_bound_to_that_action(env, monkeypatch):

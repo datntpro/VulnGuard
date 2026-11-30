@@ -34,7 +34,7 @@ from typing import Any, Dict, List, Optional
 
 import httpx
 from fastapi import APIRouter, Depends, HTTPException, Request
-from pydantic import BaseModel, constr
+from pydantic import BaseModel, constr, field_validator
 from sqlalchemy.orm import Session
 
 from api.database import get_db
@@ -51,6 +51,8 @@ MAX_PARSE_RETRY = 3         # số lần thử lại khi model trả JSON sai đ
 MAX_FILE_CHARS = 12000      # cắt nội dung file đưa vào context model local
 MAX_RAW_CHARS = 200_000     # trần "thô" cho route cloud: che secret TRƯỚC, cắt SAU (wrap_observation)
 MAX_OBS_CHARS = 6000        # cắt observation (vd output lệnh) cho gọn context
+MAX_LEGACY_MESSAGES = 100          # route /step cũ (stateless) nhận cả transcript từ client → chặn payload quá lớn
+MAX_LEGACY_MESSAGE_CHARS = 200_000
 READ_ONLY_ACTIONS = {"list_dir", "read_file", "find_files"}
 WRITE_ACTIONS = {"write_file", "exec"}
 DOC_EXTS = {".docx", ".pdf"}  # file tài liệu cần trích xuất text (không đọc thô được)
@@ -89,6 +91,15 @@ class AgentStepRequest(BaseModel):
     messages: List[ChatMessage]
     approved: Optional[ApprovedAction] = None  # nếu có: thực thi side-effect rồi loop tiếp
     skill_id: Optional[str] = None             # skill nghiệp vụ đang áp dụng (None = không)
+
+    @field_validator("messages")
+    @classmethod
+    def _cap_messages(cls, v: List[ChatMessage]) -> List[ChatMessage]:
+        if len(v) > MAX_LEGACY_MESSAGES:
+            raise ValueError(f"messages vượt giới hạn {MAX_LEGACY_MESSAGES} tin")
+        if sum(len(m.content or "") for m in v) > MAX_LEGACY_MESSAGE_CHARS:
+            raise ValueError(f"tổng nội dung messages vượt {MAX_LEGACY_MESSAGE_CHARS} ký tự")
+        return v
 
 
 class RouteRequest(BaseModel):
@@ -648,7 +659,17 @@ def _classify_exec(command: str, cwd: str = "") -> Optional[Dict[str, Any]]:
         if "=" in t:
             cands.append(t.split("=", 1)[1])                    # --file=path
         for c in cands:
-            if c and cc.is_sensitive_path(c):
+            if not c:
+                continue
+            flagged = cc.is_sensitive_path(c)
+            if not flagged:                                     # symlink / path tương đối trỏ tới file nhạy cảm
+                full = os.path.join(cwd, c) if cwd else c
+                try:
+                    if os.path.lexists(full):
+                        flagged = cc.is_sensitive_path(os.path.realpath(full))
+                except OSError:
+                    flagged = False
+            if flagged:
                 b = os.path.basename(c.replace("\\", "/").rstrip("/")) or c
                 if b not in paths:
                     paths.append(b)
@@ -656,14 +677,32 @@ def _classify_exec(command: str, cwd: str = "") -> Optional[Dict[str, Any]]:
         paths.append(os.path.basename(cwd.rstrip("/")) or cwd)
     if paths:
         return {"paths": paths, "reason": "sensitive_path"}
+    # git log/blame/stash hiện NỘI DUNG lịch sử (diff, từng dòng) → nhạy cảm. Bắt cả dạng cờ diff của `git log`.
+    _log_diff = ("-p", "--patch", "-u", "--unified", "-W", "--word-diff")
+    def _is_hist_flag(x: str) -> bool:
+        return x in _log_diff or x.startswith(("-U", "--unified=", "--word-diff=", "-L"))
     for i, t in enumerate(toks):
         if os.path.basename(t) != "git":
             continue
         args_ = toks[i + 1:]
         sub = next((x for x in args_ if not x.startswith("-")), "")
-        patch = any(x in ("-p", "--patch", "-u") for x in args_)
-        if sub in ("show", "diff", "cat-file") or (sub == "log" and patch) or (sub == "stash" and "show" in args_ and patch):
+        diffy = any(_is_hist_flag(x) for x in args_)
+        if (sub in ("show", "diff", "cat-file", "blame")
+                or (sub == "log" and diffy)
+                or (sub == "stash" and "show" in args_ and diffy)):
             return {"paths": [], "reason": "git_history"}
+    # grep đệ quy đọc toàn bộ cây thư mục (kể cả file nhạy cảm) → nhạy cảm.
+    for i, t in enumerate(toks):
+        base = os.path.basename(t)
+        if base not in ("grep", "egrep", "fgrep", "rgrep"):
+            continue
+        gargs = toks[i + 1:]
+        recursive = base == "rgrep" or any(
+            a in ("-r", "-R", "--recursive", "--dereference-recursive")
+            or (len(a) > 1 and a.startswith("-") and not a.startswith("--") and ("r" in a[1:] or "R" in a[1:]))
+            for a in gargs)
+        if recursive:
+            return {"paths": [], "reason": "recursive_grep"}
     return None
 
 
@@ -672,7 +711,7 @@ def _pending_view(row, preview: Dict[str, Any], route_kind: str = "local") -> Di
          "warning": row.warning}
     if row.conversation_id is not None:
         v.update({"confirm_token": _confirm_token(row), "requires_explicit": route_kind == "cloud" or _risky(row),
-                  "expires_in": PENDING_TTL_SECONDS})
+                  "risky": _risky(row), "expires_in": PENDING_TTL_SECONDS})
     return v
 
 
