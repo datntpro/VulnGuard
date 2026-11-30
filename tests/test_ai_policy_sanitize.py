@@ -87,21 +87,25 @@ def test_get_policy_and_policy_dropped_via_cfg():
     assert rep["dropped_allowlist"] == ["*"]
 
 
-def test_settings_endpoint_surfaces_dropped(tmp_path, monkeypatch):
-    # Part 2: dữ liệu bị bỏ đi tới được Settings › AI (nguồn cho banner admin).
+def test_settings_route_surfaces_dropped(tmp_path, monkeypatch):
+    # Part 2: GET /api/ai/settings đưa report bị-bỏ ra cho admin (nguồn dữ liệu cho banner).
+    # Gọi hàm route trực tiếp với user ADMIN giả → không tạo user thật (tránh lật `setup_required` của test khác).
     monkeypatch.setenv("AI_CONFIG_FILE", str(tmp_path / "ai.json"))
     monkeypatch.setenv("RUNTIME_SETTINGS_FILE", str(tmp_path / "rt.json"))
     (tmp_path / "ai.json").write_text(json.dumps({
         "provider": "anthropic", "mode": "local_only",
         "policy": {"byok": "bogus", "allowed": ["anthropic:*"], "base_url_allowlist": ["ok.corp.vn", "*"]}}))
-    from api.auth_models import UserRole
-    from tests._authutil import bearer, login, make_user, new_client
-    email, _ = make_user(role=UserRole.ADMIN)
-    c = new_client()
-    r = c.get("/api/ai/settings", headers=bearer(login(c, email)))
-    assert r.status_code == 200, r.text
-    d = r.json()
-    assert d["policy"]["byok"] == "allowed"                 # hỏng → default
-    assert d["policy"]["allowed"] == ["anthropic:*"]        # tốt → giữ
-    assert d["policy_dropped"]["dropped_fields"] == ["byok"]
-    assert d["policy_dropped"]["dropped_allowlist"] == ["*"]
+    from api.auth_models import User, UserRole  # noqa: F401 — đăng ký bảng trước mọi query
+    from api.database import Base, engine
+    Base.metadata.create_all(bind=engine)       # chỉ tạo bảng (idempotent), KHÔNG thêm user
+    from api.routes.ai_settings import get_settings
+
+    class _Admin:
+        role = UserRole.ADMIN
+        id = "admin-test-139"
+
+    out = get_settings(_Admin())
+    assert out["policy"]["byok"] == "allowed"               # hỏng → default
+    assert out["policy"]["allowed"] == ["anthropic:*"]      # tốt → giữ
+    assert out["policy_dropped"]["dropped_fields"] == ["byok"]
+    assert out["policy_dropped"]["dropped_allowlist"] == ["*"]
