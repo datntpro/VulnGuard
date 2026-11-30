@@ -32,7 +32,7 @@ def _guard_urls(payload: Dict[str, Any]) -> None:
         try:
             oa["base_url"] = url_guard.check_url(oa["base_url"], "cloud")
         except url_guard.UrlRejected as e:
-            raise HTTPException(status_code=422, detail=f"BAD_BASE_URL: {e.reason}")
+            raise HTTPException(status_code=422, detail=f"{e.code}: {e.reason}")
     br = payload.get("bedrock")
     if isinstance(br, dict) and br.get("region") and not valid_region(br["region"]):
         raise HTTPException(status_code=422, detail="BAD_BASE_URL: region AWS không hợp lệ")
@@ -89,7 +89,7 @@ def put_settings(payload: Dict[str, Any], admin: User = Depends(require_admin)):
                 try:
                     url = url_guard.check_url(url.strip(), "ollama", explicit_ollama=True)
                 except url_guard.UrlRejected as e:
-                    raise HTTPException(status_code=422, detail=f"BAD_BASE_URL: {e.reason}")
+                    raise HTTPException(status_code=422, detail=f"{e.code}: {e.reason}")
             validate_and_save(payload)       # lưu cấu hình cloud/policy trước; ollama chỉ ghi khi phần trên hợp lệ
             runtime_settings.set_ollama(url=url if isinstance(url, str) else None,
                                         model=ollama.get("model") if isinstance(ollama.get("model"), str) else None,

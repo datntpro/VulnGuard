@@ -14,7 +14,7 @@ import re
 from typing import Any, Dict, Optional
 from urllib.parse import urlsplit
 
-from api.services.url_guard import UrlRejected
+from api.services.url_guard import BAD_VERTEX_PROJECT, UrlRejected
 
 DEFAULT_AZURE_API_VERSION = "2024-10-21"
 DEFAULT_GEMINI_MODEL = "gemini-2.5-flash"
@@ -90,8 +90,9 @@ def check_guid(value: Any, what: str) -> str:
 
 
 def check_gcp_project(project: Any) -> str:
+    # Mã riêng (không phải BAD_BASE_URL) để UI báo đúng "GCP project ID không hợp lệ" thay vì "Base URL không hợp lệ".
     if not isinstance(project, str) or not _GCP_PROJECT_RE.fullmatch(project.strip()):
-        raise UrlRejected("project GCP không hợp lệ")
+        raise UrlRejected("project GCP không hợp lệ", code=BAD_VERTEX_PROJECT)
     return project.strip()
 
 
