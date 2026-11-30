@@ -58,9 +58,15 @@ class CheckovScanner(BaseScanner):
             raise ScannerRunError(f"checkov thất bại (exit {rc}): {stderr[-500:]}")
 
         if not stdout.strip():
-            if rc != 0:
-                raise ScannerRunError(f"checkov không in output (exit {rc}): {stderr[-500:]}")
-            return []
+            # Checkov với --output json LUÔN in một tài liệu JSON, kể cả khi sạch
+            # (failed_checks: []). stdout rỗng — kể cả exit 0 — nghĩa là lượt quét
+            # KHÔNG hoàn tất: ví dụ asteval ném BaseException khi render biến
+            # terraform không tin cậy và giết tiến trình checkov (vẫn có thể thoát 0
+            # sau khi run_command diệt process group). KHÔNG BAO GIỜ coi đây là
+            # "sạch, 0 finding" — phải báo lỗi lượt quét. Xem #121.
+            raise ScannerRunError(
+                f"checkov không in output (exit {rc}) — coi là quét lỗi, "
+                f"không phải sạch: {stderr[-500:]}")
 
         # Checkov có thể in tiền tố/nhiều JSON objects
         try:
