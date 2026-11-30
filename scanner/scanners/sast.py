@@ -48,13 +48,25 @@ _REGISTRY_URL = "https://semgrep.dev/c/{}"
 _REGISTRY_MAX_BYTES = 30 * 1024 * 1024
 
 
+GLOB_MAX_LEN = 256  # glob dài bất thường → coi là rủi ro ngay, khỏi đếm
+
+
 def glob_star_count(glob: str) -> int:
-    """Số '*' đơn (bỏ '**' globstar, vì chỉ các '*' giữa literal mới gây backtracking đa thức)."""
-    return str(glob).replace("**", "").count("*")
+    """Điểm rủi ro ReDoS của một glob wcmatch (8.5.2, CVE-2026-132276).
+
+    Đếm '*' KHÔNG thuộc globstar-segment thật ('**' đứng riêng nguyên một path segment là rẻ),
+    cộng số '?' và số nhóm '{...}'. '**' kẹp giữa literal (vd 'a**a') KHÔNG phải globstar nên mỗi
+    '*' vẫn được tính — đó chính là dạng gây backtracking đa thức (vd 'a**a**a**a**a**b': 10 sao,
+    strip '**' trước khi đếm thì ra 0 và lọt guard). Glob dài > GLOB_MAX_LEN bị tính là rủi ro ngay."""
+    g = str(glob)
+    if len(g) > GLOB_MAX_LEN:
+        return GLOB_MAX_LEN
+    stars = sum(seg.count("*") for seg in g.split("/") if seg != "**")
+    return stars + g.count("?") + g.count("{")
 
 
 def risky_registry_globs(rules_yaml: str, limit: int = MAX_REGISTRY_GLOB_STARS) -> List[str]:
-    """Các glob `paths.include/exclude` trong YAML rule có > `limit` dấu '*'."""
+    """Các glob `paths.include/exclude` trong YAML rule có điểm rủi ro (glob_star_count) > `limit`."""
     import yaml
     try:
         doc = yaml.safe_load(rules_yaml) or {}
@@ -194,10 +206,12 @@ class SemgrepScanner(BaseScanner):
             except Exception as e:  # noqa: BLE001 - fail-open có chủ đích, chỉ để guard
                 logger.debug(f"Semgrep: không kiểm được glob của {rs}: {e}")
                 continue
-            bad = risky_registry_globs(text)
+            bad = await asyncio.to_thread(risky_registry_globs, text)
             if bad:
-                logger.warning(f"Semgrep: bỏ lượt registry — {rs} có glob paths: >{MAX_REGISTRY_GLOB_STARS} dấu '*' "
-                               f"(rủi ro ReDoS wcmatch, CVE-2026-132276): {bad[:3]}")
+                msg = (f"Semgrep: bỏ lượt registry — {rs} có glob paths: rủi ro ReDoS wcmatch "
+                       f"(> {MAX_REGISTRY_GLOB_STARS} điểm *|?|{{, CVE-2026-132276): {bad[:3]}")
+                logger.warning(msg)
+                self.warnings.append(msg)
                 return False
         return True
 
