@@ -41,7 +41,7 @@ def put_ai_config(payload: Dict[str, Any], _=Depends(require_admin)):
                 raise url_guard.UrlRejected("region AWS không hợp lệ")
         return public_config(validate_and_save(payload))
     except url_guard.UrlRejected as e:
-        raise HTTPException(status_code=422, detail=f"BAD_BASE_URL: {e.reason}")
+        raise HTTPException(status_code=422, detail=f"{e.code}: {e.reason}")
     except (ValueError, TypeError, KeyError) as e:
         raise HTTPException(status_code=422, detail=str(e))
 

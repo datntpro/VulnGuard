@@ -513,6 +513,8 @@ def test_admin_policy_azure_mapping_usage_and_revoke(base_url, browser):
     try:
         admin_id = _IDS[UserRole.ADMIN][0]
         ai_usage.record(user_id=admin_id, credential_id=None, scope="org", provider="anthropic", model="claude-opus-5-5", feature="reanalyze", tokens_in=5000, tokens_out=800)
+        # #130 F4: usage của job hệ thống/lịch quét (user_id=None → credential_scope "system") phải có tag riêng, không phải "org".
+        ai_usage.record(user_id=None, credential_id=None, scope="system", provider="openai", model="gpt-4o", feature="scheduled_scan", tokens_in=100, tokens_out=50)
         page.reload(); page.wait_for_selector("#user-chip", state="visible"); page.evaluate("navigate('settings')")
         page.wait_for_selector("#aiu-ukeys tr[data-id], #aiu-ukeys td")
         page.wait_for_function("() => document.querySelector('#aiu-ukeys').innerText.includes('analyst-bedrock') || document.querySelector('#aiu-ukeys').innerText.includes('9fA1')")
@@ -521,6 +523,9 @@ def test_admin_policy_azure_mapping_usage_and_revoke(base_url, browser):
         us = page.locator("#aiu-usage").inner_text()
         assert analyst_email in us and "9fA1" in us and "Bedrock" in us
         assert "ABSKANALYSTOWNSECRET" not in dump(page)
+        # #130 F4: hàng usage scope "system" (provider OpenAI) mang tag system/hệ thống, KHÔNG phải org/tổ chức
+        sys_tag = page.locator("#aiu-usage tr", has_text="OpenAI").locator(".aiu-tag").first.inner_text().strip().lower()
+        assert sys_tag in ("system", "hệ thống") and sys_tag not in ("org", "tổ chức")
         # chính sách + ánh xạ Azure deployment → model (REPLACE)
         page.select_option("#aiu-p-byok", "required"); page.select_option("#aiu-p-fallback", "0")
         page.fill("#aiu-p-allowed", "anthropic:*, bedrock:*claude*, azure_openai:gpt-4o")

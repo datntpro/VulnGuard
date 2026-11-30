@@ -66,13 +66,16 @@
 #st-ai .aiu-tablewrap { overflow-x: auto; margin-top: 8px; }
 #st-ai .aiu-tablewrap table { width: 100%; border-collapse: collapse; font-size: 13px; }
 #st-ai .aiu-tablewrap th, #st-ai .aiu-tablewrap td { text-align: left; padding: 8px 6px; border-bottom: 1px solid var(--border); vertical-align: top; white-space: nowrap; }
+/* #130 F3: nhãn/chủ sở hữu dài (không dấu cách) phải xuống dòng, không kéo rộng bảng che cột thao tác */
+#st-ai .aiu-tablewrap td:first-child { white-space: normal; overflow-wrap: anywhere; word-break: break-word; max-width: 260px; }
 #st-ai .aiu-tablewrap th { font-size: 12px; color: var(--text2); font-weight: 600; }
 #st-ai .aiu-tag { display: inline-block; font-size: 11px; padding: 1px 7px; border-radius: 999px; background: var(--bg3); color: var(--text2); }
 #st-ai .aiu-tag.ok { background: color-mix(in srgb, var(--low) 14%, transparent); color: var(--low); }
 #st-ai .aiu-tag.warn { background: color-mix(in srgb, var(--medium) 16%, transparent); color: var(--text); }
 #st-ai .aiu-tag.err { background: color-mix(in srgb, var(--critical) 13%, transparent); color: var(--critical); }
 #st-ai .aiu-tag.b { background: var(--brand-soft); color: var(--brand-400); }
-#st-ai .aiu-actions { display: flex; gap: 6px; flex-wrap: wrap; }
+#st-ai .aiu-actions { display: flex; gap: 6px; flex-wrap: nowrap; }   /* #130 F3: nút thao tác giữ một hàng, không wrap làm hàng cao */
+#st-ai .aiu-actions .btn { white-space: nowrap; }
 #st-ai .aiu-danger { color: var(--critical); }
 #st-ai .aiu-rot td { background: var(--bg3); }
 
