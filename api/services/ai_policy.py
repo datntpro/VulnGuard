@@ -130,41 +130,80 @@ def normalize(raw: Optional[Dict[str, Any]]) -> Dict[str, Any]:
     return p
 
 
-def _sanitize_allowlist(v: Any, limit: int = 100) -> list:
-    """Hàm toàn phần (không raise): không phải list → []; bỏ từng mục không phải str / rỗng / >200 ký tự / không hợp lệ;
-    cắt còn `limit` mục. Chỉ log số lượng."""
+def _sanitize_allowlist_detail(v: Any, limit: int = 100) -> tuple:
+    """Hàm toàn phần (không raise): trả (kept, dropped). Không phải list → ([], []); bỏ từng mục không phải str /
+    rỗng / >200 ký tự / không hợp lệ; cắt còn `limit` mục. `dropped` = các mục đã lưu bị bỏ (để hiện cho admin)."""
     if v in (None, ""):
-        return []
+        return [], []
     if not isinstance(v, list):
         _log.warning("ai_policy: base_url_allowlist đã lưu không phải danh sách, bỏ qua")
-        return []
-    kept = []
+        return [], [repr(v)[:200]]
+    kept, dropped = [], []
     for e in v:
         if isinstance(e, str):
-            e = e.strip().lower()
-            if 0 < len(e) <= 200 and valid_allow_entry(e):
-                kept.append(e)
-    if len(kept) != len(v):
-        _log.warning("ai_policy: bỏ %d mục base_url_allowlist không hợp lệ đã lưu", len(v) - len(kept))
+            s = e.strip().lower()
+            if 0 < len(s) <= 200 and valid_allow_entry(s):
+                kept.append(s)
+                continue
+        dropped.append((e if isinstance(e, str) else repr(e))[:200])
+    if dropped:
+        _log.warning("ai_policy: bỏ %d mục base_url_allowlist không hợp lệ đã lưu", len(dropped))
     if len(kept) > limit:
         _log.warning("ai_policy: base_url_allowlist vượt %d mục, cắt bớt", limit)
+        dropped.extend(kept[limit:])
         kept = kept[:limit]
-    return kept
+    return kept, dropped
+
+
+def _sanitize_allowlist(v: Any, limit: int = 100) -> list:
+    return _sanitize_allowlist_detail(v, limit)[0]
+
+
+def sanitize_policy(raw: Any) -> tuple:
+    """Toàn phần: trả (policy_đã_normalize, report). KHÔNG field hỏng nào được kéo cả policy về mặc định —
+    mỗi field được validate ĐỘC LẬP; field hỏng → chỉ field đó về mặc định và ghi vào report.
+    `report` = {"dropped_fields": [...], "dropped_allowlist": [...]}."""
+    report: Dict[str, Any] = {"dropped_fields": [], "dropped_allowlist": []}
+    if not isinstance(raw, dict):
+        if raw not in (None, ""):
+            _log.warning("ai_policy: policy đã lưu không phải object, dùng mặc định")
+        return copy.deepcopy(DEFAULT_POLICY), report
+    clean: Dict[str, Any] = {}
+    for k, v in raw.items():
+        if k not in DEFAULT_POLICY:
+            continue                                   # khoá lạ: normalize vốn đã bỏ
+        if k == "base_url_allowlist":
+            kept, dropped = _sanitize_allowlist_detail(v)
+            clean[k] = kept
+            report["dropped_allowlist"] = dropped
+            continue
+        try:
+            normalize({k: v})                          # chỉ field k lệch mặc định → raise iff đúng field k hỏng
+            clean[k] = v
+        except Exception:
+            report["dropped_fields"].append(k)         # bỏ field k → normalize() cuối dùng mặc định cho nó
+    try:
+        policy = normalize(clean)
+    except Exception:                                  # cực hiếm (không có ràng buộc liên-field) → an toàn về mặc định
+        _log.warning("ai_policy: không normalize được policy sau khi làm sạch, dùng mặc định")
+        policy = copy.deepcopy(DEFAULT_POLICY)
+    return policy, report
 
 
 def get_policy(cfg: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
-    """Policy hiệu lực từ cấu hình (không raise: giá trị hỏng → mặc định an toàn)."""
+    """Policy hiệu lực từ cấu hình (không raise: giá trị hỏng → chỉ field đó về mặc định, giữ các field khác)."""
     if cfg is None:
         from api.services.ai_config import load_config
         cfg = load_config()
-    raw = cfg.get("policy")
-    if isinstance(raw, dict) and "base_url_allowlist" in raw:
-        # Dữ liệu cũ/hỏng trong allowlist không được làm policy rơi về mặc định: làm sạch RIÊNG trường này.
-        raw = {**raw, "base_url_allowlist": _sanitize_allowlist(raw["base_url_allowlist"])}
-    try:
-        return normalize(raw)
-    except ValueError:
-        return copy.deepcopy(DEFAULT_POLICY)
+    return sanitize_policy(cfg.get("policy"))[0]
+
+
+def policy_dropped(cfg: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    """Report các field / mục allowlist đã lưu bị bỏ khi làm sạch (để Settings › AI báo cho admin)."""
+    if cfg is None:
+        from api.services.ai_config import load_config
+        cfg = load_config()
+    return sanitize_policy(cfg.get("policy"))[1]
 
 
 def public_policy(policy: Dict[str, Any]) -> Dict[str, Any]:

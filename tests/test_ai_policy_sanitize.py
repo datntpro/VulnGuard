@@ -1,0 +1,107 @@
+"""[#139] Sanitize policy AI theo TỪNG field (field hỏng → chỉ field đó về mặc định, giữ các field còn lại)
++ surface các mục allowlist / field đã lưu bị bỏ cho Settings › AI."""
+import json
+
+import pytest
+
+from api.services.ai_policy import DEFAULT_POLICY, get_policy, policy_dropped, sanitize_policy
+
+
+def test_bad_field_does_not_wipe_other_fields():
+    # Trước #139: một field hỏng làm normalize() raise → cả policy về default. Nay chỉ field hỏng mới reset.
+    raw = {"byok": "bogus", "allowed": ["anthropic:*"], "scheduled_jobs_credential": "owner"}
+    pol, rep = sanitize_policy(raw)
+    assert pol["byok"] == DEFAULT_POLICY["byok"]            # field hỏng → mặc định
+    assert pol["allowed"] == ["anthropic:*"]                # field tốt GIỮ NGUYÊN
+    assert pol["scheduled_jobs_credential"] == "owner"
+    assert rep["dropped_fields"] == ["byok"]
+    assert rep["dropped_allowlist"] == []
+
+
+@pytest.mark.parametrize("field,bad", [
+    ("byok", "bogus"),
+    ("scheduled_jobs_credential", "nope"),
+    ("custom_base_url", "weird"),
+    ("allowed", [123]),
+    ("org_quota", {"rpm_per_user": "abc"}),
+    ("org_quota", "notadict"),
+    ("user_quota_own_keys", {"rpm_per_user": -5}),
+    ("azure_deployment_models", {"BAD KEY": "x"}),
+    ("azure_deployment_models", "notadict"),
+])
+def test_each_bad_field_resets_only_itself(field, bad):
+    # `fallback_to_org=False` là sentinel field tốt (không nằm trong danh sách test) phải luôn được giữ.
+    raw = {"fallback_to_org": False, field: bad}
+    pol, rep = sanitize_policy(raw)
+    assert field in rep["dropped_fields"]
+    assert pol[field] == DEFAULT_POLICY[field]              # chỉ field hỏng về mặc định
+    assert pol["fallback_to_org"] is False                 # field khác không bị kéo theo
+
+
+def test_multiple_bad_fields_each_reported_good_ones_kept():
+    raw = {"byok": "x", "custom_base_url": "y", "allowed": ["bedrock:*"], "fallback_to_org": False}
+    pol, rep = sanitize_policy(raw)
+    assert set(rep["dropped_fields"]) == {"byok", "custom_base_url"}
+    assert pol["allowed"] == ["bedrock:*"] and pol["fallback_to_org"] is False
+    assert pol["byok"] == DEFAULT_POLICY["byok"] and pol["custom_base_url"] == DEFAULT_POLICY["custom_base_url"]
+
+
+def test_allowlist_entries_dropped_per_entry_and_reported():
+    raw = {"base_url_allowlist": ["gw.corp.vn", "*.com", "bad url", "api.x.io:8443"]}
+    pol, rep = sanitize_policy(raw)
+    assert pol["base_url_allowlist"] == ["gw.corp.vn", "api.x.io:8443"]
+    assert set(rep["dropped_allowlist"]) == {"*.com", "bad url"}
+    assert rep["dropped_fields"] == []
+
+
+def test_allowlist_not_a_list_is_reported():
+    pol, rep = sanitize_policy({"base_url_allowlist": "gw.corp.vn"})
+    assert pol["base_url_allowlist"] == []
+    assert rep["dropped_allowlist"] and rep["dropped_fields"] == []
+
+
+def test_valid_policy_roundtrips_with_empty_report():
+    raw = {"byok": "required", "allowed": ["anthropic:*"], "base_url_allowlist": ["gw.corp.vn"],
+           "org_quota": {"usd_per_user_month": 10}}
+    pol, rep = sanitize_policy(raw)
+    assert pol["byok"] == "required" and pol["allowed"] == ["anthropic:*"]
+    assert pol["base_url_allowlist"] == ["gw.corp.vn"]
+    assert pol["org_quota"]["usd_per_user_month"] == 10
+    assert rep == {"dropped_fields": [], "dropped_allowlist": []}
+
+
+def test_non_dict_policy_is_default():
+    pol, rep = sanitize_policy("junk")
+    assert pol == DEFAULT_POLICY
+    assert rep == {"dropped_fields": [], "dropped_allowlist": []}
+
+
+def test_get_policy_and_policy_dropped_via_cfg():
+    cfg = {"policy": {"byok": "off", "custom_base_url": "nonsense", "base_url_allowlist": ["ok.corp.vn", "*"]}}
+    pol = get_policy(cfg)
+    assert pol["byok"] == "off"                                            # tốt → giữ
+    assert pol["custom_base_url"] == DEFAULT_POLICY["custom_base_url"]      # hỏng → mặc định
+    assert pol["base_url_allowlist"] == ["ok.corp.vn"]
+    rep = policy_dropped(cfg)
+    assert rep["dropped_fields"] == ["custom_base_url"]
+    assert rep["dropped_allowlist"] == ["*"]
+
+
+def test_settings_endpoint_surfaces_dropped(tmp_path, monkeypatch):
+    # Part 2: dữ liệu bị bỏ đi tới được Settings › AI (nguồn cho banner admin).
+    monkeypatch.setenv("AI_CONFIG_FILE", str(tmp_path / "ai.json"))
+    monkeypatch.setenv("RUNTIME_SETTINGS_FILE", str(tmp_path / "rt.json"))
+    (tmp_path / "ai.json").write_text(json.dumps({
+        "provider": "anthropic", "mode": "local_only",
+        "policy": {"byok": "bogus", "allowed": ["anthropic:*"], "base_url_allowlist": ["ok.corp.vn", "*"]}}))
+    from api.auth_models import UserRole
+    from tests._authutil import bearer, login, make_user, new_client
+    email, _ = make_user(role=UserRole.ADMIN)
+    c = new_client()
+    r = c.get("/api/ai/settings", headers=bearer(login(c, email)))
+    assert r.status_code == 200, r.text
+    d = r.json()
+    assert d["policy"]["byok"] == "allowed"                 # hỏng → default
+    assert d["policy"]["allowed"] == ["anthropic:*"]        # tốt → giữ
+    assert d["policy_dropped"]["dropped_fields"] == ["byok"]
+    assert d["policy_dropped"]["dropped_allowlist"] == ["*"]
