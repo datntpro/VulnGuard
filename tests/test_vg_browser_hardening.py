@@ -159,3 +159,134 @@ def test_real_browser_benign_probe_only_contacts_target(monkeypatch, tmp_path):
         ctx = [m.group(0) for m in re.finditer(r'.{0,300}(?:%s).{0,300}' % "|".join(map(re.escape, other)), tail)][:3]
         pytest.fail(f"unexpected hosts via proxy: {other}; chromium={exe or 'playwright'}; netlog excerpts: {ctx}")
     assert "t.test" in {h.split(":")[0] for h in seen}, seen
+
+
+# ───────────────────────── #128: worklet.addModule (F1) + speculationrules prefetch (F2) ─────────────────────────
+# Cả hai đường fetch RA host ngoài phạm vi mà Playwright route() KHÔNG thấy (phát hiện khi verify #122, defence-in-depth —
+# gateway egress vẫn chặn). Tripwire: trang phục vụ từ host trong allowlist (127.0.0.1) cố fetch sang host NGOÀI allowlist
+# (127.0.0.2, vẫn là loopback nên không cần mạng thật); nếu lớp vá thủng, request tới thẳng server 127.0.0.2 → hits ghi lại.
+
+OOS_HOST = "127.0.0.2"      # loopback khác → ngoài allowed_hosts=["127.0.0.1"]; route() sẽ abort NẾU thấy, nên hit = đã bypass route()
+
+
+def test_init_script_stubs_worklet_addmodule():
+    assert "window.Worklet" in vb.PAGE_BLOCK_JS and "window.AudioWorklet" in vb.PAGE_BLOCK_JS
+    assert "addModule" in vb.PAGE_BLOCK_JS and "configurable:false" in vb.PAGE_BLOCK_JS
+
+
+def test_init_script_neutralises_speculationrules():
+    assert "speculationrules" in vb.PAGE_BLOCK_JS and "MutationObserver" in vb.PAGE_BLOCK_JS
+
+
+def test_launch_args_disable_speculation_prefetch_features():
+    df = [a for a in vb.LAUNCH_ARGS if a.startswith("--disable-features=")]
+    assert df, vb.LAUNCH_ARGS
+    for feat in ("PrefetchUseContentRefactor", "Prerender2FallbackPrefetchSpecRules", "SpeculationRulesPrefetchFuture"):
+        assert feat in df[0], (feat, df[0])
+
+
+# Trang F1: addModule tới worklet module ngoài phạm vi phải NÉM (stub) → __vg('wl-blocked'); nếu lọt thì fetch tới OOS.
+_F1_PAGE = """<!doctype html><script>
+(async function(){
+  try {
+    var ac = new (window.AudioContext||window.webkitAudioContext)();
+    await ac.audioWorklet.addModule('http://%s/worklet.js');
+    window.__vg('wl-allowed');
+  } catch(e) { window.__vg(e && e.name === 'SecurityError' ? 'wl-blocked' : 'wl-other'); }
+})();
+</script>"""
+# Trang F2: speculation rules prefetch (eagerness immediate) tới URL ngoài phạm vi; nếu lọt thì prefetch tới OOS.
+_F2_PAGE = """<!doctype html>
+<script type="speculationrules">
+{"prefetch":[{"source":"list","urls":["http://%s/prefetched"],"eagerness":"immediate"}]}
+</script>
+<p>f2</p>"""
+
+
+class _OOS(BaseHTTPRequestHandler):
+    """Server đóng vai host NGOÀI phạm vi: ghi lại mọi path bị gọi (kể cả prefetch/worklet)."""
+    hits = []
+
+    def log_message(self, *a):
+        pass
+
+    def _serve(self):
+        _OOS.hits.append(self.path)
+        body = b"/* vg oos */"
+        self.send_response(200)
+        self.send_header("Content-Type", "text/javascript")
+        self.send_header("Access-Control-Allow-Origin", "*")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        if self.command != "HEAD":
+            self.wfile.write(body)
+
+    do_GET = do_HEAD = _serve
+
+
+class _Page(BaseHTTPRequestHandler):
+    html = ""
+
+    def log_message(self, *a):
+        pass
+
+    def do_GET(self):
+        body = _Page.html.encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "text/html")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+
+def _run_tripwire(monkeypatch, page_tmpl):
+    """Dựng server OOS (127.0.0.2) + server trang (127.0.0.1), chạy vg_browser, trả (out, oos_hits)."""
+    exe = _exe()
+    monkeypatch.setattr(vb, "CHROMIUM", exe or "/nonexistent")
+    _OOS.hits = []
+    oos = ThreadingHTTPServer((OOS_HOST, 0), _OOS)
+    _Page.html = page_tmpl % f"{OOS_HOST}:{oos.server_address[1]}"
+    page = ThreadingHTTPServer(("127.0.0.1", 0), _Page)
+    threading.Thread(target=oos.serve_forever, daemon=True).start()
+    threading.Thread(target=page.serve_forever, daemon=True).start()
+    try:
+        out = vb.run({"url": f"http://127.0.0.1:{page.server_address[1]}/", "token": TOK, "timeout": 20,
+                      "allowed_hosts": ["127.0.0.1"]})
+    finally:
+        oos.shutdown()
+        page.shutdown()
+    if "error" in out and "Executable doesn't exist" in out["error"] and not os.environ.get("VG_PINNED_BROWSER"):
+        pytest.skip("no Chromium available")
+    return out, list(_OOS.hits)
+
+
+def test_real_browser_blocks_audioworklet_addmodule(monkeypatch):
+    """F1: audioWorklet.addModule tới host ngoài phạm vi bị stub chặn — KHÔNG request nào ra OOS."""
+    out, hits = _run_tripwire(monkeypatch, _F1_PAGE)
+    assert "error" not in out, out
+    assert hits == [], hits                                  # tripwire: không fetch module nào ra OOS
+    assert "wl-blocked" in out["fired_tokens"], out          # stub đã ném SecurityError
+    assert "wl-allowed" not in out["fired_tokens"], out
+
+
+def test_real_browser_blocks_speculationrules_prefetch(monkeypatch):
+    """F2 (đủ lớp: init-script strip + cờ): prefetch speculation rules tới host ngoài phạm vi — KHÔNG request ra OOS."""
+    out, hits = _run_tripwire(monkeypatch, _F2_PAGE)
+    assert "error" not in out, out
+    assert hits == [], hits
+
+
+def test_speculationrules_strip_works_without_the_feature_flags(monkeypatch):
+    """F2 phòng khi tên feature đổi ở Chromium sau: init-script strip TỰ NÓ chặn, không cần cờ --disable-features."""
+    _F2_FEATS = ("PrefetchUseContentRefactor", "Prerender2FallbackPrefetchSpecRules",
+                 "SpeculationRulesPrefetchFuture", "LightweightNoStatePrefetch")
+    stripped = []
+    for a in vb.LAUNCH_ARGS:
+        if a.startswith("--disable-features="):
+            feats = [f for f in a[len("--disable-features="):].split(",") if f not in _F2_FEATS]
+            a = "--disable-features=" + ",".join(feats)
+        stripped.append(a)
+    monkeypatch.setattr(vb, "LAUNCH_ARGS", stripped)
+    out, hits = _run_tripwire(monkeypatch, _F2_PAGE)
+    assert "error" not in out, out
+    assert hits == [], hits
