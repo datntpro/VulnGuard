@@ -66,8 +66,10 @@ def _utf8_stem(s: Any, max_len: int = 80) -> str:
     t = re.sub(r"\s+", "_", t)
     t = re.sub(r'[\\/:*?"<>|;,%\']+', "_", t).strip(" ._")
     if len(t) > max_len:
-        # keep the trailing ``_YYYYMMDD`` (or ``_YYYYMMDD`` after a version) so a long name never loses its date
-        m = re.search(r"_\d{8}$", t)
+        # keep the trailing identifier + ``_YYYYMMDD`` (e.g. ``_Scan5_20261130``, ``_v2_20261130``,
+        # ``_ab12cd34_20261130``) so a long name never loses the scan/version id OR its date — truncate
+        # only the original name part.
+        m = re.search(r"(?:_[^_\s]{1,40})?_\d{8}$", t)
         tail = m.group(0) if m else ""
         t = (t[: max(1, max_len - len(tail))].rstrip(" ._") + tail)
     return t or "report"
@@ -375,7 +377,13 @@ def _sweep(now: Optional[float] = None) -> None:
     try:
         root = jobs_root()
         mine = instance_id()
-        for p in root.iterdir():
+        entries = list(root.iterdir())
+    except OSError:
+        return
+    for p in entries:
+        # Mỗi mục độc lập: một dir/file biến mất giữa chừng (chủ của nó hoặc sweeper khác xoá) chỉ bỏ qua
+        # mục đó, KHÔNG làm hỏng cả lượt sweep (race rmdir/mkdir giữa các instance).
+        try:
             if p.is_symlink():
                 continue
             if p.is_dir():
@@ -405,8 +413,8 @@ def _sweep(now: Optional[float] = None) -> None:
                         _unlink(p)
                 except OSError:
                     pass
-    except OSError:
-        pass
+        except OSError:
+            continue           # vanished mid-sweep — skip this entry, keep sweeping the rest
 
 
 def _evict(job: Job) -> None:
@@ -479,7 +487,12 @@ def _ensure_worker() -> None:
 
 
 def _write_private(path: Path, data: bytes) -> None:
-    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    try:
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    except FileNotFoundError:
+        # Thư mục instance bị một sweeper khác thu hồi (coi là dir rỗng) giữa jobs_dir() và open() → tạo lại rồi ghi.
+        path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     with os.fdopen(fd, "wb") as f:
         f.write(data)
 

@@ -90,6 +90,16 @@ def test_utf8_stem_long_name_keeps_date():
     assert px._utf8_stem("short_20261127") == "short_20261127"
 
 
+def test_utf8_stem_long_name_keeps_scan_id():
+    # [#111] một tên rất dài không được làm MẤT hậu tố định danh `_ScanN` (chỉ cắt phần tên gốc).
+    stem = px._utf8_stem("VulnGuard_" + "Dự_án_rất_dài_" * 20 + "_Scan7_20261130")
+    assert len(stem) <= 80
+    assert stem.endswith("_Scan7_20261130"), stem           # giữ cả scan id lẫn ngày
+    # các dạng id khác (version / 8-hex) cũng được giữ
+    assert px._utf8_stem("VulnGuard_" + "x" * 200 + "_v12_20261130").endswith("_v12_20261130")
+    assert px._utf8_stem("VulnGuard_" + "y" * 200 + "_ab12cd34_20261130").endswith("_ab12cd34_20261130")
+
+
 # ── multi-worker job sweep ──
 def test_sweep_never_deletes_other_instance_files(monkeypatch):
     root = px.jobs_root()
@@ -161,6 +171,84 @@ def test_mailer_engine_failure_sends_without_attachment():
     finally:
         db.close()
     assert sent["att"] == [] and "Không tạo được PDF" in sent["body"]
+
+
+def test_mailer_render_records_audit(caplog):
+    # [#111] đường render của mailer phải ghi vulnguard.audit như download/async (nhất quán).
+    import logging
+    from api.database import SessionLocal
+    from api.services import mailer
+    sid, name = _mail_fixtures()
+    db = SessionLocal()
+    pre = px.Prepared(3, lambda: ({}, "VulnGuard_x_Scan2_20261130", "VulnGuard_x_Scan2_20261130", "scan"))
+    try:
+        with patch.object(px, "prepare", return_value=pre), \
+             patch.object(px, "render_pdf", return_value=(b"%PDF-1.7 fake", "stem", "stem")), \
+             caplog.at_level(logging.INFO, logger="vulnguard.audit"):
+            out = mailer._scan_pdf(db, sid)
+    finally:
+        db.close()
+    assert out and out[0][:5] == b"%PDF-"
+    lines = [r.getMessage() for r in caplog.records if r.name == "vulnguard.audit"]
+    assert any("mode=mailer" in m and "outcome=ok" in m and "kind=scan" in m for m in lines), lines
+
+
+def test_mailer_render_failure_records_audit(caplog):
+    import logging
+    from api.database import SessionLocal
+    from api.services import mailer
+    from scanner.pdf.errors import PdfCompileError
+    sid, name = _mail_fixtures()
+    db = SessionLocal()
+    pre = px.Prepared(1, lambda: ({}, "s", "s", "scan"))
+    try:
+        with patch.object(px, "prepare", return_value=pre), \
+             patch.object(px, "render_pdf", side_effect=PdfCompileError("boom")), \
+             caplog.at_level(logging.INFO, logger="vulnguard.audit"):
+            out = mailer._scan_pdf(db, sid)
+    finally:
+        db.close()
+    assert out is None
+    lines = [r.getMessage() for r in caplog.records if r.name == "vulnguard.audit"]
+    assert any("mode=mailer" in m and "outcome=error" in m for m in lines), lines
+
+
+# ── job sweep: rmdir/mkdir races are idempotent/tolerant (#111) ──
+def test_write_private_recreates_reclaimed_dir():
+    import shutil
+    d = px.jobs_dir()
+    shutil.rmtree(d)                               # another instance's sweeper reclaimed our (empty) dir
+    target = d / ("a" * 32 + ".pdf")
+    px._write_private(target, b"%PDF-1.7 x")       # must recreate the parent and write, not raise
+    assert target.is_file() and target.read_bytes().startswith(b"%PDF")
+    px._unlink(target)
+
+
+def test_sweep_tolerates_vanishing_dir(monkeypatch):
+    import pathlib
+    import shutil
+    root = px.jobs_root()
+    gone = root / "w222222-feedface"
+    gone.mkdir(exist_ok=True)
+    other = root / "w333333-cafebabe"
+    other.mkdir(exist_ok=True)
+    stale = other / ("d" * 32 + ".pdf")
+    stale.write_bytes(b"x")
+    old = time.time() - 2 * px.JOB_TTL_S - 10
+    os.utime(stale, (old, old))
+    real_iterdir = pathlib.Path.iterdir
+
+    def flaky(self):
+        if self.name == "w222222-feedface":
+            raise FileNotFoundError(str(self))     # dir disappeared mid-sweep
+        return real_iterdir(self)
+
+    monkeypatch.setattr(pathlib.Path, "iterdir", flaky)
+    px._sweep()                                    # must NOT raise despite one dir vanishing
+    assert not stale.exists(), "sweep continued past the vanished dir and reclaimed the stale foreign file"
+    monkeypatch.undo()
+    shutil.rmtree(gone, ignore_errors=True)
+    shutil.rmtree(other, ignore_errors=True)
 
 
 # ── /export?format=pdf ignores filters (documented + header) ──
