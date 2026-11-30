@@ -201,9 +201,13 @@ _PIPAUDIT_OK = json.dumps({"dependencies": [{"name": "p", "version": "1", "vulns
     {"id": "PYSEC-1", "description": "d", "fix_versions": ["2"], "aliases": []}]}]})
 
 
-@pytest.mark.parametrize("res", [TIMEOUT, (2, "", "boom"), (1, "", ""), (1, "Traceback", "x"), GARBAGE],
-                         ids=["timeout", "bad-exit", "rc1-empty", "rc1-garbage", "garbage-rc0"])
+@pytest.mark.parametrize("res", [TIMEOUT, (2, "", "boom"), (1, "", ""), (1, "Traceback", "x"), GARBAGE,
+                                 (0, "", "")],
+                         ids=["timeout", "bad-exit", "rc1-empty", "rc1-garbage", "garbage-rc0",
+                              "rc0-empty"])
 def test_checkov_failure_modes_raise(monkeypatch, tmp_path, res):
+    # #121: exit 0 + stdout rỗng (asteval ném BaseException giết checkov) KHÔNG
+    # được coi là "sạch" — phải báo lỗi như mọi scanner khác.
     _patch(monkeypatch, iac, res)
     with pytest.raises(ScannerRunError):
         _run(iac.CheckovScanner(str(tmp_path)).scan())
@@ -212,7 +216,9 @@ def test_checkov_failure_modes_raise(monkeypatch, tmp_path, res):
 def test_checkov_missing_and_clean_ok(monkeypatch, tmp_path):
     _patch(monkeypatch, iac, MISSING)
     assert _run(iac.CheckovScanner(str(tmp_path)).scan()) == []
-    _patch(monkeypatch, iac, (0, "", ""))
+    # Sạch = JSON hợp lệ với failed_checks rỗng (checkov --output json luôn in JSON),
+    # KHÔNG phải stdout rỗng (xem test_checkov_failure_modes_raise[rc0-empty]).
+    _patch(monkeypatch, iac, (0, json.dumps({"results": {"failed_checks": []}}), ""))
     assert _run(iac.CheckovScanner(str(tmp_path)).scan()) == []
     _patch(monkeypatch, iac, (1, _CHECKOV_OK, ""))
     assert len(_run(iac.CheckovScanner(str(tmp_path)).scan())) == 1
