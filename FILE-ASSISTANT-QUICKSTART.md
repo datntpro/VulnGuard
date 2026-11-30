@@ -18,12 +18,12 @@ Complete Phase 1 (MVP) implementation for AI-powered file chat with local Ollama
   - Files (summaries, chunks, search)
   - WebSocket streaming (optional)
 
-✅ **Frontend (React)**
-- `file-assistant.jsx` — Complete UI component
-  - Home screen (browse sessions)
+✅ **Frontend (vanilla JS, no build)**
+- `web/file-assistant.html` — Standalone UI served at `/static/file-assistant.html`
+  - Session list (browse / delete)
   - File selector (1-3 files)
-  - Chat interface (real-time messages)
-  - File sidebar (summaries, metadata)
+  - Chat interface (WebSocket streaming, real-time)
+  - i18n vi/en, feature-flag aware
 
 ✅ **Pydantic Schemas**
 - `file_assistant_schemas.py` — Request/response validation
@@ -97,16 +97,18 @@ Expected response:
 
 ---
 
-## 🎨 Frontend Integration
+## 🎨 Frontend
 
-### Option A: Single React File (Easiest)
+Already wired — no build step, no React. The UI is a standalone static page:
 
-1. Copy `web/file-assistant.jsx` to your web folder
-2. Add mount point in your HTML:
+1. Open `/static/file-assistant.html` directly, or click the **File Assistant** nav item in the main app.
+2. It calls the same `/api/file-assistant/*` endpoints and streams replies over the WebSocket
+   `/api/file-assistant/sessions/{id}/chat/stream`.
+
+<details><summary>(legacy React snippet — no longer used)</summary>
 
 ```html
 <div id="file-assistant-app"></div>
-<script src="file-assistant.jsx"></script>
 <script>
   ReactDOM.render(
     <FileAssistantApp />,
@@ -115,17 +117,7 @@ Expected response:
 </script>
 ```
 
-### Option B: Add as Tab in Existing UI
-
-If VulnGuard has a tab-based navigation, add:
-
-```html
-<nav>
-  <a href="#scan-engine">Scan Engine</a>
-  <a href="#file-assistant">File Assistant</a> <!-- NEW -->
-  <a href="#settings">Settings</a>
-</nav>
-```
+</details>
 
 ### Option C: Build & Bundle
 
@@ -207,7 +199,7 @@ VulnGuard/
 │   │   └── file_assistant.py         ← FastAPI routes
 │   └── main.py                       ← Includes router
 └── web/
-    └── file-assistant.jsx             ← React component
+    └── file-assistant.html            ← standalone UI (vanilla JS, no build)
 ```
 
 ---
