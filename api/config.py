@@ -53,8 +53,9 @@ class Settings(BaseSettings):
     # 1.9: feature flags — tắt để ẩn module ngoài ICP khỏi bản bán.
     feature_coworker: bool = True
     feature_docreview: bool = True
-    # File Assistant chưa có UI (B-4) → mặc định tắt (D-8). Bật: FEATURE_FILE_ASSISTANT=true
-    feature_file_assistant: bool = False
+    # File Assistant: UI + WebSocket streaming đã xong (#165) → bật mặc định (D-8 đảo lại).
+    # Tắt: FEATURE_FILE_ASSISTANT=false (admin/env vẫn override được).
+    feature_file_assistant: bool = True
     # Secret ký JWT + mã hoá API key cloud AI. Để trống → tự sinh & lưu vào
     # <storage>/secret.key (chmod 600). Đặt cố định nếu chạy nhiều instance.
     vulnguard_secret_key: str = ""

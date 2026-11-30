@@ -40,7 +40,7 @@ Mẫu: `.env.example` (Docker) và `.env.native.example` (Native). Không commit
 | `SONARQUBE_URL`, `SONARQUBE_TOKEN` | rỗng | SonarQube. Có thể ghi đè trong Settings |
 | `SONARQUBE_TIMEOUT` | `900` | Giây |
 | `FEATURE_COWORKER`, `FEATURE_DOCREVIEW` | `true` | Tắt module. API của module bị tắt trả 404 |
-| `FEATURE_FILE_ASSISTANT` | `false` | File Assistant chưa có UI nên mặc định tắt (404). Bật bằng `true` |
+| `FEATURE_FILE_ASSISTANT` | `true` | File Assistant đã có UI + streaming (#165) nên mặc định bật (D-8 đảo lại). Tắt bằng `false` → API trả 404 |
 | `SCAN_ALLOWED_ROOTS` | rỗng | CSV thư mục được phép scan. Rỗng: Docker `/workspace`, native thư mục home. Luôn thêm `storage/scan_uploads`. Áp dụng cho mọi vai trò |
 | `FILE_ASSISTANT_ALLOWED_ROOTS` | rỗng | CSV thư mục File Assistant được đọc. Rỗng: như `SCAN_ALLOWED_ROOTS` |
 | `BODY_MAX_BYTES` | 300 MiB | Giới hạn body cho mọi request POST/PUT/PATCH khác (413 khi vượt) |

@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+### Changed
+- **File Assistant bật mặc định (D-8 đảo lại)**: `FEATURE_FILE_ASSISTANT` mặc định đổi từ `false` → `true` vì UI + WebSocket streaming đã hoàn thiện (#165). Admin/env vẫn tắt được bằng `FEATURE_FILE_ASSISTANT=false`. Bảo vệ không đổi: auth/RBAC, chặn Origin, path-traversal (allow-list roots) vẫn áp dụng; `AUTH_ENABLED=false` vẫn khoá File Assistant (403).
+
 ### Security
 - Hardened scanner isolation from scanned content.
 - Bounded scanner resources and file discovery: capped scanner output, per-tool wall-clock budget, symlink-free bounded file discovery, clone size limit, report recipient restricted to the caller unless ADMIN.
