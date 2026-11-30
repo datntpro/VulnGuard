@@ -23,13 +23,19 @@ rules:
   - id: sql-injection-format
     patterns:
       - pattern-either:
-          - pattern: $CURSOR.$EXEC(f"...", ...)
+          # f-string CÓ nội suy (kể cả cả câu là một biến `f"{q}"`); bỏ f-string hằng không có `{}` (vd f"SELECT 1")
+          - patterns:
+              - pattern: $CURSOR.$EXEC($FSTR, ...)
+              - metavariable-pattern:
+                  metavariable: $FSTR
+                  patterns:
+                    - pattern: f"..."
+                    - pattern-not-regex: ^f["'][^{}]*["']$
           - pattern: $CURSOR.$EXEC("..." % $INPUT, ...)
           - pattern: $CURSOR.$EXEC("...".format(...), ...)
       - metavariable-regex:
           metavariable: $EXEC
           regex: ^(execute|executemany|executescript)$
-      - pattern-not: $CURSOR.$EXEC(f"{...}", ...)
     message: "SQL injection via f-string, % or .format(). Use parameterized queries."
     languages: [python]
     severity: ERROR
@@ -39,11 +45,21 @@ rules:
   # ── Command Injection ──────────────────────────────────────────────────────
   - id: subprocess-shell-true
     patterns:
-      - pattern: subprocess.$FUNC(..., shell=True, ...)
-      - metavariable-regex:
-          metavariable: $FUNC
-          regex: ^(run|call|Popen|check_output|check_call|getoutput|getstatusoutput)$
-    message: "subprocess with shell=True can lead to command injection."
+      - pattern-either:
+          # shell=True: chỉ các hàm CÓ tham số shell (getoutput/getstatusoutput không có → bỏ khỏi đây)
+          - patterns:
+              - pattern: subprocess.$FUNC(..., shell=True, ...)
+              - metavariable-regex:
+                  metavariable: $FUNC
+                  regex: ^(run|call|Popen|check_output|check_call)$
+          # getoutput/getstatusoutput LUÔN chạy qua shell → rủi ro với lệnh động (trừ chuỗi literal)
+          - patterns:
+              - pattern-either:
+                  - pattern: subprocess.getoutput($CMD, ...)
+                  - pattern: subprocess.getstatusoutput($CMD, ...)
+              - pattern-not: subprocess.getoutput("...", ...)
+              - pattern-not: subprocess.getstatusoutput("...", ...)
+    message: "subprocess with shell=True — or subprocess.getoutput/getstatusoutput, which always run via the shell — can lead to command injection."
     languages: [python]
     severity: ERROR
     metadata:
@@ -126,9 +142,10 @@ rules:
   - id: hardcoded-password-variable
     patterns:
       - pattern: $VAR = "$PASS"
+      # Tên biến chứa từ khoá bí mật, NHƯNG loại các hằng đặt-tên-field/header/cột… (chúng giữ TÊN, không phải giá trị bí mật)
       - metavariable-regex:
           metavariable: $VAR
-          regex: (?i).*(password|passwd|pwd|secret|api_?key|token|credential)
+          regex: (?i)^(?!.*_(?:header|headers|field|fields|name|names|column|columns|param|params|key_?name|attr|attrs|attribute|attributes|prop|props|property|properties|label|labels|cookie|cookies|title|prefix|suffix)$).*(?:password|passwd|pwd|secret|api_?key|token|credential)
       - metavariable-regex:
           metavariable: $PASS
           regex: ^(?![A-Z][A-Z0-9_]*$)(?!https?://)\S{8,}$
