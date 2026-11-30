@@ -47,9 +47,10 @@ def test_page_uses_textContent_not_innerhtml_for_messages():
     assert "el.textContent = text" in block and "el.innerHTML" not in block
 
 
-def test_default_flag_is_false():
+def test_default_flag_is_true():
+    # #166 bật File Assistant mặc định (default False -> True) trong api/config.py.
     from api.config import Settings
-    assert Settings.model_fields["feature_file_assistant"].default is False
+    assert Settings.model_fields["feature_file_assistant"].default is True
 
 
 # ── streaming đầu-cuối (server) với engine giả ──────────────────────────────
