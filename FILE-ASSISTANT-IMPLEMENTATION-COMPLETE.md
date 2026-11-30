@@ -53,7 +53,7 @@ A complete, production-ready **AI-powered file chat system** integrated with Vul
 
 | File | Purpose |
 |------|---------|
-| `web/file-assistant.jsx` | Complete React UI component (home, file selector, chat) |
+| `web/file-assistant.html` | Standalone UI (vanilla JS, no build step): session list, file picker, chat with WebSocket streaming. Served at `/static/file-assistant.html`, linked from the SPA nav. |
 
 ### Integration & Setup
 
@@ -375,7 +375,7 @@ Ensure frontend connects to: `ws://localhost:8000/api/file-assistant/sessions/{i
 
 1. **Setup** — Follow FILE-ASSISTANT-QUICKSTART.md
 2. **Test** — Try the health check & create a session
-3. **Integrate Frontend** — Mount file-assistant.jsx in your UI
+3. **Frontend** — already wired: open `/static/file-assistant.html` (or the "File Assistant" nav item); no build step
 4. **Customize** — Adjust chunk size, context limits, model selection
 5. **Deploy** — Run in production with docker compose
 6. **Monitor** — Check logs for errors, track session count
