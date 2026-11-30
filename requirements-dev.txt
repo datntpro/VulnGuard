@@ -1090,9 +1090,9 @@ mdurl==0.1.2 \
     # via
     #   -c api/requirements.txt
     #   markdown-it-py
-openai==3.59.0 \
-    --hash=sha256:e4e57d5c28bed6efe6483c9f61ba59be13fa16edde4b771cdaf5c7ca70bc9ff1 \
-    --hash=sha256:e613537ac5f082c58f652a536ed4215b19a29d360c4348cca86f0e563f7a0b1f
+openai==3.60.0 \
+    --hash=sha256:077657587f7d2d55b943a135c3e183f87cf7dc66644caa3c0bbc2bde1fe65de9 \
+    --hash=sha256:476e79f256a4ce74848b7abae9f074352a69dca6e7e8987d565ee883a3b7e496
     # via
     #   -c api/requirements.txt
     #   -r api/requirements.in
