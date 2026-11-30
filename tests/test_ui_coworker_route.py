@@ -369,10 +369,14 @@ def _step_mock(page, pending, status="awaiting_confirmation"):
 
 
 RISKY = {"id": "p1", "action": "read_file", "args": {"path": ".env"}, "kind": "sensitive_read", "confirm_token": "tok1",
-         "requires_explicit": True, "expires_in": 600, "warning": {"reason": "sensitive_path", "suspicious": True},
+         "requires_explicit": True, "risky": True, "expires_in": 600, "warning": {"reason": "sensitive_path", "suspicious": True},
          "preview": {"kind": "sensitive_read", "path": ".env", "reason": "sensitive_path"}}
 PLAIN = {"id": "p2", "action": "exec", "args": {"command": "ls"}, "kind": "side_effect", "confirm_token": "tok2",
-         "requires_explicit": False, "expires_in": 600, "warning": None, "preview": {"kind": "exec", "command": "ls"}}
+         "requires_explicit": False, "risky": False, "expires_in": 600, "warning": None, "preview": {"kind": "exec", "command": "ls"}}
+# Cloud pending bình thường: phải duyệt tay (requires_explicit) nhưng KHÔNG hiện hộp đỏ "Risky action".
+CLOUD_PLAIN = {"id": "p3", "action": "exec", "args": {"command": "ls"}, "kind": "side_effect", "confirm_token": "tok3",
+               "requires_explicit": True, "risky": False, "expires_in": 600, "warning": None,
+               "preview": {"kind": "exec", "command": "ls"}}
 
 
 def test_risky_pending_disables_auto_approve_and_needs_explicit_ack(browser, base_url, admin, env):
@@ -392,6 +396,18 @@ def test_risky_pending_disables_auto_approve_and_needs_explicit_ack(browser, bas
     page.wait_for_function("() => !document.querySelector('.confirm')")
     appr = [b for _, _, b in rec.calls("POST", "/step") if b.get("approve")][0]
     assert appr == {"folder_id": "f1", "skill_id": None, "approve": "p1", "ack": "tok1", "explicit": True}
+    ctx.close()
+
+
+def test_plain_cloud_pending_has_no_risky_box(browser, base_url, admin, env):
+    # Cloud pending không rủi ro: hiện thẻ xác nhận thường, KHÔNG có hộp đỏ "Risky action".
+    ctx, page, rec = open_page(browser, base_url, admin, lang="en", route=lambda p: _step_mock(p, CLOUD_PLAIN))
+    page.wait_for_function("() => document.querySelector('#folderSel').value === 'f1'")
+    page.fill("#input", "liệt kê"); page.click("#send")
+    page.wait_for_selector(".confirm", timeout=15000)
+    assert page.locator(".confirm.risky").count() == 0
+    assert page.locator(".confirm .risk").count() == 0
+    assert page.locator("#approveBtn").is_enabled()                        # duyệt tay được ngay, không cần tick ack
     ctx.close()
 
 
