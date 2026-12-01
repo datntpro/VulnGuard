@@ -6,6 +6,7 @@ SAST Scanners:
 import json
 import logging
 import os
+import re
 import socket
 import tempfile
 import asyncio
@@ -33,7 +34,7 @@ def _has_internet(host: str = "semgrep.dev", port: int = 443, timeout: float = 3
 
 
 # Guard cho CVE-2026-132276 (wcmatch ReDoS): glob `paths:` của rule registry có nhiều '*' giữa literal + tên file
-# do kẻ tấn công đặt = CPU DoS. Glob registry hiện tại ≤2 sao; >3 sao thì bỏ lượt registry (bundled vẫn chạy).
+# do kẻ tấn công đặt = CPU DoS. Glob registry thật hiện có tối đa 3 ký tự đại diện; >3 thì bỏ lượt registry (bundled vẫn chạy, scan = partial).
 MAX_REGISTRY_GLOB_STARS = 3
 _CFG_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "config")
 
@@ -48,25 +49,32 @@ _REGISTRY_URL = "https://semgrep.dev/c/{}"
 _REGISTRY_MAX_BYTES = 30 * 1024 * 1024
 
 
-GLOB_MAX_LEN = 256  # glob dài bất thường → coi là rủi ro ngay, khỏi đếm
+GLOB_MAX_LEN = 200  # glob dài bất thường → coi là rủi ro ngay, khỏi đếm
+
+_GLOB_OTHER_RE = re.compile(r"\?|\[|\{")
 
 
-def glob_star_count(glob: str) -> int:
+def glob_wildcards(glob: str) -> int:
     """Điểm rủi ro ReDoS của một glob wcmatch (8.5.2, CVE-2026-132276).
 
-    Đếm '*' KHÔNG thuộc globstar-segment thật ('**' đứng riêng nguyên một path segment là rẻ),
-    cộng số '?' và số nhóm '{...}'. '**' kẹp giữa literal (vd 'a**a') KHÔNG phải globstar nên mỗi
-    '*' vẫn được tính — đó chính là dạng gây backtracking đa thức (vd 'a**a**a**a**a**b': 10 sao,
-    strip '**' trước khi đếm thì ra 0 và lọt guard). Glob dài > GLOB_MAX_LEN bị tính là rủi ro ngay."""
+    wcmatch biên dịch MỖI '*' trong một segment thành một `[^/]*?` riêng, nên mỗi '*' tính 1
+    (kể cả trong '**' kẹp giữa literal hay '******'). Ngoại lệ duy nhất: segment CHỈ gồm '**'
+    (globstar thật: đầu 'x/', giữa '/x/', cuối '/x'), rẻ nên không tính. Cộng thêm mỗi '?',
+    '[' và '{'. Glob dài hơn GLOB_MAX_LEN được tính là rủi ro ngay (trả về GLOB_MAX_LEN).
+    Chỉ dùng thao tác chuỗi/regex, không gọi wcmatch."""
     g = str(glob)
     if len(g) > GLOB_MAX_LEN:
         return GLOB_MAX_LEN
-    stars = sum(seg.count("*") for seg in g.split("/") if seg != "**")
-    return stars + g.count("?") + g.count("{")
+    n = 0
+    for seg in g.split("/"):
+        if seg == "**":
+            continue
+        n += seg.count("*") + len(_GLOB_OTHER_RE.findall(seg))
+    return n
 
 
 def risky_registry_globs(rules_yaml: str, limit: int = MAX_REGISTRY_GLOB_STARS) -> List[str]:
-    """Các glob `paths.include/exclude` trong YAML rule có điểm rủi ro (glob_star_count) > `limit`."""
+    """Các glob `paths.include/exclude` trong YAML rule có glob_wildcards > `limit`."""
     import yaml
     try:
         doc = yaml.safe_load(rules_yaml) or {}
@@ -79,7 +87,7 @@ def risky_registry_globs(rules_yaml: str, limit: int = MAX_REGISTRY_GLOB_STARS) 
             continue
         for key in ("include", "exclude"):
             for g in paths.get(key) or []:
-                if isinstance(g, str) and glob_star_count(g) > limit:
+                if isinstance(g, str) and glob_wildcards(g) > limit:
                     bad.append(g)
     return bad
 
@@ -187,10 +195,11 @@ class SemgrepScanner(BaseScanner):
                 online = await self._run_semgrep(config_args, timeout=120)
                 add_findings(online)
             except ScannerRunError as e:
-                # Timeout của lượt online (registry chậm) không làm hỏng kết quả bundled.
-                if "timeout" not in str(e).lower():
-                    raise
-                logger.warning(f"Semgrep online pass bỏ qua: {e}")
+                # Lượt online lỗi (timeout, tool hỏng...) không làm mất findings của bundled:
+                # trả findings đã có và đánh dấu partial qua warnings.
+                short = str(e).replace("\n", " ")[:200]
+                logger.warning(f"Semgrep online pass failed: {short}")
+                self.warnings.append(f"semgrep registry pass failed: {short}")
         else:
             logger.info("Semgrep: không có internet — bỏ qua online registry rules (offline mode)")
 
@@ -208,10 +217,9 @@ class SemgrepScanner(BaseScanner):
                 continue
             bad = await asyncio.to_thread(risky_registry_globs, text)
             if bad:
-                msg = (f"Semgrep: bỏ lượt registry — {rs} có glob paths: rủi ro ReDoS wcmatch "
-                       f"(> {MAX_REGISTRY_GLOB_STARS} điểm *|?|{{, CVE-2026-132276): {bad[:3]}")
-                logger.warning(msg)
-                self.warnings.append(msg)
+                logger.warning(f"Semgrep: registry pass skipped — {rs} has risky globs "
+                               f"(> {MAX_REGISTRY_GLOB_STARS} wildcards): {bad[:3]}")
+                self.warnings.append("semgrep registry pass skipped: risky glob (CVE-2026-132276)")
                 return False
         return True
 
