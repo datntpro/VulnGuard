@@ -60,8 +60,6 @@ git -C "$REPO_ROOT" archive --format=tar HEAD | tar -x -C "$PKGDIR"
 PRUNE=(tests eval docs .github .gitleaks.toml
        docker-compose.yml docker-compose.lan.yml docker-compose.local-images.yml
        docker-compose.pentest-sandbox.yml .dockerignore
-       File-Assistant-Specification.docx File-Assistant-Implementation-Plan.md
-       FILE-ASSISTANT-IMPLEMENTATION-COMPLETE.md FILE-ASSISTANT-QUICKSTART.md
        requirements-dev.txt requirements-dev.in run.ps1 setup.ps1)
 for p in "${PRUNE[@]}"; do rm -rf "${PKGDIR:?}/$p"; done
 
