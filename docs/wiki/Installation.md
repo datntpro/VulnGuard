@@ -74,7 +74,15 @@ Binary được đặt vào `/usr/local/bin` nếu ghi được, nếu không th
 
 Việc cần làm: mở file, đăng nhập, đổi mật khẩu, rồi **xoá file**.
 
-Nếu không chạy bootstrap, lần đầu mở app sẽ hiện màn hình tạo ADMIN (`POST /api/auth/setup`, chỉ dùng được khi DB chưa có user nào).
+#### Đăng nhập lần đầu: Native vs Docker
+
+Trang đăng nhập tự dò trạng thái qua `GET /api/auth/status` (`setup_required` / `setup_token_required`) rồi hiện đúng màn hình:
+
+- **Native (`setup.sh`):** `bootstrap_admin.py` đã tạo sẵn ADMIN → mở app thấy **form đăng nhập**. Mật khẩu ban đầu lấy trong `storage/admin_credentials.txt`.
+- **Docker (`docker compose up`):** **không** chạy bootstrap → DB chưa có user → mở app thấy **màn hình thiết lập lần đầu** (`POST /api/auth/setup`, chỉ dùng được khi DB chưa có user). Màn này yêu cầu **setup token** để tránh người lạ trong LAN chiếm tài khoản ADMIN đầu tiên. Lấy token:
+  - đọc file `storage/setup_token` trên máy chủ, hoặc
+  - `docker exec vulnguard-api cat /app/storage/setup_token`, hoặc
+  - đặt sẵn biến môi trường `VULNGUARD_SETUP_TOKEN` (≥ 16 ký tự).
 
 > **Nên dùng `--no-run` rồi `bash run.sh`.** Khi `setup.py` tự chạy server (không có `--no-run`), nó bind `VULNGUARD_BIND` (mặc định `127.0.0.1`) nhưng không thêm `.venv/bin` vào `PATH`. Khi đó các tool cài trong `.venv` (semgrep, bandit, pip-audit, detect-secrets, checkov) sẽ bị báo `skipped`. `run.sh` thì đưa `.venv/bin` lên đầu `PATH`.
 
