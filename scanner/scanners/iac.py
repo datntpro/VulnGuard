@@ -21,6 +21,15 @@ logger = logging.getLogger(__name__)
 _CFG_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "config")
 
 
+def _checkov_crash_name(stderr: str) -> str:
+    """Return a short exception name when stderr holds a Python traceback, else ''."""
+    if "Traceback (most recent call last)" not in (stderr or ""):
+        return ""
+    lines = [ln.strip() for ln in stderr.splitlines() if ln.strip()]
+    last = lines[-1] if lines else "unknown"
+    return last.split(":", 1)[0][:200] or "unknown"
+
+
 class CheckovScanner(BaseScanner):
     """Checkov — comprehensive IaC scanner."""
     scan_type = "IAC"
@@ -69,6 +78,11 @@ class CheckovScanner(BaseScanner):
                 f"checkov không in output (exit {rc}) — coi là quét lỗi, "
                 f"không phải sạch: {stderr[-500:]}")
 
+        # A framework runner that crashed while others printed JSON must not read as fully OK (#121).
+        crash = _checkov_crash_name(stderr)
+        if crash:
+            self.warnings.append(f"checkov: framework crashed: {crash}")
+
         # Checkov có thể in tiền tố/nhiều JSON objects
         try:
             data = json.loads(stdout)
@@ -88,6 +102,11 @@ class CheckovScanner(BaseScanner):
         for results in results_list:
             if not isinstance(results, dict):
                 continue
+
+            summary = results.get("summary")
+            perr = (summary if isinstance(summary, dict) else results).get("parsing_errors", 0)
+            if isinstance(perr, int) and not isinstance(perr, bool) and perr > 0:
+                self.warnings.append(f"checkov: {perr} file(s) could not be parsed")
 
             failed_checks = results.get("results", {}).get("failed_checks", [])
 
