@@ -51,18 +51,26 @@ _REGISTRY_MAX_BYTES = 30 * 1024 * 1024
 
 GLOB_MAX_LEN = 200  # glob dài bất thường → coi là rủi ro ngay, khỏi đếm
 
-_GLOB_WILDCARD_RE = re.compile(r"\*\*|\*|\?|\[|\{")
+_GLOB_OTHER_RE = re.compile(r"\?|\[|\{")
 
 
 def glob_wildcards(glob: str) -> int:
     """Điểm rủi ro ReDoS của một glob wcmatch (8.5.2, CVE-2026-132276).
 
-    Mỗi `**`, `*`, `?`, lớp ngoặc vuông `[` và nhóm ngoặc nhọn `{` tính 1. Glob dài hơn GLOB_MAX_LEN
-    được tính là rủi ro ngay (trả về GLOB_MAX_LEN). Chỉ dùng regex trên chuỗi, không gọi wcmatch."""
+    wcmatch biên dịch MỖI '*' trong một segment thành một `[^/]*?` riêng, nên mỗi '*' tính 1
+    (kể cả trong '**' kẹp giữa literal hay '******'). Ngoại lệ duy nhất: segment CHỈ gồm '**'
+    (globstar thật: đầu 'x/', giữa '/x/', cuối '/x'), rẻ nên không tính. Cộng thêm mỗi '?',
+    '[' và '{'. Glob dài hơn GLOB_MAX_LEN được tính là rủi ro ngay (trả về GLOB_MAX_LEN).
+    Chỉ dùng thao tác chuỗi/regex, không gọi wcmatch."""
     g = str(glob)
     if len(g) > GLOB_MAX_LEN:
         return GLOB_MAX_LEN
-    return len(_GLOB_WILDCARD_RE.findall(g))
+    n = 0
+    for seg in g.split("/"):
+        if seg == "**":
+            continue
+        n += seg.count("*") + len(_GLOB_OTHER_RE.findall(seg))
+    return n
 
 
 def risky_registry_globs(rules_yaml: str, limit: int = MAX_REGISTRY_GLOB_STARS) -> List[str]:

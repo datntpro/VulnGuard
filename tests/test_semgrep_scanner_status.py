@@ -107,11 +107,20 @@ def test_risky_glob_skip_is_partial(monkeypatch, tmp_path):
 
 
 @pytest.mark.parametrize("glob_,n", [
-    ("**/*.py", 2), ("a**a**a**a**a**b", 5), ("a?b?c?d?e", 4),
+    ("**/*.py", 1), ("**/wp-content/plugins/**/*.php", 1), ("a/**", 0),
+    ("a**a**a**a**a**b", 10), ("a**a**a**b", 6), ("a******b", 6), ("a?b?c?d?e", 4),
     ("{a,b}{c,d}{e,f}{g,h}", 4), ("[ab][cd][ef][gh]", 4),
 ])
 def test_glob_wildcards_table(glob_, n):
     assert sast.glob_wildcards(glob_) == n
+
+
+@pytest.mark.parametrize("g", ["a**a**a**a**a**b", "a**a**a**b", "a******b", "a****a****b",
+                               "a?b?c?d?e", "{a,b}{c,d}{e,f}{g,h}", "[ab][cd][ef][gh]"])
+def test_slow_globs_are_rejected(g):
+    # each '*' compiles to its own quantifier, so these are slow per path and must not pass the guard
+    assert sast.glob_wildcards(g) > sast.MAX_REGISTRY_GLOB_STARS
+    assert sast.risky_registry_globs("rules:\n- id: x\n  paths:\n    include: ['%s']\n" % g) == [g]
 
 
 def test_overlong_glob_is_risky():
@@ -127,6 +136,18 @@ def test_real_registry_globs_pass_the_guard():
     for f in files:
         with open(f, encoding="utf-8") as fh:
             assert sast.risky_registry_globs(fh.read()) == [], f
+
+
+def test_real_registry_globs_max_two_wildcards():
+    import yaml
+    worst = 0
+    for f in glob.glob(os.path.join(_FIXTURES, "*.yaml")):
+        with open(f, encoding="utf-8") as fh:
+            for rule in (yaml.safe_load(fh).get("rules") or []):
+                for k in ("include", "exclude"):
+                    for g in (rule.get("paths") or {}).get(k) or []:
+                        worst = max(worst, sast.glob_wildcards(g))
+    assert worst <= 2
 
 
 def test_risky_globs_check_is_fast_and_does_not_import_wcmatch():

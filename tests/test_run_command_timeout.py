@@ -78,13 +78,15 @@ def test_semgrep_timeout_is_an_error_not_clean(tmp_path, monkeypatch):
 
 # --- registry glob guard (CVE-2026-132276, wcmatch ReDoS) ---
 def test_glob_wildcards_table():
-    assert sast.glob_wildcards("**/*.py") == 2
-    assert sast.glob_wildcards("**/wp-content/plugins/**/*.php") == 3
-    assert sast.glob_wildcards("a**a**a**a**a**b") == 5
+    assert sast.glob_wildcards("**/*.py") == 1
+    assert sast.glob_wildcards("**/wp-content/plugins/**/*.php") == 1
+    assert sast.glob_wildcards("a**a**a**a**a**b") == 10
+    assert sast.glob_wildcards("a**a**a**b") == 6
+    assert sast.glob_wildcards("a******b") == 6
     assert sast.glob_wildcards("a?b?c?d?e") == 4
     assert sast.glob_wildcards("{a,b}{c,d}{e,f}{g,h}") == 4
     assert sast.glob_wildcards("[ab][cd][ef][gh]") == 4
-    for g in ("a**a**a**a**a**b", "a?b?c?d?e", "{a,b}{c,d}{e,f}{g,h}", "[ab][cd][ef][gh]"):
+    for g in ("a**a**a**a**a**b", "a**a**a**b", "a******b", "a?b?c?d?e", "{a,b}{c,d}{e,f}{g,h}", "[ab][cd][ef][gh]"):
         assert sast.glob_wildcards(g) > sast.MAX_REGISTRY_GLOB_STARS
 
 
