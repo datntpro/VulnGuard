@@ -24,24 +24,19 @@ from typing import Callable, List, Tuple
 # (tên check, mô tả lỗi, số finding tối thiểu hoặc None cho check phiên bản)
 Result = Tuple[str, str, str]  # (name, status, detail)
 
-# MANIFEST rule bundled semgrep (danh sách rule id CHÍNH XÁC). Smoke đối chiếu rule trong file với manifest
-# này (không đếm theo số rule có trong file) → xoá/đổi 1 bundled rule làm smoke ĐỎ thay vì vẫn "N/N".
-# Khi cố ý thêm/bớt rule: cập nhật manifest cùng lúc (test_scanner_smoke_contract giữ manifest ⇔ file đồng bộ).
-SEMGREP_RULE_MANIFEST = (
-    "sql-injection-string-concat",
-    "sql-injection-format",
-    "subprocess-shell-true",
-    "os-system-injection",
-    "pickle-loads",
-    "yaml-unsafe-load",
-    "weak-hash-md5",
-    "weak-hash-sha1",
-    "hardcoded-password-variable",
-    "open-with-user-input",
-    "flask-debug-true",
-    "django-debug-true",
-    "requests-with-user-url",
-)
+# MANIFEST rule bundled semgrep: file `scanner/rules/python-security.manifest` (1 id/dòng, đã sắp xếp).
+# Smoke đối chiếu rule trong YAML với manifest này (không đếm theo số rule) → xoá/đổi 1 rule làm smoke ĐỎ.
+# Khi cố ý thêm/bớt rule: sửa manifest cùng lúc.
+RULE_MANIFEST_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "rules",
+                                  "python-security.manifest")
+
+
+def load_rule_manifest(path: str = RULE_MANIFEST_PATH) -> Tuple[str, ...]:
+    with open(path, encoding="utf-8") as f:
+        return tuple(ln.strip() for ln in f if ln.strip() and not ln.lstrip().startswith("#"))
+
+
+SEMGREP_RULE_MANIFEST = load_rule_manifest()
 
 
 def _count(scanner_cls, path: str) -> int:
@@ -310,7 +305,7 @@ def argv_specs(tmpdir: str) -> list:
 
 
 def argv_flags(argv: List[str]) -> List[str]:
-    return [t for t in argv if t.startswith("-")]
+    return [t.split("=", 1)[0] for t in argv if t.startswith("-")]
 
 
 def flag_in_help(flag: str, help_text: str) -> bool:

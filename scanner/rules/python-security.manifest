@@ -1,0 +1,15 @@
+# Exact set of bundled semgrep rule ids in python-security.yaml (one per line, sorted).
+# Edit on purpose when adding or removing a rule; the smoke and tests compare against it.
+django-debug-true
+flask-debug-true
+hardcoded-password-variable
+open-with-user-input
+os-system-injection
+pickle-loads
+requests-with-user-url
+sql-injection-format
+sql-injection-string-concat
+subprocess-shell-true
+weak-hash-md5
+weak-hash-sha1
+yaml-unsafe-load

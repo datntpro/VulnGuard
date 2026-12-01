@@ -82,3 +82,13 @@ def test_scanner_argv_flags_exist_in_pinned_help(idx):
         assert not gone, f"{name}: flag đã drift khỏi `{' '.join(help_cmd)}`: {gone}"
     finally:
         shutil.rmtree(td, ignore_errors=True)
+
+
+def test_argv_flags_splits_equals_form():
+    assert st.argv_flags(["trivy", "--format=json", "--quiet", "path"]) == ["--format", "--quiet"]
+
+
+def test_load_rule_manifest_skips_comments(tmp_path):
+    p = tmp_path / "m.manifest"
+    p.write_text("# header\na\n\nb\n")
+    assert st.load_rule_manifest(str(p)) == ("a", "b")
