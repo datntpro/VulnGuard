@@ -59,6 +59,8 @@ def test_online_failure_gives_partial_in_orchestrator(monkeypatch, tmp_path):
     calls = []
 
     async def fake_run(cmd, **kw):
+        if cmd[0] != "semgrep":
+            return 0, "{}", ""
         calls.append(cmd)
         if len(calls) == 1:
             return 1, _ONE, ""
@@ -89,6 +91,8 @@ def test_risky_glob_skip_is_partial(monkeypatch, tmp_path):
     calls = []
 
     async def fake_run(cmd, **kw):
+        if cmd[0] != "semgrep":
+            return 0, "{}", ""
         calls.append(cmd)
         return 1, _ONE, ""
     monkeypatch.setattr(sast, "run_command", fake_run)
