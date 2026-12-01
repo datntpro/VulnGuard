@@ -1,0 +1,102 @@
+# Extract (rule id + paths only) of the public registry ruleset; test data.
+rules:
+- id: generic.html-templates.security.unquoted-attribute-var.unquoted-attribute-var
+  paths:
+    include:
+    - '*.html'
+    - '*.mustache'
+    - '*.hbs'
+    - '*.twig'
+- id: generic.html-templates.security.var-in-href.var-in-href
+  paths:
+    include:
+    - '*.html'
+    - '*.mustache'
+    - '*.hbs'
+    - '*.twig'
+- id: generic.html-templates.security.var-in-script-tag.var-in-script-tag
+  paths:
+    include:
+    - '*.mustache'
+    - '*.hbs'
+    - '*.html'
+    - '*.twig'
+- id: generic.nginx.security.alias-path-traversal.alias-path-traversal
+  paths:
+    include:
+    - '*.conf'
+    - '*.vhost'
+    - '**/sites-available/*'
+    - '**/sites-enabled/*'
+- id: generic.nginx.security.dynamic-proxy-host.dynamic-proxy-host
+  paths:
+    include:
+    - '*.conf'
+    - '*.vhost'
+    - '**/sites-available/*'
+    - '**/sites-enabled/*'
+- id: generic.nginx.security.dynamic-proxy-scheme.dynamic-proxy-scheme
+  paths:
+    include:
+    - '*.conf'
+    - '*.vhost'
+    - '**/sites-available/*'
+    - '**/sites-enabled/*'
+- id: generic.nginx.security.header-injection.header-injection
+  paths:
+    include:
+    - '*.conf'
+    - '*.vhost'
+    - '**/sites-available/*'
+    - '**/sites-enabled/*'
+- id: generic.nginx.security.header-redefinition.header-redefinition
+  paths:
+    include:
+    - '*.conf'
+    - '*.vhost'
+    - '**/sites-available/*'
+    - '**/sites-enabled/*'
+- id: generic.nginx.security.insecure-redirect.insecure-redirect
+  paths:
+    include:
+    - '*.conf'
+    - '*.vhost'
+    - '**/sites-available/*'
+    - '**/sites-enabled/*'
+- id: generic.nginx.security.insecure-ssl-version.insecure-ssl-version
+  paths:
+    include:
+    - '*.conf'
+    - '*.vhost'
+    - '**/sites-available/*'
+    - '**/sites-enabled/*'
+- id: generic.nginx.security.missing-internal.missing-internal
+  paths:
+    include:
+    - '*.conf'
+    - '*.vhost'
+    - '**/sites-available/*'
+    - '**/sites-enabled/*'
+- id: generic.nginx.security.missing-ssl-version.missing-ssl-version
+  paths:
+    include:
+    - '*.conf'
+    - '*.vhost'
+    - '**/sites-available/*'
+    - '**/sites-enabled/*'
+- id: python.django.security.audit.xss.template-autoescape-off.template-autoescape-off
+  paths:
+    include:
+    - '*.html'
+- id: python.django.security.audit.xss.template-var-unescaped-with-safeseq.template-var-unescaped-with-safeseq
+  paths:
+    include:
+    - '*.html'
+- id: python.flask.security.xss.audit.template-autoescape-off.template-autoescape-off
+  paths:
+    include:
+    - '*.html'
+- id: python.flask.security.xss.audit.template-unescaped-with-safe.template-unescaped-with-safe
+  paths:
+    include:
+    - '*.html'

@@ -1,0 +1,166 @@
+# Extract (rule id + paths only) of the public registry ruleset; test data.
+rules:
+- id: generic.nginx.security.dynamic-proxy-host.dynamic-proxy-host
+  paths:
+    include:
+    - '*.conf'
+    - '*.vhost'
+    - '**/sites-available/*'
+    - '**/sites-enabled/*'
+- id: generic.nginx.security.dynamic-proxy-scheme.dynamic-proxy-scheme
+  paths:
+    include:
+    - '*.conf'
+    - '*.vhost'
+    - '**/sites-available/*'
+    - '**/sites-enabled/*'
+- id: generic.nginx.security.header-injection.header-injection
+  paths:
+    include:
+    - '*.conf'
+    - '*.vhost'
+    - '**/sites-available/*'
+    - '**/sites-enabled/*'
+- id: generic.nginx.security.insecure-ssl-version.insecure-ssl-version
+  paths:
+    include:
+    - '*.conf'
+    - '*.vhost'
+    - '**/sites-available/*'
+    - '**/sites-enabled/*'
+- id: generic.nginx.security.missing-ssl-version.missing-ssl-version
+  paths:
+    include:
+    - '*.conf'
+    - '*.vhost'
+    - '**/sites-available/*'
+    - '**/sites-enabled/*'
+- id: generic.nginx.security.request-host-used.request-host-used
+  paths:
+    include:
+    - '*conf*'
+    - '*nginx*'
+    - '*vhost*'
+    - '**/sites-available/*'
+    - '**/sites-enabled/*'
+- id: java.spring.security.audit.spring-actuator-fully-enabled.spring-actuator-fully-enabled
+  paths:
+    include:
+    - '*properties'
+- id: generic.nginx.security.possible-h2c-smuggling.possible-nginx-h2c-smuggling
+  paths:
+    include:
+    - '*.conf'
+    - '*.vhost'
+    - '**/sites-available/*'
+    - '**/sites-enabled/*'
+- id: scala.play.security.conf-insecure-cookie-settings.conf-insecure-cookie-settings
+  paths:
+    include:
+    - '*.conf'
+- id: scala.lang.security.audit.scalac-debug.scalac-debug
+  paths:
+    include:
+    - '*.sbt*'
+- id: scala.play.security.conf-csrf-headers-bypass.conf-csrf-headers-bypass
+  paths:
+    include:
+    - '*.conf'
+- id: ruby.rails.security.brakeman.check-dynamic-render-local-file-include.check-dynamic-render-local-file-include
+  paths:
+    include:
+    - '*.erb'
+- id: java.android.security.exported_activity.exported_activity
+  paths:
+    exclude:
+    - sources/
+    - classes3.dex
+    - '*.so'
+    include:
+    - '*AndroidManifest.xml'
+- id: generic.visualforce.security.ncino.html.usesriforcdns.use-SRI-for-CDNs
+  paths:
+    include:
+    - '*.component'
+    - '*.page'
+- id: generic.visualforce.security.ncino.vf.xssfromunescapedurlparam.xss-from-unescaped-url-param
+  paths:
+    include:
+    - '*.component'
+    - '*.page'
+- id: generic.visualforce.security.ncino.xml.cspheaderattribute.csp-header-attribute
+  paths:
+    include:
+    - '*.page'
+- id: generic.visualforce.security.ncino.xml.visualforceapiversion.visualforce-page-api-version
+  paths:
+    include:
+    - '*.page-meta.xml'
+- id: kotlin.gradle.security.build-gradle-password-hardcoded.build-gradle-password-hardcoded
+  paths:
+    include:
+    - '*build.gradle.kts'
+- id: php.wordpress-plugins.security.audit.wp-ssrf-audit.wp-ssrf-audit
+  paths:
+    include:
+    - '**/wp-content/plugins/**/*.php'
+- id: yaml.github-actions.security.detect-shai-hulud-backdoor.detect-shai-hulud-backdoor
+  paths:
+    include:
+    - '**/.github/workflows/discussion.yaml'
+- id: package_managers.bun.bun-missing-minimum-release-age.bun-missing-minimum-release-age
+  paths:
+    include:
+    - '**/bunfig.toml'
+    - '**/.bunfig.toml'
+- id: package_managers.dependabot.dependabot-missing-cooldown.dependabot-missing-cooldown
+  paths:
+    include:
+    - '**/.github/dependabot.yml'
+    - '**/.github/dependabot.yaml'
+- id: package_managers.npm.npm-missing-minimum-release-age.npm-missing-minimum-release-age
+  paths:
+    include:
+    - '**/.npmrc'
+- id: package_managers.pnpm.pnpm-block-exotic-sub-dependencies.pnpm-block-exotic-sub-dependencies
+  paths:
+    include:
+    - '**/pnpm-workspace.yaml'
+- id: package_managers.pnpm.pnpm-missing-minimum-release-age.pnpm-minimum-release-age
+  paths:
+    include:
+    - '**/pnpm-workspace.yaml'
+- id: package_managers.pnpm.pnpm-trust-policy.pnpm-trust-policy
+  paths:
+    include:
+    - '**/pnpm-workspace.yaml'
+- id: package_managers.renovate.renovate-missing-minimum-release-age.renovate-missing-minimum-release-age
+  paths:
+    include:
+    - '**/renovate.json'
+    - '**/renovate.json5'
+    - '**/.renovaterc'
+    - '**/.renovaterc.json'
+    - '**/.renovaterc.json5'
+- id: package_managers.uv.uv-missing-dependency-cooldown.uv-missing-dependency-cooldown
+  paths:
+    include:
+    - '**/pyproject.toml'
+    - '**/uv.toml'
+- id: package_managers.yarn.yarn-missing-minimal-age-gate.yarn-missing-minimal-age-gate
+  paths:
+    include:
+    - '**/.yarnrc.yml'
+- id: package_managers.poetry.poetry-missing-solver-min-release-age.poetry-missing-solver-min-release-age
+  paths:
+    include:
+    - '**/poetry.toml'
+    - '**/config.toml'
+- id: package_managers.ruby.bundler-gemfile-missing-cooldown.bundler-gemfile-missing-cooldown
+  paths:
+    include:
+    - '**/Gemfile'
+    - '**/gems.rb'
+    exclude:
+    - '**/vendor/**'
+    - '**/.bundle/**'

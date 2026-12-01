@@ -77,38 +77,22 @@ def test_semgrep_timeout_is_an_error_not_clean(tmp_path, monkeypatch):
 
 
 # --- registry glob guard (CVE-2026-132276, wcmatch ReDoS) ---
-def test_glob_star_count_ignores_globstar():
-    # globstar '**' đứng riêng cả segment là rẻ → không tính; glob thường giữ nguyên hành vi cũ.
-    assert sast.glob_star_count("**/wp-content/plugins/**/*.php") == 1
-    assert sast.glob_star_count("*conf*") == 2
-    assert sast.glob_star_count("*a*a*a*a*b") == 5
-    assert sast.glob_star_count("**/*.py") == 1          # glob bình thường vẫn qua guard (≤3)
+def test_glob_wildcards_table():
+    assert sast.glob_wildcards("**/*.py") == 2
+    assert sast.glob_wildcards("**/wp-content/plugins/**/*.php") == 3
+    assert sast.glob_wildcards("a**a**a**a**a**b") == 5
+    assert sast.glob_wildcards("a?b?c?d?e") == 4
+    assert sast.glob_wildcards("{a,b}{c,d}{e,f}{g,h}") == 4
+    assert sast.glob_wildcards("[ab][cd][ef][gh]") == 4
+    for g in ("a**a**a**a**a**b", "a?b?c?d?e", "{a,b}{c,d}{e,f}{g,h}", "[ab][cd][ef][gh]"):
+        assert sast.glob_wildcards(g) > sast.MAX_REGISTRY_GLOB_STARS
 
 
-def test_glob_star_count_catches_globstar_between_literals():
-    # #131: 'a**a**a**a**a**b' từng bị strip '**' → 0 sao (lọt guard) dù chạy ~1.2s trong wcmatch.
-    # Nay '**' kẹp literal không phải globstar → tính đủ 10 sao, vượt ngưỡng và bị guard bắt.
-    evil = "a**a**a**a**a**b"
-    t0 = time.monotonic()
-    n = sast.glob_star_count(evil)
-    dt = time.monotonic() - t0
-    assert n == 10
-    assert n > sast.MAX_REGISTRY_GLOB_STARS           # bị guard chặn
-    assert dt < 0.05                                   # bản thân guard là string-op, KHÔNG gọi wcmatch
-
-
-def test_glob_star_count_counts_question_marks_and_braces():
-    assert sast.glob_star_count("a?b?c?d") == 3                 # #131: '?' được đếm
-    assert sast.glob_star_count("{a,b}{c,d}{e,f}{g,h}") == 4    # #131: nhóm '{}' được đếm
-    assert sast.glob_star_count("????") > sast.MAX_REGISTRY_GLOB_STARS
-    assert sast.glob_star_count("{a,b}{c,d}{e,f}{g,h}") > sast.MAX_REGISTRY_GLOB_STARS
-
-
-def test_glob_star_count_caps_overlong_glob():
-    # glob dài bất thường bị coi là rủi ro ngay (không cần đếm), vẫn nhanh.
-    long = "a/" * 500
-    assert sast.glob_star_count(long) == sast.GLOB_MAX_LEN
-    assert sast.glob_star_count(long) > sast.MAX_REGISTRY_GLOB_STARS
+def test_glob_wildcards_caps_overlong_glob():
+    long = "a/" * 101   # 202 chars, no wildcard
+    assert len(long) > sast.GLOB_MAX_LEN
+    assert sast.glob_wildcards(long) > sast.MAX_REGISTRY_GLOB_STARS
+    assert sast.risky_registry_globs("rules:\n- id: x\n  paths:\n    include: ['%s']\n" % long) == [long]
 
 
 def test_risky_globs_detected():
@@ -136,7 +120,7 @@ def test_registry_pass_skipped_when_glob_risky(tmp_path, monkeypatch):
     sc = sast.SemgrepScanner(str(tmp_path))
     asyncio.run(sc.scan())
     assert len(calls) == 1 and not any("--config p/" in " ".join(c) for c in calls)  # bundled only
-    assert sc.warnings and any("bỏ lượt registry" in w for w in sc.warnings)   # #131: lộ ra như trạng thái scan
+    assert sc.warnings and any("registry pass skipped" in w for w in sc.warnings)   # #131: lộ ra như trạng thái scan
 
 
 def test_registry_pass_runs_when_globs_ok_or_fetch_fails(tmp_path, monkeypatch):
