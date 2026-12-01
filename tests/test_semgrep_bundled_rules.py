@@ -87,3 +87,12 @@ def test_bundled_rules_against_fixtures(tmp_path):
     assert not got - expected, f"hit không chú thích: {sorted(got - expected)}\n{table}"
     for rid, n in tp.items():
         assert n >= 1, f"rule {rid} has zero true positives\n{table}"
+
+
+def test_manifest_matches_rules():
+    from scanner.scanners.selftest import load_rule_manifest
+    manifest = load_rule_manifest()
+    assert manifest == tuple(sorted(manifest)), "manifest must be sorted"
+    assert set(manifest) == set(_rule_ids()), (
+        "python-security.yaml rule ids differ from python-security.manifest; "
+        "edit the manifest on purpose when adding or removing a rule")
