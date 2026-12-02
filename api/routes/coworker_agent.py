@@ -642,9 +642,47 @@ def _risky(row) -> bool:
     return row.kind in ("sensitive_read", "sensitive_exec") or bool(w.get("suspicious"))
 
 
+def _exec_arg_candidates(toks: List[str]) -> List[str]:
+    """Các chuỗi trong lệnh có thể là đường dẫn: nguyên token, phần sau ':' (git REV:path) và sau '=' (--file=path)."""
+    out: List[str] = []
+    for t in toks:
+        cands = [t]
+        if ":" in t:
+            cands.append(t.rsplit(":", 1)[1])
+        if "=" in t:
+            cands.append(t.split("=", 1)[1])
+        out.extend(c for c in cands if c)
+    return out
+
+
+async def _classify_exec_on_host(folder_id: Optional[str], command: str, cwd: str = "") -> Optional[Dict[str, Any]]:
+    """_classify_exec + kiểm symlink TRÊN HOST (file nằm ở coworker_host, không phải filesystem của API).
+    Fail-closed: host không trả lời được (vd host bản cũ) → gắn cờ 'unverified_path'."""
+    import shlex
+    from api.services import coworker_cloud as cc
+    found = _classify_exec(command, cwd)
+    if found is not None:
+        return found
+    cands = [c for c in dict.fromkeys(_exec_arg_candidates(shlex.split(command or "")[1:])) if not c.startswith("-")]
+    if cwd:
+        cands.append(".")
+    if not cands:
+        return None
+    try:
+        res = await _host_request("GET", "/fs/resolve", params={"folder_id": folder_id, "cwd": cwd, "path": cands[:50]})
+        links = res["links"]
+        paths = [os.path.basename((cwd if c == "." else c).rstrip("/")) or c
+                 for c, real in links.items() if cc.is_sensitive_path(str(real))]
+    except Exception:  # noqa: BLE001 - không kiểm được thì không coi là an toàn
+        return {"paths": [], "reason": "unverified_path"}
+    if paths:
+        return {"paths": list(dict.fromkeys(paths)), "reason": "sensitive_path"}
+    return {"paths": [], "reason": "unverified_path"} if len(cands) > 50 else None
+
+
 def _classify_exec(command: str, cwd: str = "") -> Optional[Dict[str, Any]]:
     """[W3-12 / audit F4] Lệnh exec chạm file nhạy cảm hoặc lịch sử git → warning (None = bình thường).
-    Fail-closed: không tách được (ngoặc không cân) → rủi ro."""
+    Fail-closed: không tách được (ngoặc không cân) → rủi ro. Chỉ xét CHUỖI — symlink do _classify_exec_on_host kiểm."""
     import shlex
     from api.services import coworker_cloud as cc
     try:
@@ -652,27 +690,11 @@ def _classify_exec(command: str, cwd: str = "") -> Optional[Dict[str, Any]]:
     except ValueError:
         return {"paths": [], "reason": "sensitive_path"}
     paths: List[str] = []
-    for t in toks:
-        cands = [t]
-        if ":" in t:
-            cands.append(t.rsplit(":", 1)[1])                   # git show REV:path
-        if "=" in t:
-            cands.append(t.split("=", 1)[1])                    # --file=path
-        for c in cands:
-            if not c:
-                continue
-            flagged = cc.is_sensitive_path(c)
-            if not flagged:                                     # symlink / path tương đối trỏ tới file nhạy cảm
-                full = os.path.join(cwd, c) if cwd else c
-                try:
-                    if os.path.lexists(full):
-                        flagged = cc.is_sensitive_path(os.path.realpath(full))
-                except OSError:
-                    flagged = False
-            if flagged:
-                b = os.path.basename(c.replace("\\", "/").rstrip("/")) or c
-                if b not in paths:
-                    paths.append(b)
+    for c in _exec_arg_candidates(toks):
+        if cc.is_sensitive_path(c):
+            b = os.path.basename(c.replace("\\", "/").rstrip("/")) or c
+            if b not in paths:
+                paths.append(b)
     if cwd and cc.is_sensitive_path(cwd):
         paths.append(os.path.basename(cwd.rstrip("/")) or cwd)
     if paths:
@@ -1328,7 +1350,8 @@ async def _cloud_step(db, conv, uid, req, backend, skill_body):
         return await _finish_step(msg, True, msg, {"refused": True})
     preview = await _build_preview(conv.folder_id, name, args)
     warning, kind = _warning_for(state), "side_effect"
-    xw = _classify_exec(str(args.get("command", "")), str(args.get("cwd", "") or "")) if name == "exec" else None
+    xw = (await _classify_exec_on_host(conv.folder_id, str(args.get("command", "")), str(args.get("cwd", "") or ""))
+          if name == "exec" else None)
     if xw is not None:
         kind, warning = "sensitive_exec", {**(warning or {}), **xw}
     row = _new_pending(db, owner=uid, conv_id=conv.id, folder_id=conv.folder_id, kind=kind, action=name,

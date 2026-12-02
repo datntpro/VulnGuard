@@ -38,7 +38,7 @@ import hashlib
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Query
 from pydantic import BaseModel
 
 logger = logging.getLogger("coworker_host")
@@ -525,6 +525,26 @@ def _path_meta(folder: dict, rel_path: str, target: Path) -> dict:
     except OSError:
         hard = False
     return {"resolved": resolved, "symlink": link, "hardlink": hard}
+
+
+@app.get("/fs/resolve")
+def fs_resolve(folder_id: str, cwd: str = "", path: List[str] = Query(default=[])):
+    """Đích THẬT của các tham số lệnh đi qua symlink (tương đối `cwd` trong folder). Chỉ trả đường dẫn, không đọc nội dung;
+    tham số không tồn tại hoặc không qua symlink không có trong kết quả."""
+    root = Path(_get_folder(folder_id)["path"]).resolve()
+    base = os.path.join(str(root), cwd or "")
+    links = {}
+    for p in path[:50]:
+        try:
+            full = os.path.join(base, os.path.expanduser(p))
+            if not os.path.lexists(full):
+                continue
+            real = os.path.realpath(full)
+            if real != os.path.abspath(full):
+                links[p] = real
+        except (OSError, ValueError):
+            continue
+    return {"links": links}
 
 
 @app.get("/fs/file")

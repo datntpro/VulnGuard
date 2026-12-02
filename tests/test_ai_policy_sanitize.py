@@ -4,14 +4,20 @@ import json
 
 import pytest
 
-from api.services.ai_policy import DEFAULT_POLICY, get_policy, policy_dropped, sanitize_policy
+from api.services.ai_policy import DEFAULT_POLICY, get_policy, is_allowed, policy_dropped, sanitize_policy
+
+# [#151] giá trị mong đợi khi field đã lưu bị hỏng
+STRICT = {"byok": "off", "scheduled_jobs_credential": "local_only", "custom_base_url": "off", "allowed": ["ollama:*"],
+          "org_quota": {"usd_per_user_month": 0.01, "rpm_per_user": 1},
+          "user_quota_own_keys": DEFAULT_POLICY["user_quota_own_keys"],
+          "azure_deployment_models": DEFAULT_POLICY["azure_deployment_models"]}
 
 
 def test_bad_field_does_not_wipe_other_fields():
     # Trước #139: một field hỏng làm normalize() raise → cả policy về default. Nay chỉ field hỏng mới reset.
     raw = {"byok": "bogus", "allowed": ["anthropic:*"], "scheduled_jobs_credential": "owner"}
     pol, rep = sanitize_policy(raw)
-    assert pol["byok"] == DEFAULT_POLICY["byok"]            # field hỏng → mặc định
+    assert pol["byok"] == "off"                               # field hạn chế hỏng → chặt
     assert pol["allowed"] == ["anthropic:*"]                # field tốt GIỮ NGUYÊN
     assert pol["scheduled_jobs_credential"] == "owner"
     assert rep["dropped_fields"] == ["byok"]
@@ -23,7 +29,6 @@ def test_bad_field_does_not_wipe_other_fields():
     ("scheduled_jobs_credential", "nope"),
     ("custom_base_url", "weird"),
     ("allowed", [123]),
-    ("org_quota", {"rpm_per_user": "abc"}),
     ("org_quota", "notadict"),
     ("user_quota_own_keys", {"rpm_per_user": -5}),
     ("azure_deployment_models", {"BAD KEY": "x"}),
@@ -34,7 +39,7 @@ def test_each_bad_field_resets_only_itself(field, bad):
     raw = {"fallback_to_org": False, field: bad}
     pol, rep = sanitize_policy(raw)
     assert field in rep["dropped_fields"]
-    assert pol[field] == DEFAULT_POLICY[field]              # chỉ field hỏng về mặc định
+    assert pol[field] == STRICT[field]                      # chỉ field hỏng bị thay
     assert pol["fallback_to_org"] is False                 # field khác không bị kéo theo
 
 
@@ -43,7 +48,7 @@ def test_multiple_bad_fields_each_reported_good_ones_kept():
     pol, rep = sanitize_policy(raw)
     assert set(rep["dropped_fields"]) == {"byok", "custom_base_url"}
     assert pol["allowed"] == ["bedrock:*"] and pol["fallback_to_org"] is False
-    assert pol["byok"] == DEFAULT_POLICY["byok"] and pol["custom_base_url"] == DEFAULT_POLICY["custom_base_url"]
+    assert pol["byok"] == "off" and pol["custom_base_url"] == "off"
 
 
 def test_allowlist_entries_dropped_per_entry_and_reported():
@@ -80,7 +85,7 @@ def test_get_policy_and_policy_dropped_via_cfg():
     cfg = {"policy": {"byok": "off", "custom_base_url": "nonsense", "base_url_allowlist": ["ok.corp.vn", "*"]}}
     pol = get_policy(cfg)
     assert pol["byok"] == "off"                                            # tốt → giữ
-    assert pol["custom_base_url"] == DEFAULT_POLICY["custom_base_url"]      # hỏng → mặc định
+    assert pol["custom_base_url"] == "off"                                  # hỏng → chặt
     assert pol["base_url_allowlist"] == ["ok.corp.vn"]
     rep = policy_dropped(cfg)
     assert rep["dropped_fields"] == ["custom_base_url"]
@@ -105,7 +110,27 @@ def test_settings_route_surfaces_dropped(tmp_path, monkeypatch):
         id = "admin-test-139"
 
     out = get_settings(_Admin())
-    assert out["policy"]["byok"] == "allowed"               # hỏng → default
+    assert out["policy"]["byok"] == "off"                   # hỏng → chặt (#151)
     assert out["policy"]["allowed"] == ["anthropic:*"]      # tốt → giữ
     assert out["policy_dropped"]["dropped_fields"] == ["byok"]
     assert out["policy_dropped"]["dropped_allowlist"] == ["*"]
+
+
+def test_broken_org_quota_subkey_is_strict_and_valid_subkey_kept():
+    pol, rep = sanitize_policy({"org_quota": {"usd_per_user_month": 10, "rpm_per_user": "abc"}})
+    assert pol["org_quota"] == {"usd_per_user_month": 10.0, "rpm_per_user": 1}
+    assert rep["dropped_fields"] == ["org_quota"]
+
+
+def test_broken_restrictive_fields_never_widen_access(caplog):
+    with caplog.at_level("WARNING", logger="api.services.ai_policy"):
+        pol, rep = sanitize_policy({"allowed": "anthropic:*", "fallback_to_org": "false"})
+    assert set(rep["dropped_fields"]) == {"allowed", "fallback_to_org"}
+    assert not is_allowed(pol, "anthropic", "claude-x") and is_allowed(pol, "ollama", "llama3")
+    assert pol["fallback_to_org"] is False
+    assert "AUDIT" in caplog.text
+
+
+def test_absent_fields_keep_permissive_defaults():
+    pol, rep = sanitize_policy({})
+    assert pol == DEFAULT_POLICY and rep["dropped_fields"] == []

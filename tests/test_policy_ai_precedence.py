@@ -362,7 +362,7 @@ def test_policy_validation():
                 {"allowed": "x"}, {"org_quota": {"rpm_per_user": "abc"}}, {"custom_base_url": "yes"}):
         with pytest.raises(ValueError):
             ai_policy.normalize(bad)
-    assert ai_policy.get_policy({"policy": {"byok": "bogus"}})["byok"] == "allowed"   # hỏng → mặc định an toàn
+    assert ai_policy.get_policy({"policy": {"byok": "bogus"}})["byok"] == "off"   # hỏng → chặt (#151)
 
 
 # ── job hệ thống / lịch ──────────────────────────────────────────────────────

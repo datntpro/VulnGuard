@@ -51,7 +51,7 @@ _REGISTRY_MAX_BYTES = 30 * 1024 * 1024
 
 GLOB_MAX_LEN = 200  # glob dài bất thường → coi là rủi ro ngay, khỏi đếm
 
-_GLOB_OTHER_RE = re.compile(r"\?|\[|\{")
+_GLOB_OTHER_RE = re.compile(r"\?|\[|\{|\(")
 
 
 def glob_wildcards(glob: str) -> int:
@@ -59,16 +59,20 @@ def glob_wildcards(glob: str) -> int:
 
     wcmatch biên dịch MỖI '*' trong một segment thành một `[^/]*?` riêng, nên mỗi '*' tính 1
     (kể cả trong '**' kẹp giữa literal hay '******'). Ngoại lệ duy nhất: segment CHỈ gồm '**'
-    (globstar thật: đầu 'x/', giữa '/x/', cuối '/x'), rẻ nên không tính. Cộng thêm mỗi '?',
-    '[' và '{'. Glob dài hơn GLOB_MAX_LEN được tính là rủi ro ngay (trả về GLOB_MAX_LEN).
+    (globstar thật: đầu 'x/', giữa '/x/', cuối '/x'), rẻ nên không tính — trừ các globstar LIÊN TIẾP
+    sau cái đầu ('**/**/**' tính 2). Cộng thêm mỗi '?', '[', '{' và '(' (extglob). Glob dài hơn GLOB_MAX_LEN được tính là rủi ro ngay (trả về GLOB_MAX_LEN).
     Chỉ dùng thao tác chuỗi/regex, không gọi wcmatch."""
     g = str(glob)
     if len(g) > GLOB_MAX_LEN:
         return GLOB_MAX_LEN
     n = 0
+    prev_globstar = False
     for seg in g.split("/"):
         if seg == "**":
+            n += prev_globstar
+            prev_globstar = True
             continue
+        prev_globstar = False
         n += seg.count("*") + len(_GLOB_OTHER_RE.findall(seg))
     return n
 
@@ -207,14 +211,15 @@ class SemgrepScanner(BaseScanner):
 
     async def _registry_globs_safe(self, rulesets: List[str], fetch=None) -> bool:
         """False (bỏ lượt registry, giữ bundled) nếu rule registry có glob `paths:` > MAX_REGISTRY_GLOB_STARS sao.
-        Không tải được ruleset → cho chạy tiếp (chính semgrep cũng sẽ tải; không chặn vì lỗi mạng)."""
+        Không tải được ruleset → fail closed: không kiểm được thì không chạy lượt registry (giữ bundled, scan 'partial')."""
         fetch = fetch or _fetch_ruleset_yaml
         for rs in rulesets:
             try:
                 text = await asyncio.to_thread(fetch, rs)
-            except Exception as e:  # noqa: BLE001 - fail-open có chủ đích, chỉ để guard
-                logger.debug(f"Semgrep: không kiểm được glob của {rs}: {e}")
-                continue
+            except Exception as e:  # noqa: BLE001 - mọi lỗi tải đều làm guard không kết luận được
+                logger.warning(f"Semgrep: registry pass skipped — cannot check globs of {rs}: {type(e).__name__}")
+                self.warnings.append("semgrep registry pass skipped: ruleset could not be checked")
+                return False
             bad = await asyncio.to_thread(risky_registry_globs, text)
             if bad:
                 logger.warning(f"Semgrep: registry pass skipped — {rs} has risky globs "
