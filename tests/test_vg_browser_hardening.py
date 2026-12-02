@@ -309,12 +309,21 @@ def _without_f2_flags(monkeypatch):
     monkeypatch.setattr(vb, "LAUNCH_ARGS", stripped)
 
 
+_MANAGED_POLICY = pathlib.Path("/etc/chromium/policies/managed/vg.json")   # có trong image `browser`
+
+
 def test_speculationrules_probe_positive_control(monkeypatch):
-    """Đối chứng dương: KHÔNG init-script, KHÔNG cờ F2 → prefetch PHẢI tới server. Fail = hai test chặn bên dưới vô nghĩa."""
+    """Đối chứng dương: KHÔNG init-script, KHÔNG cờ F2 → prefetch PHẢI tới server. Fail = hai test chặn bên dưới vô nghĩa.
+
+    Trong image `browser`, managed policy NetworkPredictionOptions=2 tự nó đã chặn preloading: ở đó khẳng định đúng điều
+    ấy, và CI chạy lại các test speculationrules với policy bị che để đối chứng dương trên chính Chromium đã pin."""
     monkeypatch.setattr(vb, "PAGE_BLOCK_JS", "")
     _without_f2_flags(monkeypatch)
     out, seen = _run_f2(monkeypatch)
-    assert "/prefetched" in seen, (seen, out)
+    if _MANAGED_POLICY.exists():
+        assert "/prefetched" not in seen, (seen, out)
+    else:
+        assert "/prefetched" in seen, (seen, out)
 
 
 def test_real_browser_blocks_speculationrules_prefetch(monkeypatch):

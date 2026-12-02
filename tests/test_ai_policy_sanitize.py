@@ -110,7 +110,7 @@ def test_settings_route_surfaces_dropped(tmp_path, monkeypatch):
         id = "admin-test-139"
 
     out = get_settings(_Admin())
-    assert out["policy"]["byok"] == "allowed"               # hỏng → default
+    assert out["policy"]["byok"] == "off"                   # hỏng → chặt (#151)
     assert out["policy"]["allowed"] == ["anthropic:*"]      # tốt → giữ
     assert out["policy_dropped"]["dropped_fields"] == ["byok"]
     assert out["policy_dropped"]["dropped_allowlist"] == ["*"]

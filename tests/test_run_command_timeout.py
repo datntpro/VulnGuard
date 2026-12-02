@@ -138,7 +138,7 @@ def test_registry_pass_skipped_and_partial_when_fetch_fails(tmp_path, monkeypatc
     monkeypatch.setattr(sast, "_fetch_ruleset_yaml", boom)
     sc = sast.SemgrepScanner(str(tmp_path))
     asyncio.run(sc.scan())
-    assert len(calls) == 1 and not any("p/" in a for a in calls[0])  # chỉ bundled (fail-closed)
+    assert len(calls) == 1 and not any(a.startswith("p/") for a in calls[0])  # chỉ bundled (fail-closed)
     assert sc.warnings and "could not be checked" in sc.warnings[0]
 
 

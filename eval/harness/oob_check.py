@@ -17,7 +17,7 @@ def _get(url: str) -> None:
         r.read()
 
 
-def check(base: str, admin_key: str, write_key: str) -> list:
+async def check(base: str, admin_key: str, write_key: str) -> list:
     """Trả danh sách lỗi (rỗng = đạt)."""
     if not admin_key or not write_key:
         return ["PENTEST_OOB_ADMIN_KEY / PENTEST_OOB_WRITE_KEY chưa được cấu hình"]
@@ -32,17 +32,17 @@ def check(base: str, admin_key: str, write_key: str) -> list:
     for name, url_of in cases.items():
         token = oob.new_token()
         _get(url_of(token))
-        if asyncio.run(col.hits(token)):
+        if await col.hits(token):
             errors.append(f"hit recorded for rejected case: {name}")
     token = oob.new_token()
     _get(col.callback_url(token))
-    if len(asyncio.run(col.hits(token))) != 1:
+    if len(await col.hits(token)) != 1:
         errors.append("valid callback was not recorded (collector and API keys differ?)")
     return errors
 
 
 def main() -> int:
-    errors = check(BASE, os.environ.get("PENTEST_OOB_ADMIN_KEY", ""), os.environ.get("PENTEST_OOB_WRITE_KEY", ""))
+    errors = asyncio.run(check(BASE, os.environ.get("PENTEST_OOB_ADMIN_KEY", ""), os.environ.get("PENTEST_OOB_WRITE_KEY", "")))
     for e in errors:
         print(f"FAIL: {e}")
     if not errors:

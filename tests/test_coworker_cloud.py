@@ -893,7 +893,7 @@ def test_classify_exec_symlink_to_sensitive(env, monkeypatch, tmp_path):
     monkeypatch.setattr(ca, "_host_request", host)
 
     def run(cmd, cwd=""):
-        return asyncio.run(ca._classify_exec_on_host("f1", cmd, cwd))
+        return asyncio.new_event_loop().run_until_complete(ca._classify_exec_on_host("f1", cmd, cwd))
     assert run("cat notes.txt") == {"paths": ["notes.txt"], "reason": "sensitive_path"}
     assert run("cat n2", cwd="sub") == {"paths": ["n2"], "reason": "sensitive_path"}
     assert run("cat --file=notes.txt")["reason"] == "sensitive_path"
@@ -912,7 +912,7 @@ def test_classify_exec_host_cannot_resolve_is_unverified(env, monkeypatch, reply
             raise __import__("fastapi").HTTPException(status_code=404, detail="old host")
         return reply
     monkeypatch.setattr(ca, "_host_request", host)
-    assert asyncio.run(ca._classify_exec_on_host("f1", "cat notes.txt")) == {"paths": [], "reason": "unverified_path"}
+    assert asyncio.new_event_loop().run_until_complete(ca._classify_exec_on_host("f1", "cat notes.txt")) == {"paths": [], "reason": "unverified_path"}
 
 
 def test_redaction_masks_diff_removed_line_values(env=None):
