@@ -233,8 +233,8 @@ class ChatEngine:
             return result
 
         except Exception as e:
-            logger.error(f"Failed to get chunk: {e}")
-            return {"error": str(e)}
+            logger.error("Failed to get chunk: %s", type(e).__name__, exc_info=True)
+            return {"error": "fa_chunk_error"}
 
     async def search_files(
         self,

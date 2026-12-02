@@ -121,34 +121,60 @@ else
     log "Trivy đã có — bỏ qua ($(trivy --version | head -1))"
 fi
 
-# 2.2 Gitleaks — binary release
+# Mọi binary tải về đều pin phiên bản + sha256 theo kiến trúc (cùng giá trị với api/Dockerfile).
+# Đổi phiên bản: cập nhật cả hai nơi, lấy sha256 từ file checksums của release.
+DL_DIR="$(mktemp -d)"
+trap 'rm -rf "$DL_DIR"' EXIT
+
+# fetch_verified URL SHA256 FILE — trả lỗi (và xoá file) nếu tải hỏng hoặc sai checksum.
+fetch_verified() {
+    if curl -fsSL "$1" -o "$3" && echo "$2  $3" | sha256sum -c - >/dev/null; then
+        return 0
+    fi
+    rm -f "$3"
+    return 1
+}
+
+# 2.2 Gitleaks — binary release (tool lõi: tải/kiểm lỗi → dừng cài)
 if ! command -v gitleaks >/dev/null 2>&1; then
     log "Cài Gitleaks..."
     GL_ARCH="x64"; [ "$ARCH" = "arm64" ] && GL_ARCH="arm64"
-    curl -sL "https://github.com/gitleaks/gitleaks/releases/download/v8.18.4/gitleaks_8.18.4_linux_${GL_ARCH}.tar.gz" \
-        | tar -xz -C /usr/local/bin gitleaks
-    chmod +x /usr/local/bin/gitleaks
+    SUM="ba6dbb656933921c775ee5a2d1c13a91046e7952e9d919f9bac4cec61d628e7d"
+    [ "$ARCH" = "arm64" ] && SUM="bf5f7f466ebfade1296c8bd32cf7d3f592c2aa78836aa9980ffbe2cadca7a861"
+    fetch_verified "https://github.com/gitleaks/gitleaks/releases/download/v8.18.4/gitleaks_8.18.4_linux_${GL_ARCH}.tar.gz" \
+        "$SUM" "$DL_DIR/gitleaks.tgz" \
+        || { err "Gitleaks: tải hoặc kiểm sha256 thất bại — dừng cài."; exit 1; }
+    tar -xzf "$DL_DIR/gitleaks.tgz" -C "$DL_DIR" gitleaks
+    install -m 0755 "$DL_DIR/gitleaks" /usr/local/bin/gitleaks
 else
     log "Gitleaks đã có — bỏ qua"
 fi
 
-# 2.3 Hadolint — binary release
+# 2.3 Hadolint — binary release (tool lõi)
 if ! command -v hadolint >/dev/null 2>&1; then
     log "Cài Hadolint..."
     HL_ARCH="x86_64"; [ "$ARCH" = "arm64" ] && HL_ARCH="arm64"
-    curl -sL "https://github.com/hadolint/hadolint/releases/download/v2.12.0/hadolint-Linux-${HL_ARCH}" \
-        -o /usr/local/bin/hadolint
-    chmod +x /usr/local/bin/hadolint
+    SUM="56de6d5e5ec427e17b74fa48d51271c7fc0d61244bf5c90e828aab8362d55010"
+    [ "$ARCH" = "arm64" ] && SUM="5798551bf19f33951881f15eb238f90aef023f11e7ec7e9f4c37961cb87c5df6"
+    fetch_verified "https://github.com/hadolint/hadolint/releases/download/v2.12.0/hadolint-Linux-${HL_ARCH}" \
+        "$SUM" "$DL_DIR/hadolint" \
+        || { err "Hadolint: tải hoặc kiểm sha256 thất bại — dừng cài."; exit 1; }
+    install -m 0755 "$DL_DIR/hadolint" /usr/local/bin/hadolint
 else
     log "Hadolint đã có — bỏ qua"
 fi
 
-# 2.4 Grype — install script tự detect arch
+# 2.4 Grype — release tarball (tuỳ chọn)
 if ! command -v grype >/dev/null 2>&1; then
     log "Cài Grype..."
-    curl -sSfL https://raw.githubusercontent.com/anchore/grype/main/install.sh \
-        | sh -s -- -b /usr/local/bin \
-        || warn "Grype install thất bại — bỏ qua (không bắt buộc, chỉ ảnh hưởng CONTAINER scan)"
+    GRYPE_VERSION="0.122.1"
+    SUM="f1ba7e2917ee1395618de20a98da0aa7c0fb1788927797651047c50502a37538"
+    [ "$ARCH" = "arm64" ] && SUM="819e5be3d9516432fedb7b6b56df7306c3a16607606dfc05826eefbb00e471da"
+    fetch_verified "https://github.com/anchore/grype/releases/download/v${GRYPE_VERSION}/grype_${GRYPE_VERSION}_linux_${ARCH}.tar.gz" \
+        "$SUM" "$DL_DIR/grype.tgz" \
+    && tar -xzf "$DL_DIR/grype.tgz" -C "$DL_DIR" grype \
+    && install -m 0755 "$DL_DIR/grype" /usr/local/bin/grype \
+    || warn "Grype install thất bại — bỏ qua (không bắt buộc, chỉ ảnh hưởng CONTAINER scan)"
 else
     log "Grype đã có — bỏ qua"
 fi
@@ -157,14 +183,13 @@ fi
 #     (feature "Domain Sitemap / WAF Baseline")
 if ! command -v katana >/dev/null 2>&1; then
     log "Cài Katana..."
-    KT_ARCH="amd64"; [ "$ARCH" = "arm64" ] && KT_ARCH="arm64"
     KT_VERSION="1.5.0"
-    curl -sL \
-        "https://github.com/projectdiscovery/katana/releases/download/v${KT_VERSION}/katana_${KT_VERSION}_linux_${KT_ARCH}.zip" \
-        -o /tmp/katana.zip \
-    && unzip -p /tmp/katana.zip katana > /usr/local/bin/katana \
-    && rm -f /tmp/katana.zip \
-    && chmod +x /usr/local/bin/katana \
+    SUM="592890e5febaf5706d0a962d96299512418d6eccce6388cf1600e1f078ed359d"
+    [ "$ARCH" = "arm64" ] && SUM="ca03709887bbf23b2110d48bbf8aeacc5cb0915c8dda0f035dc79a53bcfd68e4"
+    fetch_verified "https://github.com/projectdiscovery/katana/releases/download/v${KT_VERSION}/katana_${KT_VERSION}_linux_${ARCH}.zip" \
+        "$SUM" "$DL_DIR/katana.zip" \
+    && unzip -p "$DL_DIR/katana.zip" katana > "$DL_DIR/katana" \
+    && install -m 0755 "$DL_DIR/katana" /usr/local/bin/katana \
     || warn "Katana install thất bại — bỏ qua (chỉ ảnh hưởng tính năng Domain Sitemap)"
 else
     log "Katana đã có — bỏ qua"
@@ -173,14 +198,13 @@ fi
 # 2.6 Nuclei — web vulnerability scanner (feature "Web Scan"), quét URL Katana đã crawl
 if ! command -v nuclei >/dev/null 2>&1; then
     log "Cài Nuclei..."
-    NU_ARCH="amd64"; [ "$ARCH" = "arm64" ] && NU_ARCH="arm64"
-    NU_VERSION="${NUCLEI_VERSION:-3.4.7}"
-    curl -sL \
-        "https://github.com/projectdiscovery/nuclei/releases/download/v${NU_VERSION}/nuclei_${NU_VERSION}_linux_${NU_ARCH}.zip" \
-        -o /tmp/nuclei.zip \
-    && unzip -p /tmp/nuclei.zip nuclei > /usr/local/bin/nuclei \
-    && rm -f /tmp/nuclei.zip \
-    && chmod +x /usr/local/bin/nuclei \
+    NU_VERSION="3.4.7"
+    SUM="1eb0c78ab15c1a271ae4cc86c5d08cb386cda89e69ecb0cd1a4356da8abdf0dd"
+    [ "$ARCH" = "arm64" ] && SUM="5b46e7bde6b79a5bf0697d002139630e9f7f34dcb3ab95fc7cb980983d9cdb89"
+    fetch_verified "https://github.com/projectdiscovery/nuclei/releases/download/v${NU_VERSION}/nuclei_${NU_VERSION}_linux_${ARCH}.zip" \
+        "$SUM" "$DL_DIR/nuclei.zip" \
+    && unzip -p "$DL_DIR/nuclei.zip" nuclei > "$DL_DIR/nuclei" \
+    && install -m 0755 "$DL_DIR/nuclei" /usr/local/bin/nuclei \
     || warn "Nuclei install thất bại — bỏ qua (chỉ ảnh hưởng tính năng Web Scan)"
 else
     log "Nuclei đã có — bỏ qua"

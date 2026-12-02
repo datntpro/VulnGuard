@@ -146,7 +146,7 @@
               <button type="button" class="eye" data-eye="login-password">Hiện</button></div></div>
           <button class="btn" type="submit" id="login-btn">Đăng nhập</button>
         </form>
-        <p class="hint" style="margin-top:14px">Đăng nhập lần đầu sau khi cài Native (<code>setup.sh</code>)? Mật khẩu ADMIN ban đầu nằm trong <code>storage/admin_credentials.txt</code> trên máy chủ (không in ra màn hình). Đăng nhập, đổi mật khẩu rồi xoá file.</p>
+        <p class="hint" style="margin-top:14px">Đăng nhập lần đầu sau khi cài Native (<code>setup.sh</code>)? Xem tài liệu cài đặt để lấy mật khẩu ADMIN ban đầu, đăng nhập rồi đổi mật khẩu ngay.</p>
         <p class="foot">Quên mật khẩu? Liên hệ quản trị viên (ADMIN) để được đặt lại.</p>
       </div>
 
@@ -161,7 +161,7 @@
             <div class="input"><input id="setup-token" type="password" autocomplete="off" spellcheck="false" placeholder="Dán setup token" required></div>
             <div class="hint">
               <b>Docker / container:</b> lấy token tại <code>storage/setup_token</code> trên máy chủ, hoặc chạy <code>docker exec vulnguard-api cat /app/storage/setup_token</code>, hoặc đặt biến môi trường <code>VULNGUARD_SETUP_TOKEN</code>.<br>
-              <b>Cài Native (<code>setup.sh</code>):</b> bình thường admin đã được tạo tự động và bạn đăng nhập ngay — mật khẩu ADMIN ban đầu nằm trong <code>storage/admin_credentials.txt</code>. Nếu bạn cài Native mà vẫn thấy màn hình này nghĩa là bước tạo admin chưa chạy; có thể dùng setup token ở đây hoặc chạy lại <code>setup.sh</code>.
+              <b>Cài Native (<code>setup.sh</code>):</b> bình thường admin đã được tạo tự động và bạn đăng nhập ngay (xem tài liệu cài đặt để lấy mật khẩu ADMIN ban đầu). Nếu bạn cài Native mà vẫn thấy màn hình này nghĩa là bước tạo admin chưa chạy; có thể dùng setup token ở đây hoặc chạy lại <code>setup.sh</code>.
             </div></div>
           <div class="field"><label for="setup-name">Họ tên</label>
             <div class="input"><input id="setup-name" autocomplete="name" placeholder="Nguyễn Văn A" required></div></div>
