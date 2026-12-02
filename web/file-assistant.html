@@ -103,7 +103,10 @@ var DICT = {
     create: "Tạo phiên", creating: "Đang tạo…", needFile: "Cần ít nhất một đường dẫn file.",
     tooMany: "Tối đa 3 file.", emptyLog: "Gửi câu hỏi đầu tiên về các file của bạn.",
     thinking: "đang trả lời…", wsError: "Mất kết nối streaming.", del: "Xoá phiên này?",
-    healthOk: "Sẵn sàng", healthDegraded: "Một số dịch vụ chưa sẵn sàng", healthErr: "Lỗi hệ thống"
+    healthOk: "Sẵn sàng", healthDegraded: "Một số dịch vụ chưa sẵn sàng", healthErr: "Lỗi hệ thống",
+    fa_internal: "Lỗi máy chủ. Quản trị viên xem chi tiết trong log.",
+    fa_stream_error: "Không tạo được câu trả lời. Kiểm tra Ollama và log máy chủ.",
+    fa_bad_message: "Tin nhắn không hợp lệ."
   },
   en: {
     backToApp: "← Web UI", newSession: "+ New session", history: "History", send: "Send",
@@ -116,7 +119,10 @@ var DICT = {
     create: "Create session", creating: "Creating…", needFile: "At least one file path is required.",
     tooMany: "At most 3 files.", emptyLog: "Send your first question about your files.",
     thinking: "replying…", wsError: "Streaming connection lost.", del: "Delete this session?",
-    healthOk: "Ready", healthDegraded: "Some services unavailable", healthErr: "System error"
+    healthOk: "Ready", healthDegraded: "Some services unavailable", healthErr: "System error",
+    fa_internal: "Server error. An admin can find the details in the server log.",
+    fa_stream_error: "Could not generate a reply. Check Ollama and the server log.",
+    fa_bad_message: "Invalid message."
   }
 };
 function lang() {
@@ -149,7 +155,7 @@ async function api(path, opts) {
   var data = await res.json().catch(function () { return {}; });
   if (!res.ok) {
     var d = data.detail;
-    var err = new Error(typeof d === "string" ? d : (d && d.code) || res.statusText);
+    var err = new Error(typeof d === "string" ? t(d) : (d && d.code) || res.statusText);
     throw err;
   }
   return data;
@@ -300,7 +306,7 @@ function sendMessage() {
     try { m = JSON.parse(ev.data); } catch (e) { return; }
     if (m.type === "chunk") { acc += m.content || ""; bubble.textContent = acc; bubble.scrollIntoView({ block: "end" }); }
     else if (m.type === "complete") { if (!acc) bubble.textContent = ""; finish(); try { ws.close(); } catch (e) {} }
-    else if (m.type === "error" || m.error) { bubble.className = "msg err"; bubble.textContent = m.error || t("wsError"); finish(); try { ws.close(); } catch (e) {} }
+    else if (m.type === "error" || m.error) { bubble.className = "msg err"; bubble.textContent = m.error ? t(m.error) : t("wsError"); finish(); try { ws.close(); } catch (e) {} }
   };
   ws.onerror = function () { if (!acc) { bubble.className = "msg err"; bubble.textContent = t("wsError"); } finish(); };
   ws.onclose = function () { finish(); };

@@ -3,12 +3,13 @@ File Assistant API Routes
 Chat with files using local Ollama
 """
 
-from fastapi import APIRouter, Depends, HTTPException, status, Query, Path, WebSocket
+from fastapi import APIRouter, Depends, HTTPException, status, Query, Path, WebSocket, WebSocketDisconnect
 from fastapi.responses import StreamingResponse
 import asyncio
 import logging
 import os
 import json
+import traceback
 import uuid
 from typing import List, Optional
 from datetime import datetime
@@ -29,12 +30,23 @@ from api.services.chat_engine import ChatEngine
 from api.services.ollama_client import get_ollama_client, test_ollama_connection
 from api.services.file_processor import get_file_type, is_supported_file
 from api.config import settings
+from scanner.cloud_ai import redact_text_basic
 
 logger = logging.getLogger(__name__)
 
 MAX_FILE_BYTES = 20 * 1024 * 1024
 
 router = APIRouter(prefix="/api/file-assistant", tags=["file-assistant"])
+
+
+def _log_failure(action: str, exc: BaseException) -> None:
+    """Chi tiết lỗi chỉ nằm ở log server; client nhận mã cố định.
+    Chỉ ghi dòng đầu của thông điệp (SQLAlchemy để tham số, tức nội dung chat, ở các dòng sau),
+    đã che secret."""
+    first_line = (str(exc).splitlines() or [""])[0]
+    logger.error("File Assistant %s failed: %s: %s\n%s", action, type(exc).__name__,
+                 redact_text_basic(first_line)[:300],
+                 "".join(traceback.format_tb(exc.__traceback__)))
 
 
 # ─────────────────────────────────────────────
@@ -134,7 +146,7 @@ async def create_session(
         try:
             await engine.initialize_session_files(session)
         except Exception as e:
-            logger.error(f"File initialization failed: {e}")
+            _log_failure("file initialization", e)
             # Don't fail session creation, just log error
 
         return SessionOut.from_orm_with_files(session)
@@ -142,8 +154,8 @@ async def create_session(
     except HTTPException:
         raise
     except Exception as e:
-        logger.error(f"Failed to create session: {e}")
-        raise HTTPException(status_code=500, detail=str(e))
+        _log_failure("create session", e)
+        raise HTTPException(status_code=500, detail="fa_internal")
 
 
 @router.get("/sessions", response_model=SessionListOut)
@@ -170,8 +182,8 @@ async def list_sessions(
             sessions=[SessionOut.from_orm_with_files(s) for s in sessions]
         )
     except Exception as e:
-        logger.error(f"Failed to list sessions: {e}")
-        raise HTTPException(status_code=500, detail=str(e))
+        _log_failure("list sessions", e)
+        raise HTTPException(status_code=500, detail="fa_internal")
 
 
 @router.get("/sessions/{session_id}", response_model=SessionDetail)
@@ -210,8 +222,8 @@ async def get_session(
     except HTTPException:
         raise
     except Exception as e:
-        logger.error(f"Failed to get session: {e}")
-        raise HTTPException(status_code=500, detail=str(e))
+        _log_failure("get session", e)
+        raise HTTPException(status_code=500, detail="fa_internal")
 
 
 @router.delete("/sessions/{session_id}", status_code=204)
@@ -232,9 +244,11 @@ async def delete_session(
         db.commit()
         return None
 
+    except HTTPException:
+        raise
     except Exception as e:
-        logger.error(f"Failed to delete session: {e}")
-        raise HTTPException(status_code=500, detail=str(e))
+        _log_failure("delete session", e)
+        raise HTTPException(status_code=500, detail="fa_internal")
 
 
 # ─────────────────────────────────────────────
@@ -276,8 +290,8 @@ async def send_message(
                 session, request.content, stream=False
             )
         except Exception as e:
-            logger.error(f"Failed to generate response: {e}")
-            response_text = f"Error: {str(e)}"
+            _log_failure("generate response", e)
+            response_text = "Error: fa_model_error"
 
         # Save assistant message
         msg_id = str(uuid.uuid4())
@@ -302,8 +316,8 @@ async def send_message(
     except HTTPException:
         raise
     except Exception as e:
-        logger.error(f"Failed to send message: {e}")
-        raise HTTPException(status_code=500, detail=str(e))
+        _log_failure("send message", e)
+        raise HTTPException(status_code=500, detail="fa_internal")
 
 
 @router.get("/sessions/{session_id}/messages", response_model=List[MessageOut])
@@ -333,8 +347,8 @@ async def get_messages(
     except HTTPException:
         raise
     except Exception as e:
-        logger.error(f"Failed to get messages: {e}")
-        raise HTTPException(status_code=500, detail=str(e))
+        _log_failure("get messages", e)
+        raise HTTPException(status_code=500, detail="fa_internal")
 
 
 # ─────────────────────────────────────────────
@@ -371,8 +385,8 @@ async def get_summaries(
     except HTTPException:
         raise
     except Exception as e:
-        logger.error(f"Failed to get summaries: {e}")
-        raise HTTPException(status_code=500, detail=str(e))
+        _log_failure("get summaries", e)
+        raise HTTPException(status_code=500, detail="fa_internal")
 
 
 @router.get("/sessions/{session_id}/chunks/{file_index}")
@@ -419,8 +433,8 @@ async def get_file_chunk(
     except HTTPException:
         raise
     except Exception as e:
-        logger.error(f"Failed to get chunk: {e}")
-        raise HTTPException(status_code=500, detail=str(e))
+        _log_failure("get chunk", e)
+        raise HTTPException(status_code=500, detail="fa_internal")
 
 
 # ─────────────────────────────────────────────
@@ -475,8 +489,15 @@ async def websocket_chat(websocket: WebSocket, session_id: str, db: Session = De
                 await websocket.send_json({"type": "error", "error": "Phiên đã hết hiệu lực"})
                 await websocket.close(code=1008)
                 return
-            message_data = json.loads(data)
-            content = message_data.get("content", "").strip()
+            try:
+                message_data = json.loads(data)
+            except ValueError:
+                message_data = None
+            content = message_data.get("content", "") if isinstance(message_data, dict) else None
+            if not isinstance(content, str):
+                await websocket.send_json({"type": "error", "error": "fa_bad_message"})
+                continue
+            content = content.strip()
 
             if not content:
                 continue
@@ -521,12 +542,14 @@ async def websocket_chat(websocket: WebSocket, session_id: str, db: Session = De
                 })
 
             except Exception as e:
-                logger.error(f"Streaming error: {e}")
+                _log_failure("stream response", e)
                 await websocket.send_json({
                     "type": "error",
-                    "error": str(e)
+                    "error": "fa_stream_error"
                 })
 
+    except WebSocketDisconnect:
+        return
     except Exception as e:
-        logger.error(f"WebSocket error: {e}")
-        await websocket.close(code=1011, reason=str(e))
+        _log_failure("websocket", e)
+        await websocket.close(code=1011, reason="fa_internal")

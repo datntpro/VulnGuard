@@ -34,7 +34,7 @@ def test_file_assistant_blocked(off, monkeypatch):
 def test_file_assistant_default_is_blocked_when_auth_off(off):
     # D-8 đảo lại: module bật mặc định, nhưng AUTH_ENABLED=false vẫn khoá File Assistant → 403.
     r = off.post("/api/file-assistant/sessions", json={}, headers=LOCAL)
-    assert r.status_code in (403, 404)
+    assert r.status_code == 403 and r.json()["code"] == "auth_required"
 
 
 def test_admin_settings_blocked(off):

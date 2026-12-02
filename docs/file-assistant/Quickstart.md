@@ -5,7 +5,10 @@ VulnGuard answers using a local AI model (Ollama) — nothing leaves your machin
 
 ## Open it
 
-1. Sign in to the VulnGuard web UI.
+File Assistant is for **ADMIN** accounts only. Other roles get a "permission
+denied" response.
+
+1. Sign in to the VulnGuard web UI as an admin.
 2. In the left sidebar, click **File Assistant**.
    (Or go straight to `/static/file-assistant.html`.)
 
@@ -33,8 +36,9 @@ Examples:
 - **Local only.** Answers come from a local Ollama model, so your files stay on
   your machine. Ollama must be running for File Assistant to reply.
 - **Up to 3 files per session.** Start a new session to switch to other files.
-- **Your sessions are private** to your account. You can browse past sessions in
-  the list on the left and delete any you no longer need.
+- **Sessions are shared between admins.** Every admin can open every session,
+  including the answers and file excerpts in it, and can delete it. Past sessions
+  are in the list on the left.
 
 ## Trouble?
 
