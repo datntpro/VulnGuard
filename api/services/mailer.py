@@ -7,6 +7,7 @@ import smtplib
 import ssl
 import time
 from email.message import EmailMessage
+from types import SimpleNamespace
 from typing import Dict, List
 
 from sqlalchemy.orm import Session
@@ -14,6 +15,9 @@ from sqlalchemy.orm import Session
 from api.services import runtime_settings as rt
 
 logger = logging.getLogger(__name__)
+
+# Mailer chạy nền, không có người dùng yêu cầu: actor cố định trong audit ("@" giữ nguyên dạng, không bị slugify).
+_AUDIT_ACTOR = SimpleNamespace(email="system:mailer@local", id=None)
 
 _SEV_ORDER = ["CRITICAL", "HIGH", "MEDIUM", "LOW", "INFO"]
 
@@ -73,19 +77,20 @@ def _scan_pdf(db: Session, scan_id: str):
             try:
                 data, stem, _ = pdf_export.render_pdf("scan", pre)
                 # Ghi audit như các đường render PDF khác (download/async) để nhất quán.
-                pdf_export.audit(None, "scan", scan_id, "ok", bytes=len(data), findings=pre.count, mode="mailer")
+                pdf_export.audit(_AUDIT_ACTOR, "scan", scan_id, "ok", bytes=len(data), findings=pre.count, mode="mailer")
                 return bytes(data), stem
             except PdfBusy:
                 time.sleep(2)
-        pdf_export.audit(None, "scan", scan_id, "busy", mode="mailer")
+        pdf_export.audit(_AUDIT_ACTOR, "scan", scan_id, "busy", mode="mailer")
         logger.warning("[mailer] PDF engine busy, gửi không kèm PDF (scan %s)", scan_id)
     except HTTPException as e:
-        pdf_export.audit(None, "scan", scan_id, "denied", status=e.status_code, mode="mailer")
+        pdf_export.audit(_AUDIT_ACTOR, "scan", scan_id, "denied", status=e.status_code, mode="mailer")
+        logger.warning("[mailer] PDF bị từ chối, gửi không kèm PDF (scan %s, status %s)", scan_id, e.status_code)
     except PdfEngineError as e:
-        pdf_export.audit(None, "scan", scan_id, "error", code=getattr(e, "code", "pdf_render_failed"), mode="mailer")
+        pdf_export.audit(_AUDIT_ACTOR, "scan", scan_id, "error", code=getattr(e, "code", "pdf_render_failed"), mode="mailer")
         logger.warning("[mailer] không tạo được PDF (scan %s): %s", scan_id, getattr(e, "code", type(e).__name__))
     except Exception as e:  # noqa: BLE001 - mail must still go out
-        pdf_export.audit(None, "scan", scan_id, "error", mode="mailer")
+        pdf_export.audit(_AUDIT_ACTOR, "scan", scan_id, "error", mode="mailer")
         logger.warning("[mailer] lỗi tạo PDF (scan %s): %s", scan_id, type(e).__name__)
     return None
 

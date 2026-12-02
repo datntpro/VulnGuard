@@ -6,6 +6,10 @@ updates:
   - package-ecosystem: pip
     directory: "/api"
     schedule: { interval: weekly }
+    ignore:
+      # scanner/pentest/netpin.py uses private httpx internals: minor/major bumps are done by hand.
+      - dependency-name: httpx
+        update-types: ["version-update:semver-minor", "version-update:semver-major"]
   - package-ecosystem: pip
     directory: "/docker/scanners"
     # Re-check docker/scanners/audit-ignores.toml (and scripts/scanner_reachability) on every
@@ -14,6 +18,10 @@ updates:
   - package-ecosystem: pip
     directory: "/"
     schedule: { interval: weekly }
+    ignore:
+      # scanner/pentest/netpin.py uses private httpx internals: minor/major bumps are done by hand.
+      - dependency-name: httpx
+        update-types: ["version-update:semver-minor", "version-update:semver-major"]
   - package-ecosystem: pip
     directory: "/coworker_host"
     schedule: { interval: weekly }

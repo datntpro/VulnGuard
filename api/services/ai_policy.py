@@ -130,6 +130,34 @@ def normalize(raw: Optional[Dict[str, Any]]) -> Dict[str, Any]:
     return p
 
 
+# [#151] Field HẠN CHẾ đã lưu bị hỏng → giá trị CHẶT (không về mặc định thoáng). Admin thấy banner và lưu lại giá trị đúng.
+_FAIL_CLOSED: Dict[str, Any] = {
+    "byok": "off",
+    "fallback_to_org": False,
+    "allowed": ["ollama:*"],                  # chỉ model local; [] sẽ là 'không giới hạn'
+    "scheduled_jobs_credential": "local_only",
+    "custom_base_url": "off",
+}
+# Hạn mức org: None/0 = KHÔNG giới hạn, nên giá trị chặt là mức dương nhỏ nhất có ý nghĩa.
+_FAIL_CLOSED_QUOTA = {"usd_per_user_month": 0.01, "rpm_per_user": 1}
+
+
+def _fail_closed_org_quota(v: Any) -> Dict[str, Any]:
+    """Giữ từng hạn mức con còn hợp lệ; con hỏng → chặt. Cả object hỏng → mọi con chặt."""
+    if not isinstance(v, dict):
+        return dict(_FAIL_CLOSED_QUOTA)
+    out = {}
+    for sub, strict in _FAIL_CLOSED_QUOTA.items():
+        if sub not in v:
+            continue
+        try:
+            normalize({"org_quota": {sub: v[sub]}})
+            out[sub] = v[sub]
+        except Exception:
+            out[sub] = strict
+    return out
+
+
 def _sanitize_allowlist_detail(v: Any, limit: int = 100) -> tuple:
     """Hàm toàn phần (không raise): trả (kept, dropped). Không phải list → ([], []); bỏ từng mục không phải str /
     rỗng / >200 ký tự / không hợp lệ; cắt còn `limit` mục. `dropped` = các mục đã lưu bị bỏ (để hiện cho admin)."""
@@ -161,7 +189,8 @@ def _sanitize_allowlist(v: Any, limit: int = 100) -> list:
 
 def sanitize_policy(raw: Any) -> tuple:
     """Toàn phần: trả (policy_đã_normalize, report). KHÔNG field hỏng nào được kéo cả policy về mặc định —
-    mỗi field được validate ĐỘC LẬP; field hỏng → chỉ field đó về mặc định và ghi vào report.
+    mỗi field được validate ĐỘC LẬP; field hỏng → chỉ field đó bị thay (field hạn chế → giá trị CHẶT, field khác →
+    mặc định) và ghi vào report.
     `report` = {"dropped_fields": [...], "dropped_allowlist": [...]}."""
     report: Dict[str, Any] = {"dropped_fields": [], "dropped_allowlist": []}
     if not isinstance(raw, dict):
@@ -179,9 +208,21 @@ def sanitize_policy(raw: Any) -> tuple:
             continue
         try:
             normalize({k: v})                          # chỉ field k lệch mặc định → raise iff đúng field k hỏng
+            # normalize() ép bool() và bỏ qua org_quota không phải object — ở đây coi là hỏng
+            if k == "fallback_to_org" and not isinstance(v, (bool, int)):
+                raise ValueError(k)
+            if k == "org_quota" and not isinstance(v, dict):
+                raise ValueError(k)
             clean[k] = v
         except Exception:
-            report["dropped_fields"].append(k)         # bỏ field k → normalize() cuối dùng mặc định cho nó
+            report["dropped_fields"].append(k)
+            if k in _FAIL_CLOSED:
+                clean[k] = copy.deepcopy(_FAIL_CLOSED[k])
+            elif k == "org_quota":
+                clean[k] = _fail_closed_org_quota(v)
+            # field khác: bỏ → normalize() cuối dùng mặc định (vốn đã chặt)
+            _log.warning("ai_policy: AUDIT stored field %s is invalid, applying %s", k,
+                         "restrictive value" if k in clean else "default")
     try:
         policy = normalize(clean)
     except Exception:                                  # cực hiếm (không có ràng buộc liên-field) → an toàn về mặc định

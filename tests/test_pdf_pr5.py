@@ -264,3 +264,20 @@ def test_export_pdf_ignores_filters_and_says_so():
     assert "x-vg-filters-ignored" not in r2.headers
     doc = (ROOT / "docs/wiki/Reports-and-Exports.md").read_text()
     assert "bỏ qua" in doc and "X-VG-Filters-Ignored" in doc
+
+
+def test_mailer_denied_render_audits_actor_and_logs_warning(caplog):
+    # [#155] audit của mailer có actor; đường bị từ chối cũng ghi warning.
+    import logging
+    from fastapi import HTTPException
+    from api.database import SessionLocal
+    from api.services import mailer
+    db = SessionLocal()
+    try:
+        with patch.object(px, "prepare", side_effect=HTTPException(status_code=403)), caplog.at_level(logging.INFO):
+            assert mailer._scan_pdf(db, "scan-x") is None
+    finally:
+        db.close()
+    audit = [r.getMessage() for r in caplog.records if r.name == "vulnguard.audit"]
+    assert any("user=system:mailer@local" in m and "outcome=denied" in m for m in audit), audit
+    assert any(r.name == "api.services.mailer" and r.levelno == logging.WARNING for r in caplog.records)

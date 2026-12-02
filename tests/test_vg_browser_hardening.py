@@ -195,12 +195,17 @@ _F1_PAGE = """<!doctype html><script>
   } catch(e) { window.__vg(e && e.name === 'SecurityError' ? 'wl-blocked' : 'wl-other'); }
 })();
 </script>"""
-# Trang F2: speculation rules prefetch (eagerness immediate) tới URL ngoài phạm vi; nếu lọt thì prefetch tới OOS.
+# Trang F2: speculation rules prefetch (eagerness immediate). Đích là SAME-ORIGIN: prefetch http cross-site từ loopback có thể
+# bị Chromium tự loại, khi đó "0 hit" không chứng minh gì. Same-origin + route() cho qua (host trong allowlist) nên chỉ lớp
+# vá F2 mới ngăn được; test_speculationrules_probe_positive_control chứng minh phép thử bắn được khi KHÔNG có bản vá.
 _F2_PAGE = """<!doctype html>
 <script type="speculationrules">
-{"prefetch":[{"source":"list","urls":["http://%s/prefetched"],"eagerness":"immediate"}]}
+{"prefetch":[{"source":"list","urls":["/prefetched"],"eagerness":"immediate"}]}
 </script>
 <p>f2</p>"""
+_F2_FEATS = ("PrefetchUseContentRefactor", "Prerender2FallbackPrefetchSpecRules",
+             "SpeculationRulesPrefetchFuture", "LightweightNoStatePrefetch", "Prerender2", "SearchPrefetch",
+             "LoadingPredictor", "NavigationPredictor")
 
 
 class _OOS(BaseHTTPRequestHandler):
@@ -269,24 +274,66 @@ def test_real_browser_blocks_audioworklet_addmodule(monkeypatch):
     assert "wl-allowed" not in out["fired_tokens"], out
 
 
-def test_real_browser_blocks_speculationrules_prefetch(monkeypatch):
-    """F2 (đủ lớp: init-script strip + cờ): prefetch speculation rules tới host ngoài phạm vi — KHÔNG request ra OOS."""
-    out, hits = _run_tripwire(monkeypatch, _F2_PAGE)
+def _run_f2(monkeypatch):
+    """Chạy trang F2, trả (out, paths server trang nhận được)."""
+    exe = _exe()
+    monkeypatch.setattr(vb, "CHROMIUM", exe or "/nonexistent")
+    seen = []
+
+    class P(_Page):
+        def do_GET(self):
+            seen.append(self.path)
+            super().do_GET()
+
+    _Page.html = _F2_PAGE
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), P)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    try:
+        out = vb.run({"url": f"http://127.0.0.1:{srv.server_address[1]}/", "token": TOK, "timeout": 20,
+                      "allowed_hosts": ["127.0.0.1"]})
+    finally:
+        srv.shutdown()
+    if "error" in out and "Executable doesn't exist" in out["error"] and not os.environ.get("VG_PINNED_BROWSER"):
+        pytest.skip("no Chromium available")
     assert "error" not in out, out
-    assert hits == [], hits
+    assert "/" in seen, seen
+    return out, seen
+
+
+def _without_f2_flags(monkeypatch):
+    stripped = []
+    for a in vb.LAUNCH_ARGS:
+        if a.startswith("--disable-features="):
+            a = "--disable-features=" + ",".join(f for f in a[len("--disable-features="):].split(",") if f not in _F2_FEATS)
+        stripped.append(a)
+    monkeypatch.setattr(vb, "LAUNCH_ARGS", stripped)
+
+
+_MANAGED_POLICY = pathlib.Path("/etc/chromium/policies/managed/vg.json")   # có trong image `browser`
+
+
+def test_speculationrules_probe_positive_control(monkeypatch):
+    """Đối chứng dương: KHÔNG init-script, KHÔNG cờ F2 → prefetch PHẢI tới server. Fail = hai test chặn bên dưới vô nghĩa.
+
+    Trong image `browser`, managed policy NetworkPredictionOptions=2 tự nó đã chặn preloading: ở đó khẳng định đúng điều
+    ấy, và CI chạy lại các test speculationrules với policy bị che để đối chứng dương trên chính Chromium đã pin."""
+    monkeypatch.setattr(vb, "PAGE_BLOCK_JS", "")
+    _without_f2_flags(monkeypatch)
+    out, seen = _run_f2(monkeypatch)
+    if _MANAGED_POLICY.exists():
+        assert "/prefetched" not in seen, (seen, out)
+    else:
+        assert "/prefetched" in seen, (seen, out)
+
+
+def test_real_browser_blocks_speculationrules_prefetch(monkeypatch):
+    """F2 (đủ lớp: init-script strip + cờ): KHÔNG prefetch."""
+    out, seen = _run_f2(monkeypatch)
+    assert "/prefetched" not in seen, (seen, out)
 
 
 def test_speculationrules_strip_works_without_the_feature_flags(monkeypatch):
     """F2 phòng khi tên feature đổi ở Chromium sau: init-script strip TỰ NÓ chặn, không cần cờ --disable-features."""
-    _F2_FEATS = ("PrefetchUseContentRefactor", "Prerender2FallbackPrefetchSpecRules",
-                 "SpeculationRulesPrefetchFuture", "LightweightNoStatePrefetch")
-    stripped = []
-    for a in vb.LAUNCH_ARGS:
-        if a.startswith("--disable-features="):
-            feats = [f for f in a[len("--disable-features="):].split(",") if f not in _F2_FEATS]
-            a = "--disable-features=" + ",".join(feats)
-        stripped.append(a)
-    monkeypatch.setattr(vb, "LAUNCH_ARGS", stripped)
-    out, hits = _run_tripwire(monkeypatch, _F2_PAGE)
-    assert "error" not in out, out
-    assert hits == [], hits
+    _without_f2_flags(monkeypatch)
+    out, seen = _run_f2(monkeypatch)
+    assert "/prefetched" not in seen, (seen, out)

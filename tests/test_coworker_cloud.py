@@ -85,6 +85,8 @@ class Host:
             return {"entries": sorted(self.files)}
         if path == "/fs/find":
             return {"files": sorted(self.files), "truncated": False}
+        if path == "/fs/resolve":
+            return {"links": {}}
         if path == "/fs/exec":
             return {"stdout": "ran", "exit_code": 0}
         return {}
@@ -869,16 +871,48 @@ def test_sensitive_exec_is_explicit_only(env, monkeypatch, cmd):
 
 
 def test_classify_exec_symlink_to_sensitive(env, monkeypatch, tmp_path):
-    # [#144] tham số là symlink trỏ tới file nhạy cảm (resolve rồi so) → NHẠY CẢM.
-    from api.routes.coworker_agent import _classify_exec
-    (tmp_path / ".ssh").mkdir()
-    (tmp_path / ".ssh" / "id_rsa").write_text("KEY\n")
-    (tmp_path / "notes.txt").symlink_to(tmp_path / ".ssh" / "id_rsa")
-    w = _classify_exec("cat notes.txt", cwd=str(tmp_path))
-    assert w is not None and w["reason"] == "sensitive_path"
-    # file bình thường không bị gắn cờ
-    (tmp_path / "plain.txt").write_text("hi\n")
-    assert _classify_exec("cat plain.txt", cwd=str(tmp_path)) is None
+    # [#144/#150] tham số là symlink trỏ tới file nhạy cảm → NHẠY CẢM; resolve trên filesystem của HOST, không phải API.
+    import asyncio
+    import importlib
+    monkeypatch.setenv("COWORKER_DATA_DIR", str(tmp_path / "d"))
+    import coworker_host.app as m
+    importlib.reload(m)
+    from api.routes import coworker_agent as ca
+    root = tmp_path / "ws"
+    (root / ".ssh").mkdir(parents=True)
+    (root / "sub").mkdir()
+    (root / ".ssh" / "id_rsa").write_text("KEY\n")
+    (root / "notes.txt").symlink_to(root / ".ssh" / "id_rsa")
+    (root / "sub" / "n2").symlink_to(root / ".ssh" / "id_rsa")
+    (root / "plain.txt").write_text("hi\n")
+    monkeypatch.setattr(m, "_get_folder", lambda fid: {"path": str(root)})
+
+    async def host(method, path, params=None, **kw):
+        assert (method, path) == ("GET", "/fs/resolve")
+        return m.fs_resolve(params["folder_id"], params["cwd"], params["path"])
+    monkeypatch.setattr(ca, "_host_request", host)
+
+    def run(cmd, cwd=""):
+        return asyncio.new_event_loop().run_until_complete(ca._classify_exec_on_host("f1", cmd, cwd))
+    assert run("cat notes.txt") == {"paths": ["notes.txt"], "reason": "sensitive_path"}
+    assert run("cat n2", cwd="sub") == {"paths": ["n2"], "reason": "sensitive_path"}
+    assert run("cat --file=notes.txt")["reason"] == "sensitive_path"
+    assert run("cat plain.txt") is None and run("pytest -q") is None
+    # bản thân _classify_exec không đụng filesystem
+    assert ca._classify_exec("cat notes.txt", cwd=str(root)) is None
+
+
+@pytest.mark.parametrize("reply", [{}, None])
+def test_classify_exec_host_cannot_resolve_is_unverified(env, monkeypatch, reply):
+    import asyncio
+    from api.routes import coworker_agent as ca
+
+    async def host(method, path, **kw):
+        if reply is None:
+            raise __import__("fastapi").HTTPException(status_code=404, detail="old host")
+        return reply
+    monkeypatch.setattr(ca, "_host_request", host)
+    assert asyncio.new_event_loop().run_until_complete(ca._classify_exec_on_host("f1", "cat notes.txt")) == {"paths": [], "reason": "unverified_path"}
 
 
 def test_redaction_masks_diff_removed_line_values(env=None):

@@ -140,15 +140,29 @@ rules:
 
   # ── Hardcoded Secrets ──────────────────────────────────────────────────────
   - id: hardcoded-password-variable
-    patterns:
-      - pattern: $VAR = "$PASS"
-      # Tên biến chứa từ khoá bí mật, NHƯNG loại các hằng đặt-tên-field/header/cột… (chúng giữ TÊN, không phải giá trị bí mật)
-      - metavariable-regex:
-          metavariable: $VAR
-          regex: (?i)^(?!.*_(?:header|headers|field|fields|name|names|column|columns|param|params|key_?name|attr|attrs|attribute|attributes|prop|props|property|properties|label|labels|cookie|cookies|title|prefix|suffix)$).*(?:password|passwd|pwd|secret|api_?key|token|credential)
-      - metavariable-regex:
-          metavariable: $PASS
-          regex: ^(?![A-Z][A-Z0-9_]*$)(?!https?://)\S{8,}$
+    pattern-either:
+      # Tên biến chứa từ khoá bí mật và KHÔNG phải hằng đặt-tên-field/header/cột…
+      - patterns:
+          - pattern: $VAR = "$PASS"
+          - metavariable-regex:
+              metavariable: $VAR
+              regex: (?i)^(?!.*_(?:header|headers|field|fields|name|names|column|columns|param|params|key_?name|attr|attrs|attribute|attributes|prop|props|property|properties|label|labels|cookie|cookies|title|prefix|suffix)$).*(?:password|passwd|pwd|secret|api_?key|token|credential)
+          - metavariable-regex:
+              metavariable: $PASS
+              regex: ^(?![A-Z][A-Z0-9_]*$)(?!https?://)\S{8,}$
+      # Hằng đặt-tên (hậu tố trên) chỉ được bỏ qua khi GIÁ TRỊ cũng trông như một cái tên (chữ/_ . : -, tối đa 40 ký tự,
+      # dưới 3 chữ số, không mang tiền tố khoá quen thuộc); giá trị giống secret vẫn báo
+      - patterns:
+          - pattern: $VAR = "$PASS"
+          - metavariable-regex:
+              metavariable: $VAR
+              regex: (?i)^(?=.*(?:password|passwd|pwd|secret|api_?key|token|credential)).*_(?:header|headers|field|fields|name|names|column|columns|param|params|key_?name|attr|attrs|attribute|attributes|prop|props|property|properties|label|labels|cookie|cookies|title|prefix|suffix)$
+          - metavariable-regex:
+              metavariable: $PASS
+              regex: ^(?![A-Z][A-Z0-9_]*$)(?!https?://)\S{8,}$
+          - metavariable-regex:
+              metavariable: $PASS
+              regex: ^(?!(?=[A-Za-z_][A-Za-z0-9_.:\-]{0,39}$)(?!(?:[^0-9]*[0-9]){3})(?!(?:sk|rk|pk)[_-])(?!gh[pousr]_)(?!xox[abprs]-))
     message: "Possible hardcoded credential in variable. Use environment variables."
     languages: [python]
     severity: ERROR

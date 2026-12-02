@@ -19,3 +19,14 @@ PASSWORD_FIELD = "password_hash"
 SECRET_NAME = "db-prod-credentials"
 # ok: hardcoded-password-variable
 API_KEY_HEADER = "X-Api-Key"
+# ok: hardcoded-password-variable
+SESSION_TOKEN_COOKIE = "__Host-session"
+# ok: hardcoded-password-variable
+TOKEN_CACHE_PREFIX = "vg:token:v2:"
+# a name-like suffix must not hide a value that looks like a real secret (fake values)
+# ruleid: hardcoded-password-variable
+API_TOKEN_PREFIX = "sk_live_NotARealKeyFixture"
+# ruleid: hardcoded-password-variable
+SESSION_SECRET_COOKIE = "Zx9#kQ2!vLm8pR4t"
+# ruleid: hardcoded-password-variable
+CLIENT_SECRET_NAME = "a8f3k2m9q4w7e1r6"
