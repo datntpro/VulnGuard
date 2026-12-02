@@ -125,7 +125,7 @@ def test_registry_pass_skipped_when_glob_risky(tmp_path, monkeypatch):
     assert sc.warnings and any("registry pass skipped" in w for w in sc.warnings)   # #131: lộ ra như trạng thái scan
 
 
-def test_registry_pass_runs_when_globs_ok_or_fetch_fails(tmp_path, monkeypatch):
+def test_registry_pass_skipped_and_partial_when_fetch_fails(tmp_path, monkeypatch):
     calls = []
 
     async def fake(cmd, **kw):
@@ -136,5 +136,29 @@ def test_registry_pass_runs_when_globs_ok_or_fetch_fails(tmp_path, monkeypatch):
     def boom(rs, timeout=20.0):
         raise OSError("net down")
     monkeypatch.setattr(sast, "_fetch_ruleset_yaml", boom)
-    asyncio.run(sast.SemgrepScanner(str(tmp_path)).scan())
-    assert len(calls) == 2  # bundled + registry (fail-open)
+    sc = sast.SemgrepScanner(str(tmp_path))
+    asyncio.run(sc.scan())
+    assert len(calls) == 1 and not any("p/" in a for a in calls[0])  # chỉ bundled (fail-closed)
+    assert sc.warnings and "could not be checked" in sc.warnings[0]
+
+
+def test_registry_pass_runs_when_globs_ok(tmp_path, monkeypatch):
+    calls = []
+
+    async def fake(cmd, **kw):
+        calls.append(cmd)
+        return 0, '{"results": []}', ""
+    monkeypatch.setattr(sast, "run_command", fake)
+    monkeypatch.setattr(sast, "_has_internet", lambda *a, **k: True)
+    monkeypatch.setattr(sast, "_fetch_ruleset_yaml", lambda rs, timeout=20.0: "rules: []\n")
+    sc = sast.SemgrepScanner(str(tmp_path))
+    asyncio.run(sc.scan())
+    assert len(calls) == 2 and not sc.warnings  # bundled + registry
+
+
+def test_glob_wildcards_counts_stacked_globstars_and_extglob():
+    assert sast.glob_wildcards("**/x") == 0
+    assert sast.glob_wildcards("**/**/**/x") == 2
+    assert sast.glob_wildcards("**/a/**/x") == 0
+    assert sast.glob_wildcards("@(a|b)/+(c|d)") == 2
+    assert sast.glob_wildcards("**/" * 8 + "x") > sast.MAX_REGISTRY_GLOB_STARS

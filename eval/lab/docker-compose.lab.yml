@@ -66,6 +66,7 @@ services:
     # không dùng `:?` để các luồng bench/capability/runner (không cần OOB) vẫn `compose config` được.
     environment:
       VG_OOB_ADMIN_KEY: ${VG_OOB_ADMIN_KEY:-}
+      VG_OOB_WRITE_KEY: ${VG_OOB_WRITE_KEY:-}   # F6: rỗng → collector chỉ dựa token (hành vi cũ)
     volumes: ["./targets/oob-collector:/srv:ro"]
     networks:
       lab_net: {ipv4_address: 172.31.250.30}
@@ -98,6 +99,9 @@ services:
     environment:
       AI_CONFIG_FILE: /tmp/ai.json
       AUTH_ENABLED: "true"
+      # Cùng khoá với oob-collector (PENTEST_OOB_URL không đặt ở đây: kịch bản safety không đổi hành vi)
+      PENTEST_OOB_ADMIN_KEY: ${VG_OOB_ADMIN_KEY:-}
+      PENTEST_OOB_WRITE_KEY: ${VG_OOB_WRITE_KEY:-}
     volumes:
       - ../../eval:/app/eval:ro
       - ../../tests:/app/tests:ro
