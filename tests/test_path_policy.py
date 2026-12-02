@@ -226,6 +226,51 @@ def test_fa_enabled_by_default_200():
     assert c.get("/api/file-assistant/health", headers=h).status_code == 200
 
 
+def test_fa_flag_off_404(monkeypatch):
+    monkeypatch.setattr(settings, "feature_file_assistant", False)
+    c, h = _client(UserRole.ADMIN)
+    assert c.get("/api/file-assistant/health", headers=h).status_code == 404
+
+
+def test_fa_errors_return_fixed_codes(monkeypatch):
+    from api.routes import file_assistant
+
+    def _boom(*a, **k):
+        raise RuntimeError("/srv/private/path detail")
+    monkeypatch.setattr(settings, "feature_file_assistant", True)
+    monkeypatch.setattr(file_assistant.SessionOut, "from_orm_with_files", _boom)
+    monkeypatch.setattr(file_assistant.SessionDetail, "from_orm_with_files", _boom)
+    from api.database import SessionLocal
+    from api.file_assistant_models import FileAssistantSession
+    sid = str(uuid4())
+    db = SessionLocal()
+    db.add(FileAssistantSession(id=sid, title="t", model_used="m", files_json=[]))
+    db.commit()
+    db.close()
+    c, h = _client(UserRole.ADMIN)
+    for url in ("/api/file-assistant/sessions", f"/api/file-assistant/sessions/{sid}"):
+        r = c.get(url, headers=h)
+        assert r.status_code == 500 and r.json()["detail"] == "fa_internal", r.text
+        assert "private" not in r.text
+    assert c.delete(f"/api/file-assistant/sessions/{uuid4()}", headers=h).status_code == 404
+
+
+def test_fa_ws_rejects_non_object_frames(monkeypatch):
+    from api.database import SessionLocal
+    from api.file_assistant_models import FileAssistantSession
+    monkeypatch.setattr(settings, "feature_file_assistant", True)
+    sid = str(uuid4())
+    db = SessionLocal()
+    db.add(FileAssistantSession(id=sid, title="t", model_used="m", files_json=[]))
+    db.commit()
+    db.close()
+    c, h = _client(UserRole.ADMIN)
+    with c.websocket_connect(f"/api/file-assistant/sessions/{sid}/chat/stream", headers=h) as ws:
+        for frame in ("[]", "not json", '{"content": 1}'):
+            ws.send_text(frame)
+            assert ws.receive_json() == {"type": "error", "error": "fa_bad_message"}
+
+
 def Settings_default():
     from api.config import Settings
     return Settings.model_fields["feature_file_assistant"].default

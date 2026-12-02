@@ -3,8 +3,10 @@
 Mỗi test tái hiện PoC của reverify: ``:ro`` docker.sock vẫn cho tạo container privileged,
 ``curl | sh`` không pin, dependency ``>=`` trôi phiên bản, v.v.
 """
+import hashlib
 import os
 import re
+import shutil
 import stat
 import subprocess
 from pathlib import Path
@@ -172,6 +174,15 @@ def test_requirements_in_is_source_and_has_detect_secrets():
     assert "detect-secrets" in {n for n, _, _ in _lock_entries("api/requirements.txt")}
 
 
+@pytest.mark.parametrize("rel", ["api/requirements.txt", "requirements-dev.txt"])
+def test_lock_is_universal(rel):
+    """Lockfile compile thiếu --universal mất marker nền tảng → cài Native trên Windows hỏng."""
+    pins = {ln.split("==")[0]: ln for ln in _read(rel).splitlines() if "==" in ln and not ln.startswith("#")}
+    for name in ("colorama", "pywin32"):
+        assert "sys_platform == 'win32'" in pins[name]
+    assert "sys_platform != 'win32'" in pins["uvloop"]
+
+
 def test_scanner_clis_not_in_app_environment():
     names = {n for n, _, _ in _lock_entries("api/requirements.txt")}
     for tool in ("bandit", "checkov", "pip-audit", "semgrep"):
@@ -257,3 +268,32 @@ def test_native_installer_isolates_scanners():  # F-4
     assert "docker/scanners/$tool.txt" in sh
     assert not re.search(r"pip\"? install[^\n]*\n?\s*semgrep", sh)
     assert "Re-install API packages" not in sh
+
+
+def test_native_installer_pins_downloads():
+    sh = _read("install/install.sh")
+    code = [ln for ln in sh.splitlines() if not ln.lstrip().startswith(("#", "echo"))]
+    assert not re.search(r"\|\s*(sh|bash)\b", "\n".join(code))
+    assert not [ln for ln in code if "curl " in ln and "fetch_verified" not in ln and '"$1" -o "$3"' not in ln
+                and "curl wget" not in ln]
+    dockerfile = _read("api/Dockerfile")
+    for tool in ("GITLEAKS", "HADOLINT", "GRYPE", "KATANA", "NUCLEI"):
+        for arch in ("AMD64", "ARM64"):
+            sha = re.search(rf"^ARG {tool}_SHA256_{arch}=([0-9a-f]{{64}})$", dockerfile, re.M).group(1)
+            assert sha in sh, f"{tool} {arch}: sha256 lệch api/Dockerfile"
+    version = re.search(r"^ARG GRYPE_VERSION=(\S+)$", dockerfile, re.M).group(1)
+    assert f'GRYPE_VERSION="{version}"' in sh
+
+
+@pytest.mark.skipif(not (shutil.which("sha256sum") and shutil.which("bash")), reason="cần bash + sha256sum")
+def test_native_installer_fetch_verified(tmp_path):
+    fn = re.search(r"^fetch_verified\(\) \{.*?^\}$", _read("install/install.sh"), re.M | re.S).group(0)
+    src = tmp_path / "src"
+    src.write_text("payload")
+    good = hashlib.sha256(b"payload").hexdigest()
+    for sha, ok in ((good, True), ("0" * 64, False)):
+        out = tmp_path / ("good" if ok else "bad")
+        r = subprocess.run(["bash", "-c", f'{fn}\nfetch_verified "$1" "$2" "$3"', "_",
+                            src.as_uri(), sha, str(out)], capture_output=True, text=True)
+        assert (r.returncode == 0) is ok, r.stderr
+        assert out.exists() is ok

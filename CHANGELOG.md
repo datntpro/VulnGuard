@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+### Fixed — review follow-ups
+- Lockfiles (`api/requirements.txt`, `requirements-dev.txt`) re-compiled with `--universal`: platform markers are back, so a native Windows install resolves again.
+- Native installer (`install/install.sh`) checks a pinned sha256 for every binary it downloads and installs grype from a pinned release.
+- File Assistant returns fixed error codes (`fa_internal`, `fa_stream_error`, `fa_model_error`, `fa_chunk_error`, `fa_bad_message`); details stay in the server log.
+- Docs and UI: File Assistant is ADMIN-only and its sessions are shared between admins; the login page no longer names the initial-credential file.
+
 ### Changed
 - **File Assistant bật mặc định (D-8 đảo lại)**: `FEATURE_FILE_ASSISTANT` mặc định đổi từ `false` → `true` vì UI + WebSocket streaming đã hoàn thiện (#165). Admin/env vẫn tắt được bằng `FEATURE_FILE_ASSISTANT=false`. Bảo vệ không đổi: auth/RBAC, chặn Origin, path-traversal (allow-list roots) vẫn áp dụng; `AUTH_ENABLED=false` vẫn khoá File Assistant (403).
 

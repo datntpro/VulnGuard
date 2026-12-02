@@ -190,7 +190,7 @@ class OllamaClient:
 
         except Exception as e:
             logger.error(f"Streaming error: {e}")
-            yield f"\n\n[Error: {str(e)}]"
+            yield "\n\n[Error: fa_model_error]"
 
     def estimate_tokens(self, text: str) -> int:
         """
