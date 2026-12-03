@@ -220,8 +220,45 @@ def test_checkov_missing_and_clean_ok(monkeypatch, tmp_path):
     # KHÔNG phải stdout rỗng (xem test_checkov_failure_modes_raise[rc0-empty]).
     _patch(monkeypatch, iac, (0, json.dumps({"results": {"failed_checks": []}}), ""))
     assert _run(iac.CheckovScanner(str(tmp_path)).scan()) == []
+    _patch(monkeypatch, iac, (0, '{"passed":0,"failed":0,"parsing_errors":0}', ""))
+    sc = iac.CheckovScanner(str(tmp_path))
+    assert _run(sc.scan()) == [] and sc.warnings == []
     _patch(monkeypatch, iac, (1, _CHECKOV_OK, ""))
     assert len(_run(iac.CheckovScanner(str(tmp_path)).scan())) == 1
+
+
+_TB = "Traceback (most recent call last):\n  File \"x.py\", line 1\nRuntimeError: runner died"
+
+
+def test_checkov_traceback_warns_and_keeps_findings(monkeypatch, tmp_path):
+    _patch(monkeypatch, iac, (1, _CHECKOV_OK, _TB))
+    sc = iac.CheckovScanner(str(tmp_path))
+    assert len(_run(sc.scan())) == 1
+    assert sc.warnings == ["checkov: framework crashed: RuntimeError"]
+
+
+def test_checkov_parsing_errors_warn(monkeypatch, tmp_path):
+    doc = json.dumps({"summary": {"parsing_errors": 2}, "results": {"failed_checks": []}})
+    _patch(monkeypatch, iac, (0, doc, ""))
+    sc = iac.CheckovScanner(str(tmp_path))
+    assert _run(sc.scan()) == []
+    assert len(sc.warnings) == 1 and "2" in sc.warnings[0]
+
+
+def test_checkov_traceback_partial_in_orchestrator(monkeypatch, tmp_path):
+    from scanner.orchestrator import Orchestrator
+    _patch(monkeypatch, iac, (1, _CHECKOV_OK, _TB))
+    monkeypatch.setattr(iac.CheckovScanner, "is_available", lambda self: True)
+    _, logs = _run(Orchestrator(str(tmp_path), scan_types=["IAC"]).run())
+    assert logs["checkov"]["status"] == "partial"
+
+
+def test_checkov_rc0_empty_error_in_orchestrator(monkeypatch, tmp_path):
+    from scanner.orchestrator import Orchestrator
+    _patch(monkeypatch, iac, (0, "", ""))
+    monkeypatch.setattr(iac.CheckovScanner, "is_available", lambda self: True)
+    _, logs = _run(Orchestrator(str(tmp_path), scan_types=["IAC"]).run())
+    assert logs["checkov"]["status"] == "error"
 
 
 @pytest.mark.parametrize("res", [TIMEOUT, (1, "", "FATAL"), GARBAGE, (0, "[]", "")],
