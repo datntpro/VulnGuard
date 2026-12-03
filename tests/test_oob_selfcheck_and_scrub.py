@@ -257,6 +257,35 @@ def test_tool_exception_log_has_no_write_tag(caplog):
     assert not TAG_RE.search(oob.scrub(out))       # chuỗi trả về đi vào step.output qua _save_step (có scrub)
 
 
+def test_http_client_loggers_never_emit_the_write_tag(stub, caplog):
+    """Cấu hình như pentest worker (root ở INFO): httpx tự log URL request → tag phải bị che; DEBUG phủ httpcore."""
+    import io
+
+    import httpx
+
+    admin, write = secrets.token_hex(16), secrets.token_hex(16)
+    base, seen = stub(admin, write)
+    sink = io.StringIO()                       # handler kiểu basicConfig, độc lập với caplog
+    handler = logging.StreamHandler(sink)
+    handler.setFormatter(logging.Formatter("%(levelname)s %(name)s %(message)s"))
+    root = logging.getLogger()
+    root.addHandler(handler)
+    try:
+        with caplog.at_level(logging.DEBUG):
+            col = oob.RemoteCollector(base, admin_key=admin, write_key=write)
+            assert run(col.self_check())[0] == "ok"
+            cb = col.callback_url(oob.new_token())
+            with httpx.Client(trust_env=False) as c:      # URL mã hoá nằm trong query, như http_probe
+                c.get(f"{base}/probe?u={quote(cb, safe='')}")
+    finally:
+        root.removeHandler(handler)
+    assert any("vgw1-" in p for p in seen)                 # request thật vẫn mang tag
+    for text in (sink.getvalue(), caplog.text):
+        assert "HTTP Request: GET" in text and oob.TAG_PLACEHOLDER in text
+        assert not re.search(r"vgw1-[0-9a-f]", text, re.IGNORECASE)
+    assert "httpcore.http11" in caplog.text
+
+
 # ───────── legacy scrub script ─────────
 @pytest.fixture()
 def legacy(tmp_path, monkeypatch):
@@ -374,6 +403,13 @@ def test_scrub_pattern_mode_when_key_is_lost(legacy, monkeypatch, capsys):
     assert _row(legacy.path, "keep") == unrelated            # callback đã gắn tag không bị đụng
 
 
+def test_pattern_leaves_hit_reading_and_tagged_urls():
+    s = scrub_script.Scrubber(pattern=scrub_script.segment_pattern("http://oob.lab:8081"))
+    for url in (f"http://oob.lab:8081/__hits/{oob.new_token()}", _callback()):
+        for text in (url, quote(url, safe=""), quote(quote(url, safe=""), safe="")):
+            assert s.text(text) == text
+
+
 def test_scrub_pattern_requires_base(legacy, monkeypatch, capsys):
     monkeypatch.setattr(pentest_settings, "oob_url", "")
     assert scrub_script.main(["--pattern"]) == 2
@@ -400,13 +436,14 @@ def test_scrub_reads_key_from_stdin(legacy, monkeypatch, capsys):
     assert scrub_script.main([]) == 0 and _counts(capsys.readouterr().out) == EXPECTED
 
 
-def test_scrub_refuses_while_a_run_is_running(legacy, capsys):
+@pytest.mark.parametrize("status", ["PENDING", "RUNNING", "WAITING_APPROVAL", "PAUSED"])
+def test_scrub_refuses_while_a_run_is_unfinished(legacy, capsys, status):
     con = sqlite3.connect(legacy.path)
-    con.execute("UPDATE pentest_runs SET status = 'RUNNING'")
+    con.execute("UPDATE pentest_runs SET status = ?", (status,))
     con.commit()
     con.close()
     before = _dump(legacy.path)
-    assert scrub_script.main(["--apply"]) == 2 and "RUNNING" in capsys.readouterr().err
+    assert scrub_script.main(["--apply"]) == 2 and "not finished" in capsys.readouterr().err
     assert _dump(legacy.path) == before
     assert scrub_script.main(["--apply", "--force"]) == 0
     assert legacy.key not in _dump(legacy.path).lower()

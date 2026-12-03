@@ -28,6 +28,7 @@ KEY_ENV = "VG_LEGACY_OOB_WRITE_KEY"
 PLACEHOLDER = "<legacy_write_key>"
 MIN_KEY_LEN = 12
 TABLE_PREFIX = "pentest_"
+UNFINISHED = ("PENDING", "RUNNING", "WAITING_APPROVAL", "PAUSED")    # these runs can still write rows
 _CHUNK = 1 << 20
 _OVERLAP = 4096
 
@@ -54,7 +55,7 @@ def segment_pattern(base_url: str) -> "re.Pattern":
     netloc = colon.join(re.escape(part) for part in sp.netloc.split(":"))
     stop = r"%(?:25)?(?:2F|3F|26|23)"       # encoded / ? & #
     segment = r"(?:(?!" + stop + r")[^/?#&=\s\"'<>\\])+"
-    return re.compile(r"(" + sp.scheme + colon + slash + slash + netloc + slash + r")(?!vgw1-)" + segment
+    return re.compile(r"(" + sp.scheme + colon + slash + slash + netloc + slash + r")(?!vgw1-|__hits)" + segment
                       + r"(?=" + slash + r"[0-9a-f]{16,64}(?![0-9a-z]))", re.IGNORECASE)
 
 
@@ -125,10 +126,11 @@ def tables(con) -> list:
     return [r[0] for r in rows if r[0].startswith(TABLE_PREFIX)]
 
 
-def running_runs(con) -> int:
+def unfinished_runs(con) -> int:
     if "pentest_runs" not in tables(con):
         return 0
-    return con.execute("SELECT COUNT(*) FROM pentest_runs WHERE upper(status) = 'RUNNING'").fetchone()[0]
+    marks = ", ".join("?" * len(UNFINISHED))
+    return con.execute(f"SELECT COUNT(*) FROM pentest_runs WHERE upper(status) IN ({marks})", UNFINISHED).fetchone()[0]
 
 
 def walk(con, scrubber: Scrubber, apply: bool) -> dict:
@@ -234,7 +236,7 @@ def parse_args(argv):
     mode.add_argument("--scan-files", metavar="DIR", help="only list files under DIR that hold the key")
     p.add_argument("--pattern", action="store_true", help="old key lost: match <PENTEST_OOB_URL>/<segment>/<token>")
     p.add_argument("--backup", action="store_true", help="with --apply: write <db>.pre-scrub (mode 0600) first")
-    p.add_argument("--force", action="store_true", help="run even though a pentest run is RUNNING")
+    p.add_argument("--force", action="store_true", help="run even though a pentest run is not finished")
     args, extra = p.parse_known_args(argv)
     if extra:
         p.error("")
@@ -268,8 +270,8 @@ def run(argv) -> int:
     print(f"database: {path}")
     con = connect(path)
     try:
-        if running_runs(con) and not args.force:
-            raise Refused("a pentest run is RUNNING; stop it first (or pass --force)")
+        if unfinished_runs(con) and not args.force:
+            raise Refused(f"a pentest run is not finished ({'/'.join(UNFINISHED)}); stop it first (or pass --force)")
         if args.backup:
             target = backup(con, path)
             print(f"WARNING: {target} still holds the key. Delete it as soon as you have checked the result.")
