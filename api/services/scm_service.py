@@ -110,9 +110,9 @@ async def run_repo_scan(repo_id: str, email_report: bool = False,
 
         project = _ensure_project(db, repo)
 
-        # Clone vào workspace tạm
+        # Clone vào workspace tạm (trong storage của app, ngoài mọi cây path-scan được chọn)
         base_ws = scm_workspace_base()
-        os.makedirs(base_ws, exist_ok=True)
+        os.makedirs(base_ws, mode=0o700, exist_ok=True)
         workdir = tempfile.mkdtemp(prefix=SCM_WORKDIR_PREFIX, dir=base_ws)
         clone_dest = os.path.join(workdir, "repo")
         await asyncio.to_thread(_clone, conn, repo, clone_dest)

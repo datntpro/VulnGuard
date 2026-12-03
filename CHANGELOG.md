@@ -3,7 +3,7 @@
 ## Unreleased
 
 ### Security — scanner follow-ups (#172)
-- Setting `owner_email` on an SCM repo now requires sign-in; path scans cannot select SCM clone working directories; the gitleaks result is `partial` when files over its size limit are skipped.
+- Setting `owner_email` on an SCM repo now requires sign-in; SCM repos are now cloned under the app storage directory (`storage/scm_work`), and path scans reject any directory that is inside or contains the storage directory or SCM clones; the gitleaks result is `partial` when files over its size limit are skipped.
 
 ### Fixed — IaC scan completeness (checkov)
 - checkov framework runners now run sequentially, so a runner that stops unexpectedly makes the scan report an error instead of completing without its results.

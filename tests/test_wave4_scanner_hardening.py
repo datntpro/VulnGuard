@@ -211,8 +211,7 @@ def test_scm_workdir_denied(monkeypatch):
     os.symlink(repo, link)
     for bad in (workdir, repo, os.path.join(repo, ".git"), link):
         _denied(bad, base)
-    # the workspace itself and unrelated siblings stay selectable
-    assert resolve_under_roots(base, [base], "dir") == base
+    # unrelated siblings stay selectable
     assert resolve_under_roots(other, [base], "dir") == other
     config = os.path.join(repo, ".git", "config")
     open(config, "w").close()
@@ -228,38 +227,92 @@ def test_scm_workdir_denied_case_variant(monkeypatch):
     _denied(variant, base)
 
 
-def test_scm_workdir_default_base_is_system_tmp(monkeypatch):
+def test_scm_leftover_default_base_is_system_tmp(monkeypatch):
     monkeypatch.delenv("SCAN_WORKSPACE", raising=False)
     base = _real_tmp("vgw4tmp_")
     monkeypatch.setattr(tempfile, "tempdir", base)
-    assert path_policy.scm_workspace_base() == base
     repo = os.path.join(base, "vgscm_abc", "repo")
     os.makedirs(repo)
     _denied(repo, base)
+    _denied(base, base)
 
 
-def test_scan_api_rejects_scm_workdir(monkeypatch):
-    base = _real_tmp("vgw4ws_")
-    monkeypatch.setenv("SCAN_WORKSPACE", base)
-    monkeypatch.setattr(settings, "scan_allowed_roots", base)
-    repo = os.path.join(base, "vgscm_live", "repo")
-    os.makedirs(repo)
+def _analyst_scan():
+    """post(scan_path) as ANALYST on a fresh project."""
     email, _ = make_user(role=UserRole.ANALYST)
     c = new_client()
     h = bearer(login(c, email))
     pid = c.post("/api/projects", json={"name": f"p{uuid4().hex[:6]}"}, headers=h).json()["id"]
-    r = c.post(f"/api/projects/{pid}/scans", headers=h, json={"scan_path": repo, "scan_types": ["SECRETS"]})
-    assert r.status_code == 400, r.text
+
+    def post(path):
+        return c.post(f"/api/projects/{pid}/scans", headers=h,
+                      json={"scan_path": path, "scan_types": ["SECRETS"]}).status_code
+
+    return post
 
 
-def test_scm_clone_uses_shared_workspace_base(monkeypatch):
+@pytest.fixture
+def no_bg_scan(monkeypatch):
+    from api.routes import scans
+
+    async def noop(*a, **k):
+        return None
+
+    monkeypatch.setattr(scans, "_run_scan_background", noop)
+
+
+def _fake_clone(base):
+    repo = os.path.join(base, f"vgscm_{uuid4().hex[:8]}", "repo")
+    os.makedirs(os.path.join(repo, "config"))
+    with open(os.path.join(repo, "config", "settings.cfg"), "w") as f:
+        f.write(f"token = {uuid4().hex}\n")
+    return repo
+
+
+def test_scan_api_workspace_base_and_parent_exclude_leftover_clones(monkeypatch, no_bg_scan):
+    lab = _real_tmp("vgw4lab_")
+    ws = os.path.join(lab, "ws")
+    mine = os.path.join(ws, "mine")
+    os.makedirs(mine)
+    monkeypatch.setenv("SCAN_WORKSPACE", ws)
+    monkeypatch.setattr(settings, "scan_allowed_roots", lab)
+    post = _analyst_scan()
+    assert post(ws) == 202 and post(lab) == 202          # no clone present: both stay usable
+    repo = _fake_clone(ws)
+    for bad in (ws, lab, repo, os.path.dirname(repo)):
+        assert post(bad) == 400, bad
+    assert post(mine) == 202
+
+
+def test_scan_api_rejects_storage_and_its_ancestors(monkeypatch, no_bg_scan):
+    lab = _real_tmp("vgw4lab_")
+    app_dir = os.path.join(lab, "app")
+    st = os.path.join(app_dir, "storage")
+    upload = os.path.join(st, "scan_uploads", "p1", "abcd")
+    sibling = os.path.join(lab, "projects")
+    os.makedirs(upload)
+    os.makedirs(sibling)
+    post = _analyst_scan()
+    monkeypatch.setattr(settings, "database_url", f"sqlite:///{st}/db/x.db")
+    monkeypatch.setattr(settings, "scan_allowed_roots", lab)
+    link = os.path.join(sibling, "app_link")
+    os.symlink(app_dir, link)
+    # the DB engine was created earlier, so requests keep working with the moved storage_dir
+    for bad in (lab, app_dir, st, upload, link, path_policy.scm_workspace_base()):
+        os.makedirs(bad, exist_ok=True)
+        assert post(bad) == 400, bad
+    assert post(sibling) == 202
+
+
+def test_scm_clones_live_in_app_storage(monkeypatch):
     """scm_service must create its clone dirs where the deny rule looks."""
     from api.database import SessionLocal
     from api.scm_models import ScmConnection, ScmProvider, ScmRepo
     from api.services import scm_service
 
-    base = _real_tmp("vgw4ws_")
-    monkeypatch.setenv("SCAN_WORKSPACE", base)
+    workspace = _real_tmp("vgw4ws_")
+    monkeypatch.setenv("SCAN_WORKSPACE", workspace)
+    base = path_policy.scm_workspace_base()
     make_user()   # ensures the tables exist
     db = SessionLocal()
     try:
@@ -278,7 +331,10 @@ def test_scm_clone_uses_shared_workspace_base(monkeypatch):
     def fake_clone(conn, repo, dest):
         seen.append(dest)
         os.makedirs(dest)
-        _denied(dest, base)
+        st = os.path.realpath(settings.storage_dir)
+        for candidate in (dest, base, st, os.path.dirname(st)):
+            _denied(candidate, os.path.dirname(st))
+        assert resolve_under_roots(workspace, [workspace], "dir") == workspace   # unaffected
         raise RuntimeError("stop after clone")
 
     monkeypatch.setattr(scm_service, "_clone", fake_clone)
@@ -287,3 +343,5 @@ def test_scm_clone_uses_shared_workspace_base(monkeypatch):
     except RuntimeError:
         pass
     assert len(seen) == 1 and os.path.dirname(os.path.dirname(seen[0])) == base
+    assert os.path.dirname(base) == settings.storage_dir
+    assert os.listdir(workspace) == []
