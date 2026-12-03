@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Fixed — IaC scan completeness (checkov)
+- checkov framework runners now run sequentially, so a runner that stops unexpectedly makes the scan report an error instead of completing without its results.
+- The scan is marked `partial` when a framework expected from the target files (Terraform, Kubernetes, Dockerfile) has no results.
+
 ### Fixed — review follow-ups
 - Lockfiles (`api/requirements.txt`, `requirements-dev.txt`) re-compiled with `--universal`: platform markers are back, so a native Windows install resolves again.
 - Native installer (`install/install.sh`) checks a pinned sha256 for every binary it downloads and installs grype from a pinned release.

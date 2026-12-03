@@ -8,9 +8,12 @@ import asyncio
 import json
 import logging
 import os
+import re
 import shutil
 import tempfile
 from typing import List, Dict, Any
+
+import yaml
 
 from scanner.scanners.sca import _trivy_err, trivy_env
 from scanner.scanners.base import (find_files, ScannerRunError, BaseScanner, run_command, normalize_severity,
@@ -28,6 +31,75 @@ def _checkov_crash_name(stderr: str) -> str:
     lines = [ln.strip() for ln in stderr.splitlines() if ln.strip()]
     last = lines[-1] if lines else "unknown"
     return last.split(":", 1)[0][:200] or "unknown"
+
+
+# checkov omits a framework with zero check records from its output, so a framework is only expected
+# when the target holds input that is certain to produce records. Deliberately narrow: no false partial.
+_TF_CHECKED_RESOURCE = re.compile(
+    r'^[ \t]*resource[ \t]+"aws_(?:s3_bucket|security_group|db_instance|ebs_volume|instance)"[ \t]+"', re.M)
+_DOCKER_FROM = re.compile(r"^[ \t]*FROM[ \t]+\S", re.M | re.I)
+_K8S_POD_PATH = {
+    "Pod": ("spec",),
+    "Deployment": ("spec", "template", "spec"),
+    "StatefulSet": ("spec", "template", "spec"),
+    "DaemonSet": ("spec", "template", "spec"),
+    "Job": ("spec", "template", "spec"),
+    "CronJob": ("spec", "jobTemplate", "spec", "template", "spec"),
+}
+_PROBE_MAX_BYTES = 256 * 1024
+
+
+def _is_k8s_workload(text: str) -> bool:
+    if "{{" in text or "apiVersion" not in text:
+        return False
+    try:
+        docs = list(yaml.safe_load_all(text))
+    except Exception:  # noqa: BLE001 - untrusted input; unparseable means "no expectation"
+        return False
+    # One malformed document makes checkov treat the file differently, so require all to be mappings.
+    if not all(isinstance(d, dict) for d in docs):
+        return False
+    for doc in docs:
+        kind, meta = doc.get("kind"), doc.get("metadata")
+        if not (isinstance(kind, str) and kind in _K8S_POD_PATH and "apiVersion" in doc
+                and isinstance(meta, dict) and meta.get("name")):
+            continue
+        node = doc
+        for key in _K8S_POD_PATH[kind]:
+            node = node.get(key) if isinstance(node, dict) else None
+        if isinstance(node, dict) and node.get("containers"):
+            return True
+    return False
+
+
+_FRAMEWORK_PROBES = (
+    ("terraform", ("*.tf",),
+     lambda t: bool(_TF_CHECKED_RESOURCE.search(re.sub(r"/\*.*?\*/", "", t, flags=re.S)))),
+    ("kubernetes", ("*.yaml", "*.yml"), _is_k8s_workload),
+    ("dockerfile", ("Dockerfile",), lambda t: bool(_DOCKER_FROM.search(t))),
+)
+
+
+def _expected_frameworks(root: str) -> set:
+    """Frameworks that must show up in checkov's output for this target. Blocking."""
+    expected = set()
+    for framework, patterns, probe in _FRAMEWORK_PROBES:
+        files, _ = find_files(root, patterns, 200)
+        for path in files:
+            # checkov ignores hidden files and directories.
+            if any(part.startswith(".") for part in os.path.relpath(path, root).split(os.sep)):
+                continue
+            try:
+                if not os.path.isfile(path) or os.path.getsize(path) > _PROBE_MAX_BYTES:
+                    continue
+                with open(path, encoding="utf-8") as fh:
+                    text = fh.read()
+            except (OSError, UnicodeDecodeError):
+                continue
+            if probe(text):
+                expected.add(framework)
+                break
+    return expected
 
 
 class CheckovScanner(BaseScanner):
@@ -55,6 +127,9 @@ class CheckovScanner(BaseScanner):
             rc, stdout, stderr = await run_command(cmd, cwd=td, timeout=300, env={
                 "CKV_EXTERNAL_CHECKS_PUBLIC_KEY": os.path.abspath(
                     os.path.join(_CFG_DIR, "checkov-external-checks.pub")),
+                # Run framework runners sequentially: with fork workers (Linux default) a runner
+                # that dies silently drops its findings while the run still exits normally.
+                "CHECKOV_PARALLELIZATION_TYPE": "none",
             })
 
         kind = classify_failed_run(rc, stderr)
@@ -98,6 +173,12 @@ class CheckovScanner(BaseScanner):
 
         # Checkov có thể trả về dict hoặc list
         results_list = data if isinstance(data, list) else [data]
+
+        reported = {r.get("check_type") for r in results_list
+                    if isinstance(r, dict) and isinstance(r.get("check_type"), str)}
+        missing = sorted(await asyncio.to_thread(_expected_frameworks, self.scan_path) - reported)
+        if missing:
+            self.warnings.append(f"checkov: no results for expected framework(s): {', '.join(missing)}")
 
         for results in results_list:
             if not isinstance(results, dict):

@@ -261,6 +261,55 @@ def test_checkov_rc0_empty_error_in_orchestrator(monkeypatch, tmp_path):
     assert logs["checkov"]["status"] == "error"
 
 
+_K8S_POD = ("apiVersion: v1\nkind: Pod\nmetadata:\n  name: p\n"
+            "spec:\n  containers:\n    - name: c\n      image: nginx\n")
+_TF_BUCKET = 'resource "aws_s3_bucket" "b" {\n  bucket = "x"\n}\n'
+
+
+def _checkov_report(*frameworks):
+    return json.dumps([{"check_type": f, "results": {"failed_checks": []}, "summary": {"parsing_errors": 0}}
+                       for f in frameworks])
+
+
+def test_checkov_missing_framework_is_partial_in_orchestrator(monkeypatch, tmp_path):
+    from scanner.orchestrator import Orchestrator
+    (tmp_path / "main.tf").write_text(_TF_BUCKET)
+    (tmp_path / "pod.yaml").write_text(_K8S_POD)
+    _patch(monkeypatch, iac, (1, _checkov_report("terraform"), ""))
+    monkeypatch.setattr(iac.CheckovScanner, "is_available", lambda self: True)
+    _, logs = _run(Orchestrator(str(tmp_path), scan_types=["IAC"]).run())
+    assert logs["checkov"]["status"] == "partial"
+    assert "kubernetes" in logs["checkov"]["error"] and "terraform" not in logs["checkov"]["error"]
+
+
+def test_checkov_all_expected_frameworks_reported(monkeypatch, tmp_path):
+    (tmp_path / "main.tf").write_text(_TF_BUCKET)
+    (tmp_path / "pod.yaml").write_text(_K8S_POD)
+    (tmp_path / "Dockerfile").write_text("FROM python:3.11\n")
+    _patch(monkeypatch, iac, (0, _checkov_report("terraform", "kubernetes", "dockerfile"), ""))
+    sc = iac.CheckovScanner(str(tmp_path))
+    assert _run(sc.scan()) == [] and sc.warnings == []
+
+
+def test_checkov_summary_only_output_with_expected_input_warns(monkeypatch, tmp_path):
+    (tmp_path / "Dockerfile").write_text("FROM python:3.11\n")
+    _patch(monkeypatch, iac, (0, json.dumps({"passed": 0, "failed": 0, "parsing_errors": 0}), ""))
+    sc = iac.CheckovScanner(str(tmp_path))
+    assert _run(sc.scan()) == []
+    assert sc.warnings == ["checkov: no results for expected framework(s): dockerfile"]
+
+
+def test_checkov_expects_nothing_for_inputs_without_certain_checks(tmp_path):
+    (tmp_path / "vars.tf").write_text('variable "a" {}\n/*\nresource "aws_s3_bucket" "x" {}\n*/\n')
+    (tmp_path / "compose.yaml").write_text("services:\n  a:\n    image: nginx\n")
+    (tmp_path / "svc.yaml").write_text("apiVersion: v1\nkind: Service\nmetadata:\n  name: s\n")
+    (tmp_path / "helm.yaml").write_text(_K8S_POD.replace("name: p", "name: {{ .Values.n }}"))
+    (tmp_path / "broken.yaml").write_text("apiVersion: v1\nkind: [\n")
+    (tmp_path / ".hidden").mkdir()
+    (tmp_path / ".hidden" / "pod.yaml").write_text(_K8S_POD)
+    assert iac._expected_frameworks(str(tmp_path)) == set()
+
+
 @pytest.mark.parametrize("res", [TIMEOUT, (1, "", "FATAL"), GARBAGE, (0, "[]", "")],
                          ids=["timeout", "bad-exit", "garbage", "non-object"])
 def test_trivy_iac_failure_modes_raise(monkeypatch, tmp_path, res):
