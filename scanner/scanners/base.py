@@ -1,5 +1,7 @@
 import asyncio
+import os
 import re
+import stat
 import subprocess
 import json
 import hashlib
@@ -214,6 +216,32 @@ def find_files(root: str, patterns, max_files: int = 200, max_entries: int = 200
             files.append(full)
         visited += len(dirnames)
     return files, False
+
+
+def count_files_over(root: str, limit_bytes: int, max_entries: int = 200_000) -> tuple:
+    """Count regular files larger than `limit_bytes` under `root`. Returns (count, truncated).
+
+    For tools that skip large files silently, so it mirrors what they walk: unlike find_files it does
+    NOT prune EXCLUDE_DIR_NAMES, only `.git` directories. Symlinks are never followed or counted.
+    Stops after `max_entries` visited entries (truncated=True: the count is a lower bound).
+    Blocking: call via asyncio.to_thread from async code."""
+    count = visited = 0
+    for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
+        dirnames[:] = [d for d in dirnames if d != ".git"]
+        visited += len(dirnames)
+        for name in filenames:
+            visited += 1
+            if visited > max_entries:
+                return count, True
+            try:
+                st = os.lstat(os.path.join(dirpath, name))
+            except OSError:
+                continue
+            if stat.S_ISREG(st.st_mode) and st.st_size > limit_bytes:
+                count += 1
+        if visited > max_entries:
+            return count, True
+    return count, False
 
 
 def normalize_severity(raw: str) -> str:

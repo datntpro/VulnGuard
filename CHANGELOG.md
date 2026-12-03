@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+### Security — scanner follow-ups (#172)
+- Setting `owner_email` on an SCM repo now requires sign-in; path scans cannot select SCM clone working directories; the gitleaks result is `partial` when files over its size limit are skipped.
+
 ### Fixed — IaC scan completeness (checkov)
 - checkov framework runners now run sequentially, so a runner that stops unexpectedly makes the scan report an error instead of completing without its results.
 - The scan is marked `partial` when a framework expected from the target files (Terraform, Kubernetes, Dockerfile) has no results.

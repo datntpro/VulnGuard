@@ -10,6 +10,7 @@ TOCTOU còn lại (thư mục bị thay bằng symlink sau khi validate) đượ
 """
 import logging
 import os
+import tempfile
 import unicodedata
 from pathlib import Path
 from typing import Literal
@@ -25,6 +26,8 @@ _HOME_SENSITIVE = [".ssh", ".gnupg", ".aws", ".azure", ".config", ".docker", ".k
 _SENSITIVE_SUFFIXES = (".pem", ".key", ".p12", ".pfx", ".keychain", ".keychain-db", ".jks", ".kdbx")
 _SENSITIVE_NAMES = {"id_rsa", "id_dsa", "id_ecdsa", "id_ed25519", "secret.key", ".netrc",
                     ".git-credentials"}
+# Prefix of the per-scan SCM clone directories created under scm_workspace_base().
+SCM_WORKDIR_PREFIX = "vgscm_"
 
 
 class PathNotAllowed(ValueError):
@@ -104,6 +107,22 @@ def _under(real: str, root: str) -> bool:
         return False
 
 
+def scm_workspace_base() -> str:
+    """Parent directory of the SCM clone working directories (shared with scm_service)."""
+    return os.environ.get("SCAN_WORKSPACE") or tempfile.gettempdir()
+
+
+def _in_scm_workdir(p, bases: list[str]) -> bool:
+    """p is inside (or is) a `vgscm_*` directory directly below the workspace base.
+    The base itself stays selectable: in Docker it can be the default scan root."""
+    pp = _cf_parts(p)
+    for b in bases:
+        bp = _cf_parts(b)
+        if len(pp) > len(bp) and pp[:len(bp)] == bp and pp[len(bp)].startswith(SCM_WORKDIR_PREFIX):
+            return True
+    return False
+
+
 def _env_file_path() -> list[str]:
     ef = settings.model_config.get("env_file")
     files = [ef] if isinstance(ef, str) else list(ef or [])
@@ -112,6 +131,7 @@ def _env_file_path() -> list[str]:
 
 def _deny_reason(candidates: list[str], kind: str) -> str | None:
     storage = _forms(settings.storage_dir)
+    scm_bases = _forms(scm_workspace_base())
     homes = _forms(Path.home())
     sens_dirs = [f for h in homes for d in _HOME_SENSITIVE for f in _forms(os.path.join(h, d))]
     for p in candidates:
@@ -128,6 +148,8 @@ def _deny_reason(candidates: list[str], kind: str) -> str | None:
         for s in storage:
             if _under_ci(p, s):
                 return "nằm trong thư mục dữ liệu của ứng dụng"
+        if _in_scm_workdir(p, scm_bases):
+            return "là thư mục làm việc tạm của ứng dụng"
         for s in sens_dirs:
             if _under_ci(p, s):
                 return "nằm trong vùng chứa credential"

@@ -19,6 +19,7 @@ from api.config import settings
 from api.database import SessionLocal
 from api.models import Project, Scan, ScanStatus
 from api.security import decrypt_secret
+from api.services.path_policy import SCM_WORKDIR_PREFIX, scm_workspace_base
 from api.scm_models import ScmConnection, ScmRepo
 from scanner.scm import providers
 from scanner.scanners.base import scrubbed_env
@@ -110,9 +111,9 @@ async def run_repo_scan(repo_id: str, email_report: bool = False,
         project = _ensure_project(db, repo)
 
         # Clone vào workspace tạm
-        base_ws = os.environ.get("SCAN_WORKSPACE", tempfile.gettempdir())
+        base_ws = scm_workspace_base()
         os.makedirs(base_ws, exist_ok=True)
-        workdir = tempfile.mkdtemp(prefix="vgscm_", dir=base_ws)
+        workdir = tempfile.mkdtemp(prefix=SCM_WORKDIR_PREFIX, dir=base_ws)
         clone_dest = os.path.join(workdir, "repo")
         await asyncio.to_thread(_clone, conn, repo, clone_dest)
 
