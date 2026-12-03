@@ -36,8 +36,9 @@ Python virtualenv + systemd, không qua container.
 
 ## Bước 1 — Cài Ollama (AI Analysis)
 
+Cài Ollama theo hướng dẫn tại [ollama.com/download](https://ollama.com/download), rồi tải model:
+
 ```bash
-curl -fsSL https://ollama.com/install.sh | sh
 ollama pull llama3.2          # Recommended (4GB, cân bằng tốt)
 # ollama pull deepseek-coder:6.7b   # Tốt hơn cho code analysis (8GB RAM)
 # ollama pull phi3:mini             # Máy yếu <8GB RAM
@@ -113,6 +114,24 @@ Nếu máy không có systemd (hiếm), dùng script chạy thủ công:
 ```bash
 bash install/run.sh
 ```
+
+---
+
+## Trình cài đa nền tảng (`scripts/setup.py`): bản tải được kiểm sha256
+
+`python3 scripts/setup.py` (hoặc `setup.sh` / `setup.ps1`) không chạy script cài từ xa nào.
+
+- `trivy`, `grype`, `ffuf`: thử trình quản lý gói trước; nếu không được thì tải bản release đã pin.
+- `katana`, `nuclei`: tải bản release đã pin.
+- SonarScanner CLI: tải bản release đã pin (macOS có Homebrew thì dùng `brew`).
+- Mọi file script tự tải đều được so sha256 (lấy từ file checksum chính thức của release) **trước khi**
+  giải nén. Sai checksum → xoá file, không cài, in cảnh báo.
+- Nền tảng không có bản pin (ví dụ nuclei trên Windows ARM64) → in link cài thủ công, không cài gì.
+- Ollama không được cài tự động: tải tại [ollama.com/download](https://ollama.com/download).
+- SecLists (nhóm `pentest`, Linux): clone đúng tag đã pin, kiểm commit rồi mới chép vào
+  `/usr/share/seclists`.
+
+Phiên bản pin giống `api/Dockerfile`; bảng nằm trong `_PINNED` ở đầu `scripts/setup.py`.
 
 ---
 
