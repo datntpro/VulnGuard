@@ -29,8 +29,8 @@ from api.file_assistant_schemas import (
 from api.services.chat_engine import ChatEngine
 from api.services.ollama_client import get_ollama_client, test_ollama_connection
 from api.services.file_processor import get_file_type, is_supported_file
+from api.services.log_safety import safe_exc
 from api.config import settings
-from scanner.cloud_ai import redact_text_basic
 
 logger = logging.getLogger(__name__)
 
@@ -40,12 +40,8 @@ router = APIRouter(prefix="/api/file-assistant", tags=["file-assistant"])
 
 
 def _log_failure(action: str, exc: BaseException) -> None:
-    """Chi tiết lỗi chỉ nằm ở log server; client nhận mã cố định.
-    Chỉ ghi dòng đầu của thông điệp (SQLAlchemy để tham số, tức nội dung chat, ở các dòng sau),
-    đã che secret."""
-    first_line = (str(exc).splitlines() or [""])[0]
-    logger.error("File Assistant %s failed: %s: %s\n%s", action, type(exc).__name__,
-                 redact_text_basic(first_line)[:300],
+    """Chi tiết lỗi chỉ nằm ở log server (xem safe_exc); client nhận mã cố định."""
+    logger.error("File Assistant %s failed: %s\n%s", action, safe_exc(exc),
                  "".join(traceback.format_tb(exc.__traceback__)))
 
 

@@ -11,6 +11,7 @@ from typing import AsyncGenerator, Optional, List, Dict, Callable
 from datetime import datetime
 
 from api.services import url_guard  # noqa: E402
+from api.services.log_safety import safe_exc
 
 logger = logging.getLogger(__name__)
 
@@ -35,7 +36,7 @@ class OllamaClient:
                 response = await client.get(f"{self.base_url}/api/tags")
                 return response.status_code == 200
         except Exception as e:
-            logger.error(f"Ollama health check failed: {e}")
+            logger.error("Ollama health check failed: %s", safe_exc(e))
             return False
 
     async def get_available_models(self) -> List[str]:
@@ -48,7 +49,7 @@ class OllamaClient:
                     models = data.get("models", [])
                     return [m.get("name", "") for m in models]
         except Exception as e:
-            logger.error(f"Failed to get models: {e}")
+            logger.error("Failed to get models: %s", safe_exc(e))
         return []
 
     async def generate(
@@ -116,7 +117,7 @@ class OllamaClient:
                                     break
 
                             except json.JSONDecodeError:
-                                logger.warning(f"Failed to parse chunk: {line}")
+                                logger.warning("Failed to parse chunk (%d chars)", len(line))
                                 continue
 
                 return full_response.strip()
@@ -131,7 +132,7 @@ class OllamaClient:
                 retry_count += 1
                 if retry_count > self.max_retries:
                     raise
-                logger.warning(f"Ollama error (retry {retry_count}): {e}")
+                logger.warning("Ollama error (retry %d): %s", retry_count, safe_exc(e))
                 await asyncio.sleep(1)
 
         return full_response.strip()
@@ -185,11 +186,11 @@ class OllamaClient:
                                 break
 
                         except json.JSONDecodeError:
-                            logger.warning(f"Failed to parse chunk: {line}")
+                            logger.warning("Failed to parse chunk (%d chars)", len(line))
                             continue
 
         except Exception as e:
-            logger.error(f"Streaming error: {e}")
+            logger.error("Streaming error: %s", safe_exc(e))
             yield "\n\n[Error: fa_model_error]"
 
     def estimate_tokens(self, text: str) -> int:
@@ -214,7 +215,7 @@ class OllamaClient:
                     data = response.json()
                     return data.get("embedding")
         except Exception as e:
-            logger.warning(f"Failed to get embeddings: {e}")
+            logger.warning("Failed to get embeddings: %s", safe_exc(e))
         return None
 
 

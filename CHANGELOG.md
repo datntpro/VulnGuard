@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+### Fixed — admin-only navigation and server logs (#178)
+- The Co-work and File Assistant menu items show only to a signed-in ADMIN (and when the module is enabled); File Assistant server logs record a redacted, single-line error summary.
+
 ### Fixed — IaC scan completeness (checkov)
 - checkov framework runners now run sequentially, so a runner that stops unexpectedly makes the scan report an error instead of completing without its results.
 - The scan is marked `partial` when a framework expected from the target files (Terraform, Kubernetes, Dockerfile) has no results.

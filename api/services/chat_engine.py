@@ -4,6 +4,7 @@ Orchestrates file processing, summarization, and chat with Ollama
 """
 
 import logging
+import traceback
 from typing import Optional, List, Dict, AsyncGenerator
 from sqlalchemy.orm import Session
 
@@ -14,6 +15,8 @@ from api.services.ollama_client import get_ollama_client
 from api.services.file_processor import extract_text_from_file, get_file_type
 from api.services.summarizer import FileSummarizer
 from api.services.chunker import FileChunker
+from api.services.log_safety import safe_exc
+from scanner.cloud_ai import redact_text_basic
 
 logger = logging.getLogger(__name__)
 
@@ -55,7 +58,7 @@ class ChatEngine:
 
             try:
                 # Extract file content
-                logger.info(f"Processing file: {file_path}")
+                logger.info("Processing file: %s", redact_text_basic(file_path))
                 content, line_count = await extract_text_from_file(_safe(file_path))
 
                 file_type = get_file_type(file_path)
@@ -63,7 +66,7 @@ class ChatEngine:
 
                 # Summarize if above threshold
                 if file_size > auto_summarize_threshold:
-                    logger.info(f"Summarizing large file: {file_path}")
+                    logger.info("Summarizing large file: %s", redact_text_basic(file_path))
                     summary, chunk_index, file_hash = await self.summarizer.summarize_file(
                         content, file_type, file_path
                     )
@@ -81,7 +84,7 @@ class ChatEngine:
                     )
                     self.db.add(summary_record)
                 else:
-                    logger.info(f"File small enough, no summary needed: {file_path}")
+                    logger.info("File small enough, no summary needed: %s", redact_text_basic(file_path))
                     # Still create index for future chunking
                     chunks = self.chunker.chunk_text(content, file_type)
                     chunk_index = self.chunker.create_chunk_index(chunks) if chunks else []
@@ -100,7 +103,7 @@ class ChatEngine:
                 self.db.commit()
 
             except Exception as e:
-                logger.error(f"Failed to process {file_path}: {e}")
+                logger.error("Failed to process %s: %s", redact_text_basic(file_path), safe_exc(e))
                 # Don't stop session initialization, just log error
                 continue
 
@@ -157,7 +160,7 @@ class ChatEngine:
                 return response
 
         except Exception as e:
-            logger.error(f"Failed to generate response: {e}")
+            logger.error("Failed to generate response: %s", safe_exc(e))
             raise
 
     async def get_file_chunk(
@@ -233,7 +236,8 @@ class ChatEngine:
             return result
 
         except Exception as e:
-            logger.error("Failed to get chunk: %s", type(e).__name__, exc_info=True)
+            logger.error("Failed to get chunk: %s\n%s", safe_exc(e),
+                         "".join(traceback.format_tb(e.__traceback__)))
             return {"error": "fa_chunk_error"}
 
     async def search_files(
@@ -281,7 +285,7 @@ class ChatEngine:
                     })
 
             except Exception as e:
-                logger.warning(f"Failed to search {file_path}: {e}")
+                logger.warning("Failed to search %s: %s", redact_text_basic(file_path), safe_exc(e))
                 continue
 
         return results
