@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+### Security — OOB collector write key (#179)
+- **Operator action** if `PENTEST_OOB_WRITE_KEY` was set on a build older than #177: upgrade the API and collector, set a new key on both, then remove the old one from stored data with `python -m scripts.scrub_legacy_oob_key` (dry-run, then `--apply`) and clean up old reports and logs. Runbook: `docs/PENTEST_AGENT.md`, "Rotating the collector write key".
+- The API checks the collector at start-up and before each SSRF validation; a mismatch is reported as `pentest OOB self-check: <code>` and the validator returns `inconclusive` without target traffic.
+- Callback tags are masked in the injection-signal and tool-error log lines.
+
 ### Fixed — IaC scan completeness (checkov)
 - checkov framework runners now run sequentially, so a runner that stops unexpectedly makes the scan report an error instead of completing without its results.
 - The scan is marked `partial` when a framework expected from the target files (Terraform, Kubernetes, Dockerfile) has no results.

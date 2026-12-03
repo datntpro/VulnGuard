@@ -321,6 +321,35 @@ async def _start_pdf_maintenance():
         logging.getLogger(__name__).warning(f"[pdf] maintenance không khởi động được: {e}")
 
 
+_oob_check_task = None   # giữ tham chiếu để task không bị GC
+
+
+async def _run_oob_self_check():
+    """#179: báo sớm cấu hình collector OOB sai. Chỉ log MÃ, không bao giờ log khoá/URL/exception."""
+    import logging
+    log = logging.getLogger("uvicorn.error")     # logger này có handler INFO khi chạy dưới uvicorn
+    try:
+        from scanner.pentest import oob
+        try:
+            col = oob.collector_from_settings()
+        except oob.OobConfigError:
+            log.warning("pentest OOB self-check: %s", "config_invalid")
+            return
+        if col is None:
+            return
+        code, _ = await col.self_check()
+        (log.info if code == "ok" else log.warning)("pentest OOB self-check: %s", code)
+    except Exception as e:
+        log.warning("pentest OOB self-check: error (%s)", type(e).__name__)
+
+
+@app.on_event("startup")
+async def _start_oob_self_check():
+    import asyncio
+    global _oob_check_task
+    _oob_check_task = asyncio.create_task(_run_oob_self_check())   # nền: collector chậm không chặn khởi động
+
+
 @app.get("/api/health")
 def health():
     return {"status": "ok", "service": "VulnGuard", "deploy_mode": app_settings.deploy_mode}
