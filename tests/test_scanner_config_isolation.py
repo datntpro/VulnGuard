@@ -41,6 +41,7 @@ def test_checkov_argv_uses_single_token_directory_and_empty_cwd(monkeypatch, tmp
     assert [a for a in cmd if a.startswith("--directory=")] == [f"--directory={tmp_path}"]
     assert kw["cwd"] and not str(kw["cwd"]).startswith(str(tmp_path))
     assert seen["cwd_listing"] == []
+    assert kw["env"]["CHECKOV_PARALLELIZATION_TYPE"] == "none"
     key = kw["env"]["CKV_EXTERNAL_CHECKS_PUBLIC_KEY"]
     assert os.path.isfile(key) and os.path.dirname(os.path.realpath(key)) == os.path.realpath(CFG)
     try:
