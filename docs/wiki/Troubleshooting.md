@@ -47,6 +47,21 @@ Mở chi tiết scan hoặc báo cáo HTML, mục **Công cụ đã dùng**. Too
 - Cài tool còn thiếu: `bash setup.sh --no-run` (xem [[Installation]]).
 - **Trivy IaC luôn bị bỏ qua** dù đã cài `trivy`: lỗi đã biết (orchestrator tìm binary `trivy-iac`). IaC vẫn được Checkov quét.
 
+## Scan thư mục bị từ chối vì chứa thư mục dữ liệu của ứng dụng
+
+Thông báo `scan_path bị từ chối: … thư mục dữ liệu của ứng dụng (STORAGE_DIR)`: VulnGuard không quét thư mục dữ liệu của chính nó (DB, khoá, báo cáo), kể cả mọi thư mục cha của nó. STORAGE_DIR là thư mục cha của thư mục chứa DB (`…/storage/db/vulnguard.db` → `…/storage`).
+
+- **Cài native trong một thư mục dự án** (vd `~/code/VulnGuard`): `storage/` nằm trong repo, nên không quét được chính thư mục đó và các thư mục cha. Chuyển dữ liệu ra ngoài: dừng app, chuyển thư mục `storage/` (vd sang `~/vulnguard-data/storage`), rồi đặt trong `.env` (dùng đường dẫn tuyệt đối):
+
+  ```
+  DATABASE_URL=sqlite:////home/<user>/vulnguard-data/storage/db/vulnguard.db
+  AI_CONFIG_FILE=/home/<user>/vulnguard-data/storage/ai_config.json
+  SCANNER_CONFIG_FILE=/home/<user>/vulnguard-data/storage/scanner_config.json
+  ```
+
+  Nếu dùng Document Review, đặt thêm `DOCREVIEW_STORAGE_DIR`. Phải chuyển cả thư mục (gồm `secret.key`), nếu không secret đã lưu sẽ không giải mã được.
+- **Docker** với `SCAN_WORKSPACE` trỏ vào thư mục chứa repo VulnGuard: `/workspace/…/storage` chính là `/app/storage` qua bind mount. App ghi cảnh báo `[path-policy]` lúc khởi động và từ chối quét thư mục đó cùng các thư mục cha. Đặt `SCAN_WORKSPACE` vào thư mục không chứa `storage/` của VulnGuard. Việc dò tìm lúc khởi động chỉ đi sâu 3 cấp dưới mỗi root (có giới hạn số thư mục và thời gian); cài native thì không dò root là home hoặc thư mục cha của home.
+
 ## Xác minh domain bằng DNS TXT luôn thất bại
 
 - Kiểm tra bản ghi: `dig TXT example.com +short` phải thấy `"vulnguard-verify=<token>"` trên đúng host của domain.

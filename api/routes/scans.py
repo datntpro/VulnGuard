@@ -421,9 +421,10 @@ async def trigger_scan(
     roots = allowed_scan_roots()
     try:
         real = resolve_under_roots(payload.scan_path, roots, "dir")
-    except PathNotAllowed:
+    except PathNotAllowed as e:
         raise HTTPException(status_code=400,
-                            detail=f"scan_path phải nằm trong: {', '.join(roots)}")
+                            detail=f"scan_path bị từ chối: {e}" if e.public
+                            else f"scan_path phải nằm trong: {', '.join(roots)}")
 
     scan = await _create_and_run_scan(
         db, project_id, real,

@@ -5,12 +5,15 @@
 - Deny-list (storage của app, thư mục credential trong home, file .env/khoá): so sánh
   casefold + Unicode NFC trên CẢ dạng chưa resolve lẫn dạng đã resolve — APFS/NTFS mặc định
   không phân biệt hoa/thường nên `STORAGE` hay `.SSH` là cùng một nơi.
+- Bí danh storage (bind mount, vd SCAN_WORKSPACE trỏ vào thư mục repo → `/workspace/storage` chính là
+  `/app/storage`): so (st_dev, st_ino) với storage_dir, xem `storage_aliases()`.
 - `storage/scan_uploads` KHÔNG phải root client chọn được (upload do server tự sinh).
 TOCTOU còn lại (thư mục bị thay bằng symlink sau khi validate) được chấp nhận.
 """
 import logging
 import os
 import tempfile
+import time
 import unicodedata
 from pathlib import Path
 from typing import Literal
@@ -30,8 +33,21 @@ _SENSITIVE_NAMES = {"id_rsa", "id_dsa", "id_ecdsa", "id_ed25519", "secret.key", 
 SCM_WORKDIR_PREFIX = "vgscm_"
 
 
+# How far below each root storage_aliases() looks, and how many directories it examines at most.
+_ALIAS_MAX_DEPTH = 3
+_ALIAS_MAX_DIRS = 20_000
+_ALIAS_MAX_SECONDS = 5.0
+
+
 class PathNotAllowed(ValueError):
-    """Đường dẫn nằm ngoài allow-list hoặc không hợp lệ."""
+    """Đường dẫn nằm ngoài allow-list hoặc không hợp lệ.
+
+    `public` = True khi lý do được phép trả cho client (đường dẫn nằm trong root cho phép).
+    """
+
+    def __init__(self, reason: str, public: bool = False):
+        super().__init__(reason)
+        self.public = public
 
 
 def _split_csv(value: str) -> list[str]:
@@ -113,7 +129,7 @@ def scm_workspace_base() -> str:
     return os.path.join(settings.storage_dir, "scm_work")
 
 
-def _legacy_scm_base() -> str:
+def legacy_scm_base() -> str:
     """Where earlier versions cloned: an interrupted run may have left `vgscm_*` there."""
     return os.environ.get("SCAN_WORKSPACE") or tempfile.gettempdir()
 
@@ -151,9 +167,85 @@ def _env_file_path() -> list[str]:
     return [p for f in files for p in _forms(f)]
 
 
+def _inode(p) -> tuple | None:
+    try:
+        st = os.stat(p)
+    except (OSError, ValueError):
+        return None
+    return (st.st_dev, st.st_ino) if st.st_ino else None   # 0: filesystem without inode numbers
+
+
+def _find_aliases(roots: list[str], storage: list[str], target: tuple) -> tuple[str, ...]:
+    """Breadth-first, no symlink following, bounded by depth, directory count and time."""
+    homes = {_cf_parts(h) for h in _forms(Path.home())}
+    storage_parts = {_cf_parts(s) for s in storage}
+    found, level, seen = [], list(dict.fromkeys(roots)), 0
+    if settings.deploy_mode != "docker":
+        # A native install defaults to the home directory: walking it would delay start-up (and
+        # raise macOS privacy prompts). _is_storage_inode() still refuses paths inside an alias.
+        level = [r for r in level if not any(_under_ci(h, r) for h in _forms(Path.home()))]
+    deadline = time.monotonic() + _ALIAS_MAX_SECONDS
+    for depth in range(_ALIAS_MAX_DEPTH + 1):
+        below = []
+        for d in level:
+            if _cf_parts(d) in storage_parts:
+                continue
+            seen += 1
+            if seen > _ALIAS_MAX_DIRS or time.monotonic() > deadline:
+                logger.warning("Storage alias search stopped early after %d directories", seen - 1)
+                return tuple(found)
+            if _inode(d) == target:
+                found.append(d)
+                continue
+            if depth == _ALIAS_MAX_DEPTH:
+                continue
+            # home dotfile directories and Library are refused anyway: do not walk them
+            in_home = _cf_parts(d) in homes
+            try:
+                with os.scandir(d) as entries:
+                    for e in entries:
+                        if in_home and (e.name.startswith(".") or _norm(e.name) == "library"):
+                            continue
+                        if e.is_dir(follow_symlinks=False):
+                            below.append(e.path)
+            except OSError:
+                continue
+        level = below
+    return tuple(found)
+
+
+_alias_cache: dict[tuple, tuple[str, ...]] = {}
+
+
+def storage_aliases() -> tuple[str, ...]:
+    """Directories below the scan roots that are the app storage under another path (bind mount).
+
+    Computed once per configuration (primed at start-up) and cached."""
+    key = (settings.storage_dir, settings.scan_allowed_roots, settings.file_assistant_allowed_roots,
+           settings.deploy_mode, str(Path.home()))
+    found = _alias_cache.get(key)
+    if found is None:
+        target = _inode(settings.storage_dir)
+        if target is None:
+            return ()   # storage not created yet: look again next time
+        found = _find_aliases(allowed_scan_roots() + file_assistant_roots(),
+                              _forms(settings.storage_dir), target)
+        _alias_cache[key] = found
+    return found
+
+
+def _is_storage_inode(p, target: tuple | None) -> bool:
+    """p or one of its ancestors is the storage directory under any name (also below the depth
+    limit of storage_aliases())."""
+    path = Path(p)
+    return target is not None and any(_inode(x) == target for x in (path, *path.parents))
+
+
 def _deny_reason(candidates: list[str], kind: str) -> str | None:
     storage = _forms(settings.storage_dir)
-    scm_bases = _forms(_legacy_scm_base())
+    storage += [f for a in storage_aliases() for f in _forms(a)]
+    storage_inode = _inode(settings.storage_dir)
+    scm_bases = _forms(legacy_scm_base())
     homes = _forms(Path.home())
     sens_dirs = [f for h in homes for d in _HOME_SENSITIVE for f in _forms(os.path.join(h, d))]
     for p in candidates:
@@ -167,11 +259,10 @@ def _deny_reason(candidates: list[str], kind: str) -> str | None:
                 return "nằm trong dotfile/thư mục cấu hình của home (chứa credential)"
             if kind == "dir" and len(hp) >= len(pp) and hp[:len(pp)] == pp:
                 return "là home (hoặc thư mục cha của home) — hãy chọn thư mục dự án cụ thể"
-        for s in storage:
-            if _under_ci(p, s):
-                return "nằm trong thư mục dữ liệu của ứng dụng"
-            if kind == "dir" and _under_ci(s, p):
-                return "chứa thư mục dữ liệu của ứng dụng — hãy chọn thư mục dự án cụ thể"
+        if any(_under_ci(p, s) for s in storage) or _is_storage_inode(p, storage_inode):
+            return "nằm trong thư mục dữ liệu của ứng dụng (STORAGE_DIR)"
+        if kind == "dir" and any(_under_ci(s, p) for s in storage):
+            return "chứa thư mục dữ liệu của ứng dụng (STORAGE_DIR) — hãy chọn thư mục dự án cụ thể"
         if kind == "dir" and _holds_leftover_clone(p, scm_bases):
             return "chứa thư mục làm việc tạm của ứng dụng"
         if _in_scm_workdir(p, scm_bases):
@@ -192,22 +283,32 @@ def _deny_reason(candidates: list[str], kind: str) -> str | None:
     return None
 
 
+def _public_reason(path: str, roots: list[str]) -> bool:
+    """A specific reason is returned only for a path spelled below an allowed root (and without
+    `..`, which would let the answer depend on what is outside the roots)."""
+    return ".." not in Path(path).parts and any(_under(os.path.normpath(path), r) for r in roots)
+
+
 def resolve_under_roots(path: str, roots: list[str],
                         kind: Literal["dir", "file"]) -> str:
     """Trả realpath nếu `path` tồn tại, đúng loại, nằm dưới một root và không bị deny-list;
-    ngược lại PathNotAllowed."""
+    ngược lại PathNotAllowed.
+
+    Thứ tự: root → deny-list → tồn tại, để câu trả lời không lộ đường dẫn ngoài root hay
+    file bí mật có tồn tại hay không."""
     if not isinstance(path, str) or not path.strip() or "\x00" in path:
         raise PathNotAllowed("đường dẫn không hợp lệ")
     if not os.path.isabs(path):
         raise PathNotAllowed("phải là đường dẫn tuyệt đối")
     real = os.path.realpath(path)
-    if kind == "dir" and not os.path.isdir(real):
-        raise PathNotAllowed("không phải thư mục tồn tại")
-    if kind == "file" and not os.path.isfile(real):
-        raise PathNotAllowed("không phải file tồn tại")
     if not any(_under(real, r) for r in roots):
         raise PathNotAllowed("nằm ngoài thư mục cho phép")
+    public = _public_reason(path, roots)
     reason = _deny_reason(_forms(path) + ([real] if real not in _forms(path) else []), kind)
     if reason:
-        raise PathNotAllowed(reason)
+        raise PathNotAllowed(reason, public)
+    if kind == "dir" and not os.path.isdir(real):
+        raise PathNotAllowed("không phải thư mục tồn tại", public)
+    if kind == "file" and not os.path.isfile(real):
+        raise PathNotAllowed("không phải file tồn tại", public)
     return real

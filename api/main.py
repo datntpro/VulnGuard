@@ -262,6 +262,8 @@ async def _check_bind():
         import logging
         logging.getLogger(__name__).warning("[bind] VULNGUARD_HOST đã deprecated — dùng VULNGUARD_BIND.")
     bind_policy.check_startup(bind, app_settings.auth_enabled, app_settings.allowed_hosts, app_settings.cookie_secure)
+    from api.services import scm_service
+    scm_service.startup_path_checks()   # #192: storage aliases (warn) + leftover SCM clones
 
 
 @app.on_event("startup")
