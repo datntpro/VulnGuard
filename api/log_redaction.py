@@ -50,12 +50,41 @@ class SecretMaskFilter(logging.Filter):
         return True
 
 
+_SCALARS = (str, int, float, type(None))
+
+
+def _mask_parts(record: logging.LogRecord, full: str):
+    """Che từng phần tử, GIỮ tuple args: formatter như AccessFormatter của uvicorn tự tách `record.args`.
+
+    Trả (msg, args) chỉ khi dòng ghép lại đúng bằng dòng che cả câu (`full`) — secret nằm vắt qua msg/args
+    (vd "Authorization: %s") hoặc args là object lạ → None, caller gộp thành một chuỗi.
+    """
+    args = record.args
+    if not (isinstance(args, tuple) and args and isinstance(record.msg, str)
+            and all(isinstance(a, _SCALARS) for a in args)):
+        return None
+    msg = mask(record.msg)
+    args = tuple(mask(a) if isinstance(a, str) else a for a in args)
+    try:
+        return (msg, args) if msg % args == full else None
+    except Exception:
+        return None
+
+
 def _scrub(record: logging.LogRecord) -> None:
     try:
-        msg = record.getMessage()
+        full = mask(record.getMessage())
     except Exception:
-        msg = str(record.msg)
-    record.msg, record.args = mask(msg), None
+        full = mask(str(record.msg))
+    parts = _mask_parts(record, full)
+    if parts:
+        record.msg, record.args = parts
+    elif record.name == "uvicorn.access" and isinstance(record.args, tuple) and len(record.args) == 5:
+        # không gộp được (AccessFormatter cần đủ 5 phần tử) mà che từng phần chưa đủ → bỏ hẳn path
+        client, method, _path, version, status = record.args
+        record.args = (mask(str(client)), mask(str(method)), "[REDACTED]", mask(str(version)), status)
+    else:
+        record.msg, record.args = full, None
     if record.exc_info and not getattr(record, "_vg_scrubbed", False):
         et, ev, tb = record.exc_info
         record.exc_text = mask("".join(traceback.format_exception(et, ev, tb)).rstrip("\n"))

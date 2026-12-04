@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+### Fixed — uvicorn access log (#189)
+- The log redaction filter keeps the arguments of a log record when masking them one by one gives the same line, so uvicorn's access log prints again instead of "--- Logging error ---"; secrets in the query string and long tokens in the path stay masked.
+
 - OC-7: the sidebar is driven by one registry (`web/nav-registry.js`) for feature flags and role-based hiding, and lists navigation entries of loaded plugins; without plugins the menu is unchanged.
 - OC-6: the app loads signed plugins at start-up (none can load while no publisher key is configured): plugin API facade, routers under `/api/p/<id>/` with a role check, `VG_PLUGINS_DIR`, extension registries frozen after loading, `/api/features` additionally reports `core_version`, `plugin_api`, `nav` and `plugins`, and plugin report templates reject hardlinks and unsupported files.
 - OC-5: loader for Ed25519-signed first-party plugins (`docs/PLUGINS.md`); not called by the app yet and no key is trusted. The knowledge-base signature check shares it and now rejects small-order keys.
