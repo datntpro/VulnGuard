@@ -60,7 +60,7 @@ Thông báo `scan_path bị từ chối: … thư mục dữ liệu của ứng 
   ```
 
   Nếu dùng Document Review, đặt thêm `DOCREVIEW_STORAGE_DIR`. Phải chuyển cả thư mục (gồm `secret.key`), nếu không secret đã lưu sẽ không giải mã được.
-- **Docker** với `SCAN_WORKSPACE` trỏ vào thư mục chứa repo VulnGuard: `/workspace/…/storage` chính là `/app/storage` qua bind mount. App ghi cảnh báo `[path-policy]` lúc khởi động và từ chối quét thư mục đó cùng các thư mục cha. Đặt `SCAN_WORKSPACE` vào thư mục không chứa `storage/` của VulnGuard. Việc dò tìm lúc khởi động chỉ đi sâu 3 cấp dưới mỗi root (có giới hạn số thư mục và thời gian); cài native thì không dò root là home hoặc thư mục cha của home.
+- **Docker** với `SCAN_WORKSPACE` trỏ vào thư mục chứa repo VulnGuard, vào chính `storage/` hoặc một thư mục con của nó (`storage/db`, …): đó là `/app/storage` qua bind mount. App ghi cảnh báo `[path-policy]` lúc khởi động và từ chối quét/đọc các đường dẫn nằm trong hoặc chứa dữ liệu đó. Đặt `SCAN_WORKSPACE` vào thư mục không chứa `storage/` của VulnGuard. Trên Linux/Docker việc nhận diện dựa vào `/proc/self/mountinfo` (mọi độ sâu); hệ không có `/proc` chỉ so inode và dò tối đa 3 cấp dưới mỗi root.
 
 ## Xác minh domain bằng DNS TXT luôn thất bại
 

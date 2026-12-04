@@ -211,3 +211,20 @@ def test_startup_runs_path_checks(monkeypatch):
     assert main._check_bind in main.app.router.on_startup
     asyncio.run(main._check_bind())
     assert called == [True]
+
+
+def test_sweep_does_not_follow_symlinked_clone_directory(tmp_path, monkeypatch):
+    import os
+    from api.config import settings
+    from api.services import scm_service
+    from api.services.path_policy import scm_workspace_base
+
+    monkeypatch.setattr(settings, "database_url", f"sqlite:///{tmp_path}/storage/db/x.db")
+    monkeypatch.setenv("SCAN_WORKSPACE", str(tmp_path / "none"))
+    victim = tmp_path / "outside" / "vgscm_x"
+    victim.mkdir(parents=True)
+    os.utime(victim, (0, 0))
+    (tmp_path / "storage").mkdir()
+    os.symlink(str(tmp_path / "outside"), scm_workspace_base())
+    assert scm_service.sweep_leftover_clones() == 0
+    assert victim.is_dir()

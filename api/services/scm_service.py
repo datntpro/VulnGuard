@@ -49,7 +49,9 @@ def sweep_leftover_clones() -> int:
     The legacy base (SCAN_WORKSPACE / system temp) may hold user data: warn only, never delete."""
     base = scm_workspace_base()
     removed, cutoff = 0, time.time() - LEFTOVER_CLONE_AGE_S
-    for e in _clone_dirs(base):
+    if os.path.islink(base):
+        logger.warning("[scm] %r is a symlink: leftover clones are not removed", base)
+    for e in ([] if os.path.islink(base) else _clone_dirs(base)):
         try:
             if e.stat(follow_symlinks=False).st_mtime > cutoff:
                 continue

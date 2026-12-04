@@ -6,12 +6,15 @@
   casefold + Unicode NFC trên CẢ dạng chưa resolve lẫn dạng đã resolve — APFS/NTFS mặc định
   không phân biệt hoa/thường nên `STORAGE` hay `.SSH` là cùng một nơi.
 - Bí danh storage (bind mount, vd SCAN_WORKSPACE trỏ vào thư mục repo → `/workspace/storage` chính là
-  `/app/storage`): so (st_dev, st_ino) với storage_dir, xem `storage_aliases()`.
+  `/app/storage`, hoặc trỏ thẳng vào `storage/db`):
+  Linux/Docker so danh tính mount (/proc/self/mountinfo) — đúng ở mọi độ sâu;
+  thêm (st_dev, st_ino) của storage và thư mục con của nó cho hệ không có /proc.
 - `storage/scan_uploads` KHÔNG phải root client chọn được (upload do server tự sinh).
 TOCTOU còn lại (thư mục bị thay bằng symlink sau khi validate) được chấp nhận.
 """
 import logging
 import os
+import re
 import tempfile
 import time
 import unicodedata
@@ -33,6 +36,10 @@ _SENSITIVE_NAMES = {"id_rsa", "id_dsa", "id_ecdsa", "id_ed25519", "secret.key", 
 SCM_WORKDIR_PREFIX = "vgscm_"
 
 
+_MOUNTINFO = "/proc/self/mountinfo"   # Linux only
+# Storage subdirectories whose inodes are also treated as storage.
+_STORAGE_TREE_DEPTH = 2
+_STORAGE_TREE_MAX = 2_000
 # How far below each root storage_aliases() looks, and how many directories it examines at most.
 _ALIAS_MAX_DEPTH = 3
 _ALIAS_MAX_DIRS = 20_000
@@ -175,7 +182,89 @@ def _inode(p) -> tuple | None:
     return (st.st_dev, st.st_ino) if st.st_ino else None   # 0: filesystem without inode numbers
 
 
-def _find_aliases(roots: list[str], storage: list[str], target: tuple) -> tuple[str, ...]:
+def _storage_inodes() -> frozenset:
+    """Inodes of the storage directory and its subdirectories (db, scm_work, reports, …):
+    any of them may be mounted somewhere on its own."""
+    found, level, count = set(), [settings.storage_dir], 0
+    for depth in range(_STORAGE_TREE_DEPTH + 1):
+        below = []
+        for d in level:
+            count += 1
+            if count > _STORAGE_TREE_MAX:
+                return frozenset(found)
+            inode = _inode(d)
+            if inode is not None:
+                found.add(inode)
+            if depth == _STORAGE_TREE_DEPTH:
+                continue
+            try:
+                with os.scandir(d) as entries:
+                    below += [e.path for e in entries if e.is_dir(follow_symlinks=False)]
+            except OSError:
+                continue
+        level = below
+    return frozenset(found)
+
+
+def _unescape(field: str) -> str:
+    """mountinfo writes space, tab, newline and backslash as \\ooo."""
+    return re.sub(r"\\([0-7]{3})", lambda m: chr(int(m.group(1), 8)), field)
+
+
+def _mount_table() -> list[tuple[str, str, str]]:
+    """(mount point, device "major:minor", directory of that filesystem mounted there)."""
+    try:
+        with open(_MOUNTINFO, encoding="utf-8", errors="surrogateescape") as f:
+            fields = [line.split() for line in f]
+    except OSError:
+        return []
+    return [(_unescape(x[4]), x[2], _unescape(x[3])) for x in fields if len(x) > 4]
+
+
+def _location(path: str, table: list) -> tuple[str, str] | None:
+    """(device, path inside that filesystem) of `path`: the same for every bind mount of it."""
+    best = None
+    for point, dev, root in table:
+        if _under(path, point) and (best is None or len(point) >= len(best[0])):
+            best = (point, dev, root)   # longest mount point; the later entry is on top
+    if best is None:
+        return None
+    return best[1], os.path.normpath(os.path.join(best[2], os.path.relpath(path, best[0])))
+
+
+def _mounts_below(path: str, table: list) -> list[str]:
+    return [point for point, _, _ in table if point != path and _under(point, path)]
+
+
+def _mounted_storage(path: str, kind: str, table: list) -> list[str]:
+    """Where mounts make (part of) the storage visible at `path` or, for a directory, below it.
+
+    Returns `path` itself when it is inside the storage, deeper paths when it contains it."""
+    if not table:
+        return []
+    path, storage = os.path.realpath(path), os.path.realpath(settings.storage_dir)
+    targets = [t for p in (storage, *_mounts_below(storage, table)) if (t := _location(p, table))]
+    hits = []
+    for point in (path, *(_mounts_below(path, table) if kind == "dir" else ())):
+        here = _location(point, table)
+        if here is None:
+            continue
+        for dev, target in targets:
+            if dev != here[0]:
+                continue
+            # casefold: the host filesystem behind a mount may be case-insensitive
+            if _under_ci(here[1], target):
+                hits.append(point)
+            elif kind == "dir" and _under_ci(target, here[1]):
+                below = os.path.join(point, *Path(target).parts[len(Path(here[1]).parts):])
+                seen = _location(below, table)
+                # another mount on top of that directory hides the storage
+                if seen and seen[0] == dev and _under_ci(seen[1], target):
+                    hits.append(below)
+    return hits
+
+
+def _find_aliases(roots: list[str], storage: list[str], targets: frozenset) -> tuple[str, ...]:
     """Breadth-first, no symlink following, bounded by depth, directory count and time."""
     homes = {_cf_parts(h) for h in _forms(Path.home())}
     storage_parts = {_cf_parts(s) for s in storage}
@@ -192,9 +281,10 @@ def _find_aliases(roots: list[str], storage: list[str], target: tuple) -> tuple[
                 continue
             seen += 1
             if seen > _ALIAS_MAX_DIRS or time.monotonic() > deadline:
-                logger.warning("Storage alias search stopped early after %d directories", seen - 1)
+                logger.warning("Storage alias search stopped early after %d directories; "
+                               "set SCAN_ALLOWED_ROOTS to a narrower folder", seen - 1)
                 return tuple(found)
-            if _inode(d) == target:
+            if _inode(d) in targets:
                 found.append(d)
                 continue
             if depth == _ALIAS_MAX_DEPTH:
@@ -218,33 +308,36 @@ _alias_cache: dict[tuple, tuple[str, ...]] = {}
 
 
 def storage_aliases() -> tuple[str, ...]:
-    """Directories below the scan roots that are the app storage under another path (bind mount).
+    """Paths at or below the scan roots that show the app storage (or part of it) under another name.
 
-    Computed once per configuration (primed at start-up) and cached."""
+    From the mount table (any depth), plus a bounded walk comparing inodes. Computed once per
+    configuration (primed at start-up) and cached."""
     key = (settings.storage_dir, settings.scan_allowed_roots, settings.file_assistant_allowed_roots,
-           settings.deploy_mode, str(Path.home()))
+           settings.deploy_mode, str(Path.home()), _MOUNTINFO)
     found = _alias_cache.get(key)
     if found is None:
-        target = _inode(settings.storage_dir)
-        if target is None:
+        targets = _storage_inodes()
+        if not targets:
             return ()   # storage not created yet: look again next time
-        found = _find_aliases(allowed_scan_roots() + file_assistant_roots(),
-                              _forms(settings.storage_dir), target)
+        roots = list(dict.fromkeys(allowed_scan_roots() + file_assistant_roots()))
+        storage, table = _forms(settings.storage_dir), _mount_table()
+        mounted = [h for r in roots for h in _mounted_storage(r, "dir", table)
+                   if not any(_under_ci(h, s) for s in storage)]
+        found = tuple(dict.fromkeys([*mounted, *_find_aliases(roots, storage, targets)]))
         _alias_cache[key] = found
     return found
 
 
-def _is_storage_inode(p, target: tuple | None) -> bool:
-    """p or one of its ancestors is the storage directory under any name (also below the depth
-    limit of storage_aliases())."""
+def _is_storage_inode(p, targets: frozenset) -> bool:
+    """p or one of its ancestors is the storage directory (or a subdirectory of it) under any name."""
     path = Path(p)
-    return target is not None and any(_inode(x) == target for x in (path, *path.parents))
+    return bool(targets) and any(_inode(x) in targets for x in (path, *path.parents))
 
 
 def _deny_reason(candidates: list[str], kind: str) -> str | None:
     storage = _forms(settings.storage_dir)
     storage += [f for a in storage_aliases() for f in _forms(a)]
-    storage_inode = _inode(settings.storage_dir)
+    storage_inodes, mounts = _storage_inodes(), _mount_table()
     scm_bases = _forms(legacy_scm_base())
     homes = _forms(Path.home())
     sens_dirs = [f for h in homes for d in _HOME_SENSITIVE for f in _forms(os.path.join(h, d))]
@@ -259,9 +352,11 @@ def _deny_reason(candidates: list[str], kind: str) -> str | None:
                 return "nằm trong dotfile/thư mục cấu hình của home (chứa credential)"
             if kind == "dir" and len(hp) >= len(pp) and hp[:len(pp)] == pp:
                 return "là home (hoặc thư mục cha của home) — hãy chọn thư mục dự án cụ thể"
-        if any(_under_ci(p, s) for s in storage) or _is_storage_inode(p, storage_inode):
+        mounted = _mounted_storage(p, kind, mounts)
+        if any(_under_ci(p, s) for s in storage) or _is_storage_inode(p, storage_inodes) \
+                or os.path.realpath(p) in mounted:
             return "nằm trong thư mục dữ liệu của ứng dụng (STORAGE_DIR)"
-        if kind == "dir" and any(_under_ci(s, p) for s in storage):
+        if kind == "dir" and (mounted or any(_under_ci(s, p) for s in storage)):
             return "chứa thư mục dữ liệu của ứng dụng (STORAGE_DIR) — hãy chọn thư mục dự án cụ thể"
         if kind == "dir" and _holds_leftover_clone(p, scm_bases):
             return "chứa thư mục làm việc tạm của ứng dụng"
