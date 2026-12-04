@@ -44,6 +44,10 @@ class Settings(BaseSettings):
     # ── Giới hạn tài nguyên scanner / clone ──
     scanner_max_output_mb: int = 128      # stdout tối đa của một lệnh scanner
     scanner_tool_budget_s: int = 1200     # wall-clock tối đa cho một scanner
+    # checkov: base + per_file × số file IaC, tối đa iac_timeout_max_s và (scanner_tool_budget_s − 60)
+    iac_timeout_s: int = 300
+    iac_timeout_per_file_s: float = 0.5
+    iac_timeout_max_s: int = 1080
     scm_max_repo_mb: int = 1024           # dung lượng repo clone tối đa
     scm_max_repo_files: int = 200000      # số file repo clone tối đa
 
