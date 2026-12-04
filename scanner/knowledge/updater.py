@@ -14,10 +14,11 @@ import json
 import os
 import shutil
 import tempfile
-import base64
 import datetime
 import logging
 from typing import Any, Dict, List, Optional
+
+from scanner.signing import verify_ed25519
 
 log = logging.getLogger(__name__)
 
@@ -65,19 +66,7 @@ def validate_manifest(m: Dict[str, Any]) -> None:
 
 def verify_manifest_signature(data: bytes, sig_b64: bytes) -> bool:
     """True nếu sig (base64 Ed25519) là chữ ký hợp lệ của `data` bởi BẤT KỲ khóa trong KB_PUBLIC_KEYS."""
-    from cryptography.exceptions import InvalidSignature
-    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
-    try:
-        sig = base64.b64decode(sig_b64.strip(), validate=True)
-    except Exception:
-        return False
-    for k in KB_PUBLIC_KEYS:
-        try:
-            Ed25519PublicKey.from_public_bytes(base64.b64decode(k)).verify(sig, data)
-            return True
-        except (InvalidSignature, ValueError):
-            continue
-    return False
+    return verify_ed25519(data, sig_b64, KB_PUBLIC_KEYS)
 
 
 MAX_MANIFEST_BYTES = 64 << 10
