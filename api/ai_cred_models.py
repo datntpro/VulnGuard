@@ -10,6 +10,7 @@ from sqlalchemy import (Boolean, Column, DateTime, Float, Index, Integer, JSON, 
 from sqlalchemy.sql import func
 
 from api.database import Base
+from api.services import ai_providers
 
 
 def gen_id() -> str:
@@ -17,7 +18,8 @@ def gen_id() -> str:
 
 
 SCOPES = ("user", "org")
-PROVIDERS = ("anthropic", "bedrock", "openai", "azure_openai", "gemini", "vertex", "openrouter", "openai_compatible")
+PROVIDERS = ai_providers.names(order=("anthropic", "bedrock", "openai", "azure_openai", "gemini", "vertex",
+                                      "openrouter", "openai_compatible"))
 STATUSES = ("unknown", "valid", "invalid", "forbidden", "rate_limited", "revoked", "disabled")
 
 
