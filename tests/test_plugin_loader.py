@@ -171,13 +171,18 @@ ctx.register_ai_provider("fake_ai", family_fn=lambda s: ("m", "openai"), client_
 
 def test_stage_extension_point_applies_after_register(box):
     body = """import builtins
-ctx.stage("nav", "page", lambda: builtins.__dict__.setdefault("_vg_nav", []).append(1))"""
-    box.build(files=entry(body), provides={"nav": ["page"]})
+from api.services import ai_providers
+def apply():
+    builtins.__dict__.setdefault("_vg_stage", []).append(1)
+    ai_providers.register_provider("staged", family_fn=print, client_builder=print)
+ctx.stage("ai_providers", "staged", apply)
+assert ai_providers.get("staged") is None"""
+    box.build(files=entry(body), provides={"ai_providers": ["staged"]})
     try:
-        assert box.one().registered == {"nav": ["page"]}
-        assert builtins.__dict__["_vg_nav"] == [1]
+        assert box.one().registered == {"ai_providers": ["staged"]}
+        assert builtins.__dict__["_vg_stage"] == [1]
     finally:
-        builtins.__dict__.pop("_vg_nav", None)
+        builtins.__dict__.pop("_vg_stage", None)
 
 
 @pytest.mark.parametrize("fields", [{"plugin_api": 2}, {"requires_core": ">=2.0"},
@@ -268,17 +273,20 @@ def test_bad_registration_rejects_plugin_and_leaves_core_unchanged(box, body, pr
 def test_failed_apply_undoes_earlier_staged_registrations(box):
     body = """import builtins
 log = builtins.__dict__.setdefault("_vg_log", [])
+from api.services import ai_providers
 def first():
     log.append("apply")
+    ai_providers.register_provider("a", family_fn=print, client_builder=print)
     return lambda: log.append("undo")
 def second():
     raise ValueError("collision")
-ctx.stage("routes", "a", first)
+ctx.stage("ai_providers", "a", first)
 ctx.stage("nav", "b", second)"""
-    box.build(files=entry(body), provides={"routes": ["a"], "nav": ["b"]})
+    box.build(files=entry(body), provides={"ai_providers": ["a"], "nav": ["b"]})
     try:
         assert box.one().status == "disabled"
         assert builtins.__dict__["_vg_log"] == ["apply", "undo"]
+        assert ai_providers.get("a") is None
     finally:
         builtins.__dict__.pop("_vg_log", None)
 

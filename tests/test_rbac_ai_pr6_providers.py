@@ -628,10 +628,12 @@ def test_config_custom_base_url_off_blocks_openai_compatible(ai):
 def test_config_model_defaults_and_providers_tuple(ai):
     cfg = ai.validate_and_save({"gemini": {"model": ""}, "vertex": {"model": " "}})
     assert cfg["gemini"]["model"] == "gemini-2.5-flash" and cfg["vertex"]["model"] == "google/gemini-2.5-flash"
-    assert set(ai.PROVIDERS) == {"anthropic", "bedrock", "openai", "openrouter", "azure_openai", "gemini", "vertex", "openai_compatible"}
-    assert "kiro" not in ai.PROVIDERS and "copilot" not in ai.PROVIDERS and "github_models" not in ai.PROVIDERS
-    from api.ai_cred_models import PROVIDERS
-    assert set(ai.PROVIDERS) == set(PROVIDERS)
+    from api.services import ai_providers
+    names = ai_providers.names()
+    assert set(names) == {"anthropic", "bedrock", "openai", "openrouter", "azure_openai", "gemini", "vertex", "openai_compatible"}
+    assert "kiro" not in names and "copilot" not in names and "github_models" not in names
+    from api.ai_cred_models import provider_names
+    assert set(names) == set(provider_names())
     assert pp.DEFAULT_AZURE_API_VERSION == ai.DEFAULT_AZURE_API_VERSION and pp.DEFAULT_GEMINI_MODEL == ai.DEFAULT_GEMINI_MODEL
 
 

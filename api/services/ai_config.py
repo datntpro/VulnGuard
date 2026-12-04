@@ -29,9 +29,8 @@ DEFAULT_GEMINI_MODEL = "gemini-2.5-flash"
 DEFAULT_VERTEX_MODEL = "google/gemini-2.5-flash"
 DEFAULT_AZURE_API_VERSION = "2024-10-21"
 
-# Các section provider có chứa API key (được mã hoá → <section>.api_key_enc)
+# Các section provider dựng sẵn có chứa API key (được mã hoá → <section>.api_key_enc); xem _keyed_sections()
 _KEYED_SECTIONS = ("anthropic", "openai", "openrouter", "bedrock", "azure_openai", "gemini", "vertex", "openai_compatible")
-PROVIDERS = ai_providers.names()   # [OC-3] thứ tự đăng ký = thứ tự UI / providers_available
 
 DEFAULT_CONFIG: Dict[str, Any] = {
     "provider": "anthropic",          # cloud provider dùng cho hybrid / cloud_only
@@ -149,19 +148,31 @@ def get_anthropic_api_key(cfg: Optional[dict] = None) -> Optional[str]:
     return get_api_key("anthropic", cfg)
 
 
+def _keyed_sections(*configs: Dict[str, Any]) -> tuple:
+    """Section có API key: dựng sẵn + mọi provider đang đăng ký (kể cả plugin) + section nào đang mang
+    api_key/api_key_enc (vd provider của plugin đã gỡ) → key không bao giờ bị ghi thô hay trả ra."""
+    found = dict.fromkeys(_KEYED_SECTIONS + ai_providers.names())
+    for cfg in configs:
+        found.update((k, None) for k, v in cfg.items()
+                     if isinstance(v, dict) and ("api_key" in v or "api_key_enc" in v))
+    return tuple(found)
+
+
 def public_config(cfg: Optional[dict] = None) -> Dict[str, Any]:
     """Config an toàn để trả về UI — bỏ secret mọi provider, chỉ để lại hint."""
     cfg = copy.deepcopy(cfg or load_config())
     # [AI PR-3] policy chỉ ADMIN thấy (qua /api/ai/settings); id credential org / cờ migrate / kết quả probe là nội bộ
     for k in ("policy", "org_credential_id", "migrations", "probe"):
         cfg.pop(k, None)
-    for sec in _KEYED_SECTIONS:
+    for sec in _keyed_sections(cfg):
         if not isinstance(cfg.get(sec), dict):
             continue
+        cfg[sec].pop("api_key", None)
         key = decrypt_secret(cfg[sec].get("api_key_enc"))
         enc = cfg[sec].pop("api_key_enc", None)
         cfg[sec]["api_key_set"] = bool(enc)
-        cfg[sec]["api_key_hint"] = "" if sec == "vertex" else (mask_secret(key) if key else "")   # SA JSON: không hint
+        cfg[sec]["api_key_hint"] = (   # SA JSON: không hint
+            "" if sec == "vertex" or not key or key.lstrip().startswith("{") else mask_secret(key))
     return cfg
 
 
@@ -189,13 +200,13 @@ def _validate_and_save(update: Dict[str, Any]) -> Dict[str, Any]:
             update.pop(k, None)
         # Tách api_key (write-only) của MỌI provider section trước khi merge
         new_keys: Dict[str, Optional[str]] = {}
-        for sec in _KEYED_SECTIONS:
+        for sec in _keyed_sections(cfg, update):
             if isinstance(update.get(sec), dict):
                 new_keys[sec] = (update[sec].pop("api_key", None) or "").strip() or None
                 update[sec].pop("api_key_set", None)
                 update[sec].pop("api_key_hint", None)
                 update[sec].pop("api_key_enc", None)
-                if update[sec].pop("clear_api_key", False):
+                if update[sec].pop("clear_api_key", False) and isinstance(cfg.get(sec), dict):
                     cfg[sec]["api_key_enc"] = None
         cfg = _deep_merge(cfg, update)
         up = update.get("policy")
@@ -203,8 +214,12 @@ def _validate_and_save(update: Dict[str, Any]) -> Dict[str, Any]:
             # [re-verify L2] ánh xạ deployment→model là REPLACE (không merge) để ADMIN xoá được mục; giá trị null cũng xoá
             cfg.setdefault("policy", {})["azure_deployment_models"] = copy.deepcopy(up["azure_deployment_models"])
 
-        if cfg["provider"] not in PROVIDERS:
-            raise ValueError("provider phải thuộc: " + ", ".join(PROVIDERS))
+        providers = ai_providers.names()
+        if cfg["provider"] not in providers:
+            raise ValueError("provider phải thuộc: " + ", ".join(providers))
+        # provider của plugin không có section mặc định; resolver cần một object
+        if not isinstance(cfg.setdefault(cfg["provider"], {}), dict):
+            raise ValueError("section của provider phải là object")
         if cfg["mode"] not in ("local_only", "hybrid", "cloud_only"):
             raise ValueError("mode phải là local_only | hybrid | cloud_only")
         if cfg["anthropic"]["auth_mode"] not in ("api_key", "wif", "environment"):

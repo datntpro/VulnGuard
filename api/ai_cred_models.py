@@ -18,9 +18,14 @@ def gen_id() -> str:
 
 
 SCOPES = ("user", "org")
-PROVIDERS = ai_providers.names(order=("anthropic", "bedrock", "openai", "azure_openai", "gemini", "vertex",
-                                      "openrouter", "openai_compatible"))
+_PROVIDER_ORDER = ("anthropic", "bedrock", "openai", "azure_openai", "gemini", "vertex", "openrouter",
+                   "openai_compatible")
 STATUSES = ("unknown", "valid", "invalid", "forbidden", "rate_limited", "revoked", "disabled")
+
+
+def provider_names():
+    """Provider đang đăng ký (built-in theo thứ tự cũ, rồi tới plugin). Gọi mỗi lần dùng, không chụp lúc import."""
+    return ai_providers.names(order=_PROVIDER_ORDER)
 
 
 class AiCredential(Base):

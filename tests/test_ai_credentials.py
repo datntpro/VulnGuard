@@ -508,3 +508,165 @@ def test_org_row_unique_per_provider(svc, db):
     db.rollback()
     svc.create(db, scope="org", provider="openai", label="a", secret=KEY, admin_path=True)   # provider khác OK
     db.commit()
+
+
+# ── provider của plugin: lưu được qua API cấu hình / credential (#203) ──────
+
+PLUG_KEY = "plug-SECRETSECRETSECRET-7zQ9"
+
+
+@pytest.fixture
+def plug(monkeypatch, ai):
+    """Đăng ký 2 provider như plugin làm (SAU khi các module đã import); không rò sang test khác."""
+    from api.services import ai_providers
+    monkeypatch.setattr(ai_providers, "_REGISTRY", dict(ai_providers._REGISTRY))
+    monkeypatch.setattr(ai_providers, "_frozen", False)
+    built = []
+
+    class Client:
+        async def close(self):
+            pass
+
+    def build(cfg, http_client):
+        built.append(cfg)
+        return Client(), "plug-1", "openai"
+
+    for name, user in (("plug_ai", True), ("plug_org", False)):
+        ai_providers.register_provider(name, family_fn=lambda s: (s.get("model") or "plug-1", "openai"),
+                                       client_builder=build, user_allowed=user)
+    ai_providers.built = built
+    yield ai_providers
+    del ai_providers.built
+
+
+@pytest.fixture
+def api(monkeypatch):
+    from api.ai_cred_models import AiCredential
+    from api.auth_models import UserRole
+    from api.database import Base, SessionLocal, engine
+    from tests._authutil import bearer, login, make_user, new_client
+    Base.metadata.create_all(bind=engine)
+    s = SessionLocal()
+    s.query(AiCredential).delete()
+    s.commit()
+    s.close()
+
+    async def probe(route):
+        return {"ok": True, "code": "VALID", "model": route.model, "latency_ms": 1, "tools": True, "json": True}
+
+    monkeypatch.setattr("api.routes.ai_credentials._probe", probe)
+    monkeypatch.setattr("api.routes.ai_credentials._throttle", lambda uid: None)
+
+    def who(role):
+        email, uid = make_user(role)
+        c = new_client()
+        return c, bearer(login(c, email)), uid
+
+    return who, UserRole
+
+
+@pytest.mark.parametrize("path", ["/api/ai/config", "/api/ai/settings"])
+def test_plugin_provider_saved_through_config_api(plug, ai, api, path):
+    who, roles = api
+    c, h, _ = who(roles.ADMIN)
+    r = c.put(path, json={"provider": "plug_ai", "mode": "cloud_only",
+                          "plug_ai": {"api_key": PLUG_KEY, "model": "plug-2"}}, headers=h)
+    assert r.status_code == 200, r.text
+    assert PLUG_KEY not in r.text and "api_key_enc" not in r.text
+    assert r.json()["plug_ai"] == {"model": "plug-2", "api_key_set": True, "api_key_hint": r.json()["plug_ai"]["api_key_hint"]}
+    raw = open(ai._path(), encoding="utf-8").read()
+    assert PLUG_KEY not in raw and ai.get_api_key("plug_ai") == PLUG_KEY
+    settings = c.get("/api/ai/settings", headers=h).json()
+    assert settings["providers_available"][-2:] == ["plug_ai", "plug_org"]
+    assert settings["provider"] == "plug_ai"
+
+
+def test_plugin_provider_without_section_is_routable(plug, ai):
+    from api.services import llm_resolver as lr
+    cfg = ai.validate_and_save({"provider": "plug_ai"})
+    assert cfg["plug_ai"] == {}
+    assert isinstance(lr.cloud_route_for(cfg), lr.Cloud)
+    with pytest.raises(ValueError):
+        ai.validate_and_save({"plug_ai": "not an object"})
+
+
+def test_plugin_provider_connection_test(plug, ai, api, monkeypatch):
+    from api.services import ai_probe
+    who, roles = api
+    c, h, _ = who(roles.ADMIN)
+    seen = []
+
+    async def probe(route, **kw):
+        seen.append(route)
+        return ai_probe.ProbeResult(False, "NETWORK", route.model, 1, None, None, None)
+
+    monkeypatch.setattr(ai_probe, "probe_cloud", probe)
+    monkeypatch.setattr(ai_probe, "throttle", lambda uid: None)
+    r = c.post("/api/ai/test", json={"provider": "plug_ai", "api_key": PLUG_KEY}, headers=h)
+    assert r.status_code == 200 and r.json()["provider"] == "plug_ai", r.text
+    assert PLUG_KEY not in r.text and seen[0].provider == "plug_ai"
+    assert c.post("/api/ai/test", json={"provider": "nope"}, headers=h).status_code == 422
+
+
+def test_removed_plugin_key_stays_hidden_and_unusable(plug, ai, api):
+    from api.services import llm_resolver as lr
+    who, roles = api
+    c, h, _ = who(roles.ADMIN)
+    ai.validate_and_save({"provider": "plug_ai", "plug_ai": {"api_key": PLUG_KEY}})
+    del plug._REGISTRY["plug_ai"]                                   # gỡ plugin, khởi động lại
+    r = c.get("/api/ai/config", headers=h)
+    assert PLUG_KEY not in r.text and "api_key_enc" not in r.text
+    assert isinstance(lr.cloud_route_for(ai.load_config()), lr.Refuse)
+    with pytest.raises(ValueError, match="provider"):
+        ai.validate_and_save({"mode": "hybrid"})
+    # gửi lại section cũ kèm key mới: vẫn được mã hoá
+    r = c.put("/api/ai/config", json={"provider": "anthropic", "plug_ai": {"api_key": PLUG_KEY + "2"}}, headers=h)
+    assert r.status_code == 200 and PLUG_KEY not in r.text
+    assert PLUG_KEY not in open(ai._path(), encoding="utf-8").read()
+
+
+def test_plugin_org_config_syncs_to_credential_row(plug, ai, db, svc):
+    from api.ai_cred_models import AiCredential
+    cfg = ai.validate_and_save({"provider": "plug_org",
+                                "plug_org": {"api_key": PLUG_KEY, "model": "m", "base_url": "https://x.example",
+                                             "client_secret": "not-copied"}})
+    svc.migrate_org_config(db, cfg)
+    row = db.query(AiCredential).filter(AiCredential.provider == "plug_org").one()
+    assert row.scope == "org" and row.params == {"model": "m", "base_url": "https://x.example"}
+    assert PLUG_KEY not in row.secret_enc
+    assert ai.load_config()["org_credential_id"] == row.id
+
+
+def test_plugin_provider_user_credential_api(plug, api):
+    who, roles = api
+    c, h, uid = who(roles.ANALYST)
+    r = c.post("/api/me/ai-credentials", json={"provider": "plug_ai", "secret": PLUG_KEY}, headers=h)
+    assert r.status_code == 201, r.text
+    body = r.json()
+    assert (body["provider"], body["model"]) == ("plug_ai", "plug-1") and PLUG_KEY not in r.text
+    cid = body["id"]
+    assert c.patch(f"/api/me/ai-credentials/{cid}", json={"model": "plug-3"}, headers=h).json()["model"] == "plug-3"
+    assert c.put(f"/api/me/ai-credentials/{cid}/secret", json={"secret": PLUG_KEY + "2"}, headers=h).status_code == 200
+    # không user_allowed / không đăng ký → như cũ
+    for provider in ("plug_org", "vertex", "openai_compatible", "nope"):
+        r = c.post("/api/me/ai-credentials", json={"provider": provider, "secret": PLUG_KEY}, headers=h)
+        assert r.status_code == 422 and r.json()["detail"]["code"] == "AI_BAD_PROVIDER", provider
+    # gỡ plugin: hàng còn đó, không dùng được, vẫn xoá được
+    del plug._REGISTRY["plug_ai"]
+    assert c.get("/api/me/ai-credentials", headers=h).json()["credentials"][0]["id"] == cid
+    t = c.post(f"/api/me/ai-credentials/{cid}/test", headers=h)
+    r = c.patch(f"/api/me/ai-credentials/{cid}", json={"model": "x"}, headers=h)
+    assert r.status_code == 422 and r.json()["detail"]["code"] == "AI_BAD_PROVIDER", (t.text, r.text)
+    assert c.delete(f"/api/me/ai-credentials/{cid}", headers=h).status_code == 204
+
+
+def test_builtin_providers_unchanged_without_plugins(ai, api):
+    who, roles = api
+    c, h, _ = who(roles.ADMIN)
+    r = c.put("/api/ai/settings", json={"provider": "openai", "openai": {"api_key": KEY}}, headers=h)
+    assert r.status_code == 200, r.text
+    assert r.json()["providers_available"] == ["anthropic", "bedrock", "openai", "openrouter", "azure_openai",
+                                               "gemini", "vertex", "openai_compatible"]
+    assert c.put("/api/ai/config", json={"provider": "plug_ai"}, headers=h).status_code == 422
+    r = c.post("/api/me/ai-credentials", json={"provider": "anthropic", "secret": KEY}, headers=h)
+    assert r.status_code == 201, r.text

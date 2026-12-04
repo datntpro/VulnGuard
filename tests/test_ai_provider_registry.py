@@ -39,15 +39,16 @@ def ai_cfg(tmp_path, monkeypatch):
     return ai_config
 
 
-def test_tuples_equal_old_literals():
+def test_provider_lists_equal_old_literals():
     from api import ai_cred_models
     from api.routes import ai_credentials
     from api.services import ai_config
-    assert ai_config.PROVIDERS == RESOLVER_ORDER
-    assert ai_cred_models.PROVIDERS == MODEL_ORDER
-    assert ai_credentials.USER_PROVIDERS == USER_ORDER
+    assert ai_cred_models.provider_names() == MODEL_ORDER
+    assert ai_providers.user_names() == USER_ORDER
     assert ai_providers.names() == RESOLVER_ORDER
-    # routes/ai_credentials tra hai bảng này theo USER_PROVIDERS
+    assert ai_config._keyed_sections() == ai_config._KEYED_SECTIONS      # không plugin: đúng 8 section như cũ
+    assert set(ai_config._KEYED_SECTIONS) == set(RESOLVER_ORDER)
+    # routes/ai_credentials tra hai bảng này theo provider user được phép
     assert set(ai_credentials._AUTH_MODE) == set(ai_credentials._DEFAULT_MODEL) == set(USER_ORDER)
 
 
@@ -150,3 +151,20 @@ def test_secret_is_decrypted_only_inside_builder(ai_cfg, monkeypatch):
     assert "AWS_BEARER_TOKEN_BEDROCK" not in os.environ
     assert BEDROCK_KEY not in os.environ.values()
     assert getattr(client, "api_key", None) == BEDROCK_KEY
+
+
+@pytest.mark.parametrize("name", ["policy", "privacy", "hybrid", "mode", "provider", "migrations", "probe",
+                                  "org_credential_id", "ollama", "status", "", "A", "a:b", "x" * 31, "a b", None])
+def test_provider_name_cannot_clash_with_config_or_column(registry, name):
+    with pytest.raises(ValueError):
+        registry.register_provider(name, family_fn=lambda s: ("x", "openai"), client_builder=lambda c, h: None)
+    assert registry.names() == RESOLVER_ORDER
+
+
+def test_late_registered_provider_is_listed_per_call(registry, ai_cfg):
+    from api import ai_cred_models
+    registry.register_provider("fake", family_fn=lambda s: ("x", "openai"), client_builder=lambda c, h: None,
+                               user_allowed=True)
+    assert registry.names() == RESOLVER_ORDER + ("fake",)
+    assert ai_cred_models.provider_names() == MODEL_ORDER + ("fake",)
+    assert registry.user_names() == USER_ORDER + ("fake",)

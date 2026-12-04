@@ -39,7 +39,8 @@ router = APIRouter(tags=["ai-credentials"])
 audit = logging.getLogger("vulnguard.audit.ai")
 
 # [PR-6] thêm azure_openai (key theo deployment; user chỉ đưa TÊN resource) và gemini. Vertex / openai_compatible chỉ ADMIN.
-USER_PROVIDERS = ai_providers.user_names()
+# Provider user được tự lưu: ai_providers.user_names() (gọi mỗi lần, gồm cả plugin có user_allowed).
+# Hai bảng dưới chỉ cho provider dựng sẵn; provider của plugin: auth_mode "api_key", model mặc định từ family_fn.
 _AUTH_MODE = {"anthropic": "api_key", "bedrock": "bedrock_api_key", "openai": "api_key", "openrouter": "api_key",
               "azure_openai": "api_key", "gemini": "api_key"}
 _DEFAULT_MODEL = {"anthropic": DEFAULT_CLAUDE_MODEL, "bedrock": DEFAULT_BEDROCK_MODEL,
@@ -145,14 +146,24 @@ def _clean_azure(deployment: Optional[str], resource: Optional[str], api_version
     return {"endpoint": endpoint, "deployment": dep, "api_version": ver, "model": dep}
 
 
+def _auth_mode(provider: str) -> str:
+    return _AUTH_MODE.get(provider, "api_key")
+
+
+def _default_model(provider: str) -> str:
+    if provider in _DEFAULT_MODEL:
+        return _DEFAULT_MODEL[provider]
+    return ai_providers.get(provider).family_fn({})[0] or ""
+
+
 def _clean_params(provider: str, model: Optional[str], region: Optional[str], *, resource: Optional[str] = None,
                   deployment: Optional[str] = None, api_version: Optional[str] = None,
                   existing: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
-    if provider not in USER_PROVIDERS:
+    if provider not in ai_providers.user_names():
         raise _err(422, "AI_BAD_PROVIDER")
     if provider == "azure_openai":
         return _clean_azure(deployment or model, resource, api_version, existing)
-    model = (model or "").strip() or _DEFAULT_MODEL[provider]
+    model = (model or "").strip() or _default_model(provider)
     if not _MODEL_RE.match(model):
         raise _err(422, "AI_BAD_MODEL")
     params: Dict[str, Any] = {"model": model}
@@ -240,7 +251,7 @@ async def create_mine(body: CredCreate, user: User = Depends(byok_user), db: Ses
     if not _LABEL_RE.match(label):
         raise _err(422, "AI_BAD_LABEL")
     _throttle(user.id)
-    route = ephemeral_route(body.provider, _AUTH_MODE[body.provider], params, secret, user.id)
+    route = ephemeral_route(body.provider, _auth_mode(body.provider), params, secret, user.id)
     res = await _test_route(route, user, None, body.provider, db)   # validate TRƯỚC khi lưu
     if not res.get("ok"):
         raise HTTPException(status_code=422, detail={"code": res.get("code") or "NETWORK"})
@@ -252,7 +263,7 @@ async def create_mine(body: CredCreate, user: User = Depends(byok_user), db: Ses
     first = creds.count_active(db, user.id) == 0
     try:
         m = creds.create(db, scope="user", owner_user_id=user.id, provider=body.provider, label=label,
-                         auth_mode=_AUTH_MODE[body.provider], secret=secret, params=params, created_by=user.id,
+                         auth_mode=_auth_mode(body.provider), secret=secret, params=params, created_by=user.id,
                          status="valid")
         if body.is_default or first:
             creds.set_default(db, user.id, m["id"])
@@ -272,7 +283,7 @@ async def test_unsaved(body: CredTest, user: User = Depends(byok_user), db: Sess
     _check_policy(body.provider, params["model"], params)
     secret = _clean_secret(body.provider, body.secret)
     _throttle(user.id)
-    route = ephemeral_route(body.provider, _AUTH_MODE[body.provider], params, secret, user.id)
+    route = ephemeral_route(body.provider, _auth_mode(body.provider), params, secret, user.id)
     return await _test_route(route, user, None, body.provider, db)
 
 

@@ -192,34 +192,82 @@ def _core_snapshot() -> Tuple[Any, ...]:
             *_ui_snapshot())
 
 
+def _added_entries(before, after) -> Optional[Tuple[List[Any], ...]]:
+    """What each registry of ``after`` holds beyond ``before`` (two ``_core_snapshot()`` results),
+    or None when an existing entry was removed, replaced or moved. Entries are compared with
+    ``is``: ``==`` would run code of the object being checked.
+
+    Scanners give (scan type, class) pairs, every other registry its new keys."""
+    def keeps_order(old, new) -> bool:
+        return len(new) >= len(old) and all(a is b for a, b in zip(old, new))
+
+    scanners, rest = (before[0], after[0]), zip(before[1:], after[1:])
+    if not keeps_order(list(scanners[0]), list(scanners[1])):
+        return None
+    classes: List[Any] = []
+    for scan_type, new in scanners[1].items():
+        old = scanners[0].get(scan_type, ())
+        if not keeps_order(old, new):
+            return None
+        classes += [(scan_type, cls) for cls in new[len(old):]]
+        if not new and scan_type not in scanners[0]:
+            classes.append((scan_type, None))
+    added: List[List[Any]] = [classes]
+    for old, new in rest:
+        keys_after = list(new)
+        if not keeps_order(list(old), keys_after) or any(new[k] is not v for k, v in old.items()):
+            return None
+        added.append(keys_after[len(old):])
+    return tuple(added)
+
+
 def _check_applied(manifest: Manifest, kind: str, ident: str, root: str, before) -> None:
     """Core-side check of what one staged registration actually did. `apply` may be any callable
-    and the context's attributes are plugin-writable, so only `manifest` and `root` are trusted."""
+    and the context's attributes are plugin-writable, so only `manifest` and `root` are trusted.
+
+    Across all core registries, no existing entry may change and the only addition must be the
+    one declared as ``(kind, ident)``. This is a consistency check, not a sandbox."""
+    from api.services import ai_providers
+    from scanner.pdf import report_registry
     refuse = PluginRejected("a registration does not match what was declared")
     if ident not in manifest.provides.get(kind, ()):
         raise refuse
     after = _core_snapshot()
-    # router mounts and nav entries: at most the declared one, owned by this plugin
-    for old, new, allowed, key_kind in ((before[4], after[4], (manifest.id, ident), "routes"),
-                                        (before[5], after[5], ident, "nav")):
-        if any(new.get(key) is not value for key, value in old.items()):
+    added = _added_entries(before, after)
+    if added is None:
+        raise refuse
+    classes, labels, providers, report_kinds, mounts, nav = added
+
+    def only(wanted_kind: str, key: Any) -> List[Any]:
+        return [key] if kind == wanted_kind else []
+
+    if (labels != only("scanners", ident) or providers != only("ai_providers", ident)
+            or report_kinds != only("report_kinds", ident)
+            or mounts != only("routes", (manifest.id, ident)) or nav != only("nav", ident)
+            or len(classes) != len(only("scanners", ident))):
+        raise refuse
+    for _scan_type, cls in classes:
+        if not isinstance(cls, type) or getattr(cls, "tool_name", None) != ident:
             raise refuse
-        added = new.keys() - old.keys()
-        if added and (kind != key_kind or added != {allowed}):
+    for name in providers:
+        entry = after[2][name]
+        if type(entry) is not ai_providers.ProviderEntry or entry.name != name:
             raise refuse
-    for mount in (after[4][k] for k in after[4].keys() - before[4].keys()):
+    for key in mounts:
+        mount = after[4][key]
         base = f"/api/p/{manifest.id}"
         if mount.plugin_id != manifest.id or not (mount.prefix == base or mount.prefix.startswith(base + "/")):
             raise refuse
-    for owner, _entry in (after[5][k] for k in after[5].keys() - before[5].keys()):
+    for key in nav:
+        owner, _entry = after[5][key]
         if owner != manifest.id:
             raise refuse
     # report templates: only from the verified copy
-    if any(after[3].get(name) is not value for name, value in before[3].items()):
-        raise refuse
     verified = Path(root).resolve()
-    for name in after[3].keys() - before[3].keys():
+    for name in report_kinds:
         entry = after[3][name]
+        if type(entry) is not report_registry.ReportKind or entry.kind != name or not callable(entry.prepare_fn):
+            raise refuse
         if entry.template_dir is not None and (entry.plugin_root != verified
                                                or verified not in Path(entry.template_dir).resolve().parents):
             raise PluginRejected("report template is outside the verified copy")
@@ -273,7 +321,8 @@ class PluginContext:
     def stage(self, kind: str, ident: str,
               apply: Callable[[], Optional[Callable[[], None]]]) -> None:
         """Queue one registration. `apply` performs it (raising on a collision) and returns a
-        function that undoes it, or None when it only touched the scanner / AI registries."""
+        function that undoes it, or None when it only touched the scanner / AI registries.
+        It must add exactly the entry (kind, ident) to its core registry and change nothing else."""
         if self._closed:
             raise PluginRejected("registration is closed")
         if kind not in PROVIDES_KINDS or ident not in self._provides[kind]:
@@ -352,7 +401,8 @@ def _activate(manifest: Manifest, root: str, state_path: str) -> Dict[str, List[
             ctx._closed = True
         if ctx._violation:
             raise PluginRejected(ctx._violation)
-        if _core_snapshot() != snapshot:
+        changed = _added_entries(snapshot, _core_snapshot())
+        if changed is None or any(changed):
             raise PluginRejected("plugin changed a core registry outside its context")
         registered: Dict[str, List[str]] = {}
         for kind, ident, apply in ctx._staged:
@@ -367,13 +417,15 @@ def _activate(manifest: Manifest, root: str, state_path: str) -> Dict[str, List[
         state.record_version(state_path, manifest.id, manifest.version)
         return registered
     except BaseException:
-        for revert in reversed(undo):
-            try:
-                revert()
-            except Exception as exc:
-                log.error("plugin %s: undo failed: %s", manifest.id, _safe_error(exc))
-        _core_restore(snapshot)
-        _forget_modules(manifest.id)
+        try:
+            for revert in reversed(undo):
+                try:
+                    revert()
+                except Exception as exc:
+                    log.error("plugin %s: undo failed: %s", manifest.id, _safe_error(exc))
+        finally:        # even if an undo raises SystemExit or similar
+            _core_restore(snapshot)
+            _forget_modules(manifest.id)
         raise
 
 

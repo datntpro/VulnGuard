@@ -12,8 +12,8 @@ from fastapi import APIRouter, Depends, HTTPException
 
 from api.auth_models import User, UserRole
 from api.routes.auth import current_user, require_admin
-from api.services import ai_policy, runtime_settings
-from api.services.ai_config import PROVIDERS, load_config, public_config, validate_and_save
+from api.services import ai_policy, ai_providers, runtime_settings
+from api.services.ai_config import load_config, public_config, validate_and_save
 
 router = APIRouter(tags=["ai-settings"])
 
@@ -57,7 +57,7 @@ def get_settings(user: User = Depends(current_user)):
     loc = resolve_local(LLMContext(feature="test"))      # URL/model hiệu lực chỉ lấy qua resolver
     out["ollama"] = {"url": loc.url, "custom": runtime_settings.ollama_url_is_custom(),
                      "default_url": ollama_default_url(), "model": loc.model, "vision_model": loc.vision_model}
-    out["providers_available"] = list(PROVIDERS)
+    out["providers_available"] = list(ai_providers.names())
     out["policy_public"] = ai_policy.public_policy(pol)
     out["status"] = {"cloud": {"provider": prov, "last_test_at": None, "last_test_ok": None,
                                "configured": bool(sec.get("api_key_set") or sec.get("auth_mode") in

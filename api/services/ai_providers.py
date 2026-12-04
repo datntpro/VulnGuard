@@ -8,11 +8,14 @@ OC-6 gọi `freeze()` lúc khởi động (sau khi nạp plugin); trước đó 
 Code dựng client của provider dựng sẵn vẫn nằm trong `llm_resolver` (nơi duy nhất được dựng client / giải mã secret);
 ở đây chỉ trỏ tới theo tên hàm, import trễ.
 
-Các tuple `PROVIDERS` / `USER_PROVIDERS` ở ai_config, ai_cred_models, routes/ai_credentials được chụp lúc import:
-provider đăng ký sau đó được resolver định tuyến nhưng chưa được các đường lưu cấu hình / credential nhận.
+Các đường lưu cấu hình / credential gọi `names()` / `user_names()` ở MỖI lần dùng (không chụp tuple lúc import), nên
+nhận cả provider của plugin. Tên provider là khoá section trong ai_config.json và giá trị cột `ai_credentials.provider`
+(không có ràng buộc DB theo danh sách); gỡ plugin → hàng/section còn đó nhưng resolver từ chối. Core chỉ mã hoá
+trường `api_key` của một section.
 """
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from typing import Any, Callable, Dict, Optional, Sequence, Tuple
 
@@ -31,11 +34,18 @@ class ProviderEntry:
 _REGISTRY: Dict[str, ProviderEntry] = {}   # dict giữ thứ tự đăng ký
 _frozen = False
 
+_NAME_RE = re.compile(r"[a-z][a-z0-9_-]{0,29}")       # 30 = độ dài cột ai_credentials.provider
+# Khoá cấp cao nhất khác của ai_config.json / body PUT /api/ai/settings: không được dùng làm tên section provider
+_RESERVED_NAMES = frozenset({"provider", "mode", "hybrid", "policy", "privacy", "migrations", "org_credential_id",
+                             "probe", "ollama", "advanced", "policy_public", "status", "providers_available"})
+
 
 def register_provider(name: str, *, family_fn: FamilyFn, client_builder: ClientBuilder,
                       user_allowed: bool = False) -> None:
     if _frozen:
         raise RuntimeError("AI provider registry đã khoá, không đăng ký thêm được")
+    if not isinstance(name, str) or not _NAME_RE.fullmatch(name) or name in _RESERVED_NAMES:
+        raise ValueError("tên AI provider không hợp lệ")
     if name in _REGISTRY:
         raise ValueError(f"AI provider đã tồn tại: {name}")
     _REGISTRY[name] = ProviderEntry(name, family_fn, client_builder, user_allowed)

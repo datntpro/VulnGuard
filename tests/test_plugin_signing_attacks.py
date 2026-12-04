@@ -10,7 +10,10 @@ import pytest
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 from api.plugins import host, keys, manifest as manifest_mod, state
+from api.services import ai_providers
+from scanner import registry
 from scanner.knowledge import updater
+from scanner.pdf import report_registry
 from scanner.signing import is_safe_public_key, verify_ed25519
 from tests.test_plugin_loader import CODE, REPO, Box, _isolate, box, pub, sign  # noqa: F401
 
@@ -530,6 +533,149 @@ def test_interrupt_during_register_leaves_no_temp_directory(box, tmp_path, monke
         box.load()
     assert list(scratch.iterdir()) == []
     assert not os.path.exists(box.state)
+
+
+# ── a registration may only add what it declares (#203) ─────────────────
+
+REGISTRY_HEAD = """from api.services import ai_providers
+from scanner import registry
+from scanner.pdf import report_registry
+
+def fn(*a):
+    pass
+
+def cls(tool):
+    return type("S", (), {"tool_name": tool})
+
+def scanner(tool="decl"):
+    registry.register_scanner("SAST", cls(tool), tool_name=tool, label="l")
+
+def provider(name="decl"):
+    ai_providers.register_provider(name, family_fn=fn, client_builder=fn)
+
+def report(kind="decl"):
+    report_registry.register_report_kind(kind, fn)
+
+def reinsert(d, key):
+    d[key] = d.pop(key)
+
+def swap_provider():
+    d = ai_providers._REGISTRY
+    d["openai"] = ai_providers.ProviderEntry("openai", fn, fn, True)
+
+class Same:
+    def __eq__(self, other):
+        return True
+    def __ne__(self, other):
+        return False
+    __hash__ = None
+"""
+DECLARED = {"scanners": ["decl"], "ai_providers": ["decl"], "report_kinds": ["decl"],
+            "routes": ["decl"], "nav": ["decl"]}
+ADD = {"scanners": "scanner()", "ai_providers": "provider()", "report_kinds": "report()"}
+
+
+def core_entries():
+    """Every core registry entry, by identity and in order."""
+    return ([(t, [id(c) for c in v]) for t, v in registry.scanner_map().items()],
+            *([(k, id(v)) for k, v in d.items()]
+              for d in (registry.tool_labels(), ai_providers._REGISTRY, report_registry._kinds)))
+
+
+def refused_and_restored(box, body, provides=DECLARED):
+    before = core_entries()
+    source = REGISTRY_HEAD + "\ndef register(ctx):\n" + "".join(f"    {l}\n" for l in body.splitlines())
+    box.build(files={"main.py": source}, provides=provides)
+    rejected(box)
+    assert core_entries() == before
+
+
+@pytest.mark.parametrize("kind", list(ADD))
+def test_honest_staged_registration_loads(box, kind):
+    source = REGISTRY_HEAD + f"\ndef register(ctx):\n    ctx.stage({kind!r}, 'decl', lambda: {ADD[kind]})\n"
+    box.build(files={"main.py": source}, provides=DECLARED)
+    assert box.one().registered == {kind: ["decl"]}
+
+
+@pytest.mark.parametrize("declared", list(DECLARED))
+@pytest.mark.parametrize("actual", ["scanner('other')", "provider('other')", "report('other')",
+                                    "scanner()", "provider()", "report()"])
+def test_mismatched_stage_is_rejected(box, declared, actual):
+    if ADD.get(declared) == actual:
+        pytest.skip("the honest registration")
+    refused_and_restored(box, f"ctx.stage({declared!r}, 'decl', lambda: {actual})")
+
+
+@pytest.mark.parametrize("kind", list(ADD))
+@pytest.mark.parametrize("extra", ["scanner('other')", "provider('other')", "report('other')"])
+def test_extra_addition_beside_the_declared_one_is_rejected(box, kind, extra):
+    refused_and_restored(box, f"ctx.stage({kind!r}, 'decl', lambda: ({ADD[kind]}, {extra}) and None)")
+
+
+@pytest.mark.parametrize("kind", list(DECLARED))
+def test_apply_that_adds_nothing_is_rejected(box, kind):
+    refused_and_restored(box, f"ctx.stage({kind!r}, 'decl', lambda: None)")
+
+
+TAMPER = [
+    "swap_provider()",
+    "ai_providers._REGISTRY.pop('openai')",
+    "reinsert(ai_providers._REGISTRY, 'anthropic')",
+    "ai_providers._REGISTRY.__setitem__('openai', Same())",
+    "registry.tool_labels().__setitem__('bandit', 'x' * 3)",
+    "registry.tool_labels().pop('bandit')",
+    "registry.scanner_map()['SAST'].__setitem__(0, cls('bandit'))",
+    "registry.scanner_map()['SAST'].__setitem__(0, Same())",
+    "registry.scanner_map()['SAST'].reverse()",
+    "registry.scanner_map()['SAST'].pop()",
+    "registry.scanner_map()['SAST'].append(cls('bandit'))",
+    "registry.scanner_map().__setitem__('NEW', [])",
+    "registry.scanner_map().pop('SECRETS')",
+    "reinsert(registry.scanner_map(), 'SAST')",
+    "report_registry._kinds.__setitem__('scan', report_registry.ReportKind('scan', fn))",
+    "report_registry._kinds.pop('pentest')",
+]
+
+
+@pytest.mark.parametrize("tamper", TAMPER)
+def test_core_entry_changed_inside_apply_is_rejected(box, tamper):
+    refused_and_restored(box, f"ctx.stage('ai_providers', 'decl', lambda: (provider(), {tamper}) and None)")
+
+
+@pytest.mark.parametrize("tamper", TAMPER)
+def test_core_entry_changed_inside_register_is_rejected(box, tamper):
+    refused_and_restored(box, tamper)
+
+
+@pytest.mark.parametrize("kind,body", [
+    ("scanners", "registry._add('SAST', cls('x'), 'decl', 'l')"),      # class under another tool name
+    ("scanners", "(registry._add('SAST', cls('decl'), 'decl', 'l'), registry.scanner_map()['SAST'].append(cls('decl')))"),
+    ("ai_providers", "ai_providers._REGISTRY.__setitem__('decl', object())"),
+    ("ai_providers", "ai_providers._REGISTRY.__setitem__('decl', ai_providers.get('openai'))"),
+    ("report_kinds", "report_registry._kinds.__setitem__('decl', report_registry.ReportKind('scan', fn))"),
+    ("report_kinds", "report_registry._kinds.__setitem__('decl', report_registry.ReportKind('decl', None))"),
+])
+def test_forged_entry_under_the_declared_key_is_rejected(box, kind, body):
+    refused_and_restored(box, f"ctx.stage({kind!r}, 'decl', lambda: {body} and None)")
+
+
+def test_earlier_plugin_entry_cannot_be_replaced_by_a_later_one(box):
+    box.build("alpha", files={"main.py": REGISTRY_HEAD + "\ndef register(ctx):\n    ctx.stage('ai_providers', 'decl', provider)\n"},
+              provides=DECLARED)
+    box.build("beta", files={"main.py": REGISTRY_HEAD + (
+        "\ndef register(ctx):\n    def apply():\n        provider('two')\n"
+        "        ai_providers._REGISTRY['decl'] = ai_providers.ProviderEntry('decl', fn, fn)\n"
+        "    ctx.stage('ai_providers', 'two', apply)\n")}, provides={"ai_providers": ["two"]})
+    records = {r.id: r.status for r in box.load()}
+    assert records == {"alpha": "loaded", "beta": "disabled"}
+    assert ai_providers.get("two") is None
+    assert ai_providers.get("decl").family_fn.__module__ == "vg_plugin_alpha.main"
+
+
+def test_undo_raising_system_exit_still_restores_the_registries(box):
+    refused_and_restored(box, "def first():\n    provider()\n    def undo():\n        raise SystemExit(1)\n    return undo\n"
+                              "ctx.stage('ai_providers', 'decl', first)\n"
+                              "ctx.stage('report_kinds', 'decl', lambda: report('other'))")
 
 
 # ── end to end in a fresh interpreter ───────────────────────────────────
