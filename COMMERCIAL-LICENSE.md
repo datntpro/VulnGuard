@@ -20,8 +20,21 @@ thương mại riêng**: không ràng buộc AGPL, kèm hỗ trợ và điều k
 > Giấy phép thương mại và bảng giá do chủ sở hữu bản quyền cấp. Liên hệ để nhận hợp đồng.
 
 ## Đóng góp (Contributions)
-Người đóng góp đồng ý rằng đóng góp của mình được cấp phép theo AGPL-3.0, và cấp cho chủ
-sở hữu bản quyền quyền phát hành lại dưới giấy phép thương mại (để duy trì mô hình kép).
+Người đóng góp bên ngoài ký thoả thuận cấp quyền (CLA) trước khi đóng góp được merge:
+[`CLA-INDIVIDUAL.md`](./CLA-INDIVIDUAL.md) (cá nhân) hoặc [`CLA-ENTITY.md`](./CLA-ENTITY.md)
+(tổ chức). CLA là cấp phép, không phải chuyển nhượng bản quyền. Cách ký: xem
+[`CONTRIBUTING.md`](./CONTRIBUTING.md).
+
+## Mô hình open-core và plugin
+Phần plugin dưới đây là định hướng đã công bố; hệ thống plugin **chưa** có trong bản hiện tại.
+
+- **Core** (mã trong repo này) cấp phép theo **AGPL-3.0-only**.
+- **Plugin first-party trả phí** (Pentest Agent, từ giai đoạn tách plugin P2) theo một
+  **EULA riêng**.
+- Giai đoạn 1 chỉ nạp plugin **do VulnGuard ký**.
+- **Credit chỉ áp dụng cho dịch vụ cloud.** Quét self-hosted, BYOK (khoá AI của bạn) và
+  Ollama không bao giờ dùng credit.
+- Mã **đã phát hành theo AGPL vẫn là AGPL**.
 
 ---
 _Bản tóm tắt này KHÔNG phải tư vấn pháp lý. Trước khi bán/phân phối, hãy để luật sư rà

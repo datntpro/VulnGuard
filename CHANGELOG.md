@@ -8,6 +8,9 @@
 ### Changed — AI provider registry (OC-3)
 - Cloud AI providers are now listed in one registry (`api/services/ai_providers.py`); provider tuples and client dispatch derive from it. No behaviour change.
 
+### Added — contributor agreement and open-core note (OC-0a)
+- Added `CLA-INDIVIDUAL.md`, `CLA-ENTITY.md` and `CONTRIBUTING.md`; `COMMERCIAL-LICENSE.md` and the README now describe the CLA and the planned open-core/plugin model (documentation only).
+
 ### Fixed — IaC scan completeness (checkov)
 - checkov framework runners now run sequentially, so a runner that stops unexpectedly makes the scan report an error instead of completing without its results.
 - The scan is marked `partial` when a framework expected from the target files (Terraform, Kubernetes, Dockerfile) has no results.

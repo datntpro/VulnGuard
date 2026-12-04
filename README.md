@@ -102,6 +102,18 @@ The Pentest Agent additionally uses **katana** (crawl), **nmap**, **ffuf**, **sq
 - **License:** AGPL-3.0 (Community) with a commercial option (Pro) — see [`LICENSE`](LICENSE) and [`COMMERCIAL-LICENSE.md`](COMMERCIAL-LICENSE.md).
 - The **Pentest Agent** operates only within an authorized scope; destructive actions require approval.
 
+## Open core & plugins
+
+The core is AGPL-3.0-only. A signed-plugin system is **planned (not in this release)**; paid first-party plugins, starting with the Pentest Agent when it is split out, will have their own EULA ([details, tiếng Việt](COMMERCIAL-LICENSE.md)). Contributions need a [CLA](CONTRIBUTING.md).
+
+**These stay in the open-source core and will never become paid** (no limits on projects, scans or users when self-hosted):
+- the scanner engine with the SAST, SCA, IaC, Container and Secrets scanners, deduplication and knowledge-base enrichment, plus the signed daily knowledge-base feed;
+- vulnerability management (projects, scans, findings, compare, dashboard, assets, waivers), login with the three roles (ADMIN / ANALYST / VIEWER) and session revocation;
+- the standard PDF report, local AI (Ollama) and bring-your-own-key cloud AI, basic web scan and domain crawl with ownership verification;
+- the installer, the MCP server, and (once added) the plugin SDK and entitlement verifier.
+
+_Tiếng Việt: các mục trên luôn miễn phí trong core, không bao giờ chuyển sang trả phí._
+
 ## CI/CD (DevSecOps)
 
 GitHub Actions close the loop: **`ci.yml`** runs the test suite and a **Bandit security gate** (fails the build on un-triaged HIGH findings) on every push/PR; **`security.yml`** dogfoods VulnGuard's own scanners (Bandit, Semgrep, pip-audit, Gitleaks, Trivy) and publishes a report artifact. Add VulnGuard to your pipeline by running `bash setup.sh --tools "..." --no-run` then your scan step, or wire the CLI into a job that fails on policy.
