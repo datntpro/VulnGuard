@@ -28,7 +28,7 @@ from api.plugins.manifest import (
     CORE_VERSION, ID_RE, MANIFEST_NAME, MAX_MANIFEST_BYTES, MAX_SIG_BYTES, PLUGIN_API, PROVIDES_KINDS,
     SIG_NAME, Manifest, ManifestError, core_satisfies, parse_manifest, parse_version,
 )
-from scanner.signing import verify_ed25519
+from scanner.signing import is_safe_public_key, verify_ed25519
 
 log = logging.getLogger(__name__)
 
@@ -156,12 +156,20 @@ def _read_signed_manifest(source: str, plugin_id: str, version: str) -> Manifest
     raw = _read_bounded(os.path.join(source, MANIFEST_NAME), MAX_MANIFEST_BYTES)
     sig = _read_bounded(os.path.join(source, SIG_NAME), MAX_SIG_BYTES)
     # Authenticate BEFORE parsing anything.
-    if not verify_ed25519(raw, sig, keys.PLUGIN_PUBLIC_KEYS):
+    if not verify_ed25519(raw, sig, _trusted_keys()):
         raise PluginRejected("invalid signature")
     manifest = parse_manifest(raw)
     if manifest.id != plugin_id or manifest.version != version:
         raise PluginRejected("id or version does not match the directory name")
     return manifest
+
+
+def _trusted_keys() -> Tuple[str, ...]:
+    """The configured publisher keys, without any that could not safely verify a signature."""
+    usable = tuple(k for k in keys.PLUGIN_PUBLIC_KEYS if is_safe_public_key(k))
+    if len(usable) != len(keys.PLUGIN_PUBLIC_KEYS):
+        log.error("ignoring a malformed or small-order publisher key in api/plugins/keys.py")
+    return usable
 
 
 # ── registration ────────────────────────────────────────────────────────
@@ -372,20 +380,24 @@ def _load_plugin(plugin_dir: str, plugin_id: str, floor: Optional[str], state_pa
             problems[version] = str(exc) if isinstance(exc, PluginRejected) else "cannot copy files"
             continue
         # This is the highest valid version: from here there is no fallback to an older one.
+        loaded = False
         try:
             if manifest.plugin_api != PLUGIN_API:
                 raise PluginRejected(f"needs plugin_api {manifest.plugin_api}, core has {PLUGIN_API}")
             if not core_satisfies(manifest.requires_core):
                 raise PluginRejected(f"requires_core does not match core {CORE_VERSION}")
             registered = _activate(manifest, root, state_path)
+            loaded = True
         except (Exception, SystemExit) as exc:
-            shutil.rmtree(root, ignore_errors=True)
             if isinstance(exc, (PluginRejected, ManifestError)):
                 reason = str(exc)
             else:
                 reason = f"load failed ({type(exc).__name__})"
                 log.error("plugin %s %s failed to load: %s", plugin_id, version, _safe_error(exc))
             return _disabled(plugin_id, version, reason)
+        finally:
+            if not loaded:      # also on KeyboardInterrupt, which propagates
+                shutil.rmtree(root, ignore_errors=True)
         atexit.register(shutil.rmtree, root, True)
         for other, why in problems.items():       # an operator should see skipped releases
             log.warning("plugin %s: version %s skipped: %s", plugin_id, other, why)
@@ -420,7 +432,7 @@ def load_all(plugins_dir: Optional[str] = None, state_path: Optional[str] = None
     if len(names) > MAX_PLUGINS:
         log.error("more than %d plugin directories: loading none", MAX_PLUGINS)
         return []
-    if not keys.PLUGIN_PUBLIC_KEYS:
+    if not _trusted_keys():
         return [_disabled(n[:64], None, "no trusted publisher key is configured") for n in names]
     try:
         state_path = state_path or _default_state_path()

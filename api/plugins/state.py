@@ -34,7 +34,7 @@ def read_state(path: str) -> Dict[str, str]:
             raise ValueError
         with open(path, "rb") as f:
             data = json.loads(f.read(_MAX_STATE_BYTES + 1))
-        if data["schema"] != 1 or not isinstance(data["highest"], dict):
+        if type(data["schema"]) is not int or data["schema"] != 1 or not isinstance(data["highest"], dict):
             raise ValueError
         for plugin_id, version in data["highest"].items():
             if not ID_RE.fullmatch(plugin_id):

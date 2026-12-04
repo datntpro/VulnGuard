@@ -11,7 +11,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 from api.plugins import host, keys, manifest as manifest_mod, state
 from scanner.knowledge import updater
-from scanner.signing import verify_ed25519
+from scanner.signing import is_safe_public_key, verify_ed25519
 from tests.test_plugin_loader import CODE, REPO, Box, _isolate, box, pub, sign  # noqa: F401
 
 MANIFEST, SIG = manifest_mod.MANIFEST_NAME, manifest_mod.SIG_NAME
@@ -142,6 +142,136 @@ def test_verify_helper_skips_malformed_keys():
     assert not verify_ed25519(b"e", sign(key, b"d"), [pub(key)])
 
 
+# ── small-order keys and non-canonical encodings ────────────────────────
+
+P = 2 ** 255 - 19
+L = 2 ** 252 + 27742317777372353535851937790883648493
+D = -121665 * pow(121666, -1, P) % P
+
+
+def _add(a, b):
+    (x1, y1), (x2, y2) = a, b
+    t = D * x1 * x2 * y1 * y2 % P
+    return ((x1 * y2 + x2 * y1) * pow(1 + t, -1, P) % P, (y1 * y2 + x1 * x2) * pow(1 - t, -1, P) % P)
+
+
+def _mul(n, point):
+    out = (0, 1)
+    while n:
+        if n & 1:
+            out = _add(out, point)
+        point, n = _add(point, point), n >> 1
+    return out
+
+
+def _x_for(y):
+    xx = (y * y - 1) * pow(D * y * y + 1, -1, P) % P
+    x = pow(xx, (P + 3) // 8, P)
+    if (x * x - xx) % P:
+        x = x * pow(2, (P - 1) // 4, P) % P
+    return x if (x * x - xx) % P == 0 else None
+
+
+def _encode(point):
+    return (point[1] | (point[0] & 1) << 255).to_bytes(32, "little")
+
+
+def _small_order_points():
+    """Derived from the curve equation, independently of the list in scanner/signing.py:
+    L times any point lands in the 8-element torsion subgroup."""
+    found, y = set(), 2
+    while len(found) < 8:
+        x = _x_for(y)
+        if x is not None:
+            torsion = _mul(L, (x, y))
+            found.update(_mul(i, torsion) for i in range(8))
+        y += 1
+    return sorted(found)
+
+
+def _small_order_encodings():
+    out = {_encode(point) for point in _small_order_points()}
+    out |= {raw[:31] + bytes([raw[31] ^ 0x80]) for raw in set(out)}        # flipped sign bit
+    for y in (0, 1):                                                       # y + p still fits 255 bits
+        out |= {(y + P | sign << 255).to_bytes(32, "little") for sign in (0, 1)}
+    return sorted(out)
+
+
+SMALL_ORDER = _small_order_encodings()
+ZERO_KEY = base64.b64encode(bytes(32)).decode()
+IDENTITY = (1).to_bytes(32, "little")
+
+
+def test_the_eight_small_order_points_are_rejected():
+    points = _small_order_points()
+    assert len(points) == 8 and all(_mul(8, p) == (0, 1) for p in points)
+    for raw in SMALL_ORDER:
+        assert not is_safe_public_key(base64.b64encode(raw).decode()), raw.hex()
+
+
+@pytest.mark.parametrize("raw", SMALL_ORDER, ids=lambda raw: raw.hex()[:8] + raw.hex()[-2:])
+def test_small_order_key_verifies_no_forgery(raw):
+    key = [base64.b64encode(raw).decode()]
+    for r in [bytes(32), IDENTITY, raw, *SMALL_ORDER]:
+        for message in (b"a", b"attacker manifest", b"another"):
+            assert not verify_ed25519(message, base64.b64encode(r + bytes(32)), key)
+
+
+@pytest.mark.parametrize("raw_key", [bytes(32), IDENTITY], ids=["all-zero", "identity"])
+@pytest.mark.parametrize("r", [bytes(32), IDENTITY], ids=["R=0", "R=identity"])
+def test_universal_forgery_does_not_load(box, monkeypatch, raw_key, r):
+    monkeypatch.setattr(keys, "PLUGIN_PUBLIC_KEYS", (base64.b64encode(raw_key).decode(),))
+    root = box.build()
+    (root / SIG).write_bytes(base64.b64encode(r + bytes(32)))
+    rejected(box, "no trusted publisher key")
+
+
+def test_unsafe_key_beside_a_good_key_is_ignored(box, monkeypatch, caplog):
+    monkeypatch.setattr(keys, "PLUGIN_PUBLIC_KEYS", (ZERO_KEY, pub(box.key)))
+    forged = box.build("forged")
+    (forged / SIG).write_bytes(base64.b64encode(bytes(64)))
+    box.build("genuine")
+    assert {r.id: r.status for r in box.load()} == {"forged": "disabled", "genuine": "loaded"}
+    assert "small-order publisher key" in caplog.text
+
+
+@pytest.mark.parametrize("y", [P, P + 1, P + 5, 2 ** 255 - 1])
+def test_non_canonical_key_encoding_is_rejected(y):
+    assert not is_safe_public_key(base64.b64encode(y.to_bytes(32, "little")).decode())
+
+
+def test_non_canonical_s_is_rejected():
+    key = Ed25519PrivateKey.generate()
+    sig = base64.b64decode(sign(key, b"data"))
+    s = int.from_bytes(sig[32:], "little")
+    assert verify_ed25519(b"data", base64.b64encode(sig), [pub(key)])
+    for bad in (s + L, L, 2 ** 256 - 1):
+        forged = base64.b64encode(sig[:32] + bad.to_bytes(32, "little"))
+        assert not verify_ed25519(b"data", forged, [pub(key)])
+
+
+def test_non_canonical_s_is_refused_before_the_library(monkeypatch):
+    from cryptography.hazmat.primitives.asymmetric import ed25519
+    key = Ed25519PrivateKey.generate()
+    public = pub(key)
+    monkeypatch.setattr(ed25519, "Ed25519PublicKey", None)        # would raise if reached
+    assert not verify_ed25519(b"data", base64.b64encode(bytes(32) + L.to_bytes(32, "little")), [public])
+
+
+def test_valid_keys_stay_accepted(monkeypatch):
+    for key in updater.KB_PUBLIC_KEYS:
+        assert is_safe_public_key(key)
+    for _ in range(50):
+        key = Ed25519PrivateKey.generate()
+        assert is_safe_public_key(pub(key))
+        assert verify_ed25519(b"m", sign(key, b"m"), [pub(key)])
+
+
+def test_kb_updater_rejects_the_universal_forgery(monkeypatch):
+    monkeypatch.setattr(updater, "KB_PUBLIC_KEYS", [ZERO_KEY])
+    assert not updater.verify_manifest_signature(b"kb", base64.b64encode(bytes(64)))
+
+
 # ── oversized input ─────────────────────────────────────────────────────
 
 def test_oversized_manifest(box):
@@ -235,6 +365,7 @@ def test_highest_valid_version_is_chosen(box):
 
 @pytest.mark.parametrize("content", [
     b"", b"{", b"[]", b'{"schema": 1}', b'{"schema": 2, "highest": {}}',
+    b'{"schema": true, "highest": {}}',
     b'{"schema": 1, "highest": {"sample": "x"}}', b'{"schema": 1, "highest": {"../x": "1.0.0"}}',
     "directory", "dangling-symlink",
 ])
@@ -388,6 +519,17 @@ def test_failed_copy_leaves_no_temp_directory(box, tmp_path, monkeypatch):
     box.build("broken", files={"main.py": "raise RuntimeError('x')\n"})
     box.load()
     assert list(scratch.iterdir()) == []
+
+
+def test_interrupt_during_register_leaves_no_temp_directory(box, tmp_path, monkeypatch):
+    scratch = tmp_path / "tmpdir"
+    scratch.mkdir()
+    monkeypatch.setattr(host.tempfile, "tempdir", str(scratch))
+    box.build(files={"main.py": "def register(ctx):\n    raise KeyboardInterrupt\n"})
+    with pytest.raises(KeyboardInterrupt):
+        box.load()
+    assert list(scratch.iterdir()) == []
+    assert not os.path.exists(box.state)
 
 
 # ── end to end in a fresh interpreter ───────────────────────────────────

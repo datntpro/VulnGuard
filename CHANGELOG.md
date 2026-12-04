@@ -2,11 +2,10 @@
 
 ## Unreleased
 
+- OC-5: loader for Ed25519-signed first-party plugins (`docs/PLUGINS.md`); not called by the app yet and no key is trusted. The knowledge-base signature check shares it and now rejects small-order keys.
+
 ### Changed — report kind registry (OC-4)
 - PDF report kinds are now registered in `scanner/pdf/report_registry.py`, which also accepts additional kinds with their own template directory; the built-in kinds, output and errors are unchanged.
-
-### Added — signed plugin loader (OC-5)
-- Added a loader for first-party plugins signed with Ed25519 (`api/plugins/`, `docs/PLUGINS.md`). The application does not call it yet and the trusted-key list is empty, so no behaviour change; the knowledge-base signature check now shares `scanner/signing.py`.
 
 ### Fixed — admin-only navigation and server logs (#178)
 - The Co-work and File Assistant menu items show only to a signed-in ADMIN (and when the module is enabled); File Assistant server logs record a redacted, single-line error summary.

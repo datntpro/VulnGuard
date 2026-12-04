@@ -17,6 +17,7 @@ from api.services import ai_providers
 from scanner import registry
 from scanner.knowledge import updater
 from scanner.pdf import report_registry
+from scanner.signing import is_safe_public_key
 
 REPO = Path(__file__).resolve().parents[1]
 CODE = "def register(ctx):\n    pass\n"
@@ -132,6 +133,7 @@ def test_app_does_not_call_the_host_yet():
 def test_shipped_keys_are_public_keys_distinct_from_kb_keys():
     for key in keys.PLUGIN_PUBLIC_KEYS:
         assert len(base64.b64decode(key, validate=True)) == 32
+        assert is_safe_public_key(key)
     assert not set(keys.PLUGIN_PUBLIC_KEYS) & set(updater.KB_PUBLIC_KEYS)
 
 

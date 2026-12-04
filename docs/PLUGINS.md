@@ -11,6 +11,9 @@ The only trusted keys are the entries of `PLUGIN_PUBLIC_KEYS` in [`api/plugins/k
 raw 32-byte Ed25519 **public** keys, base64. The list ships empty. It is separate from the knowledge-base
 keys. To rotate, add the new key, publish releases signed with it, then remove the old key.
 
+Malformed, non-canonically encoded and small-order keys (such as an all-zero placeholder) are ignored,
+as are signatures with a non-canonical `S`.
+
 To print the value for a key generated offline (PEM private key file `plugin-signing.pem`):
 
 ```sh
