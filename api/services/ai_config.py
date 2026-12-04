@@ -17,6 +17,7 @@ from typing import Any, Dict, Optional
 
 from api.config import settings
 from api.security import decrypt_secret, encrypt_secret, mask_secret
+from api.services import ai_providers
 
 DEFAULT_CLAUDE_MODEL = "claude-opus-5-5"
 DEFAULT_BEDROCK_MODEL = "anthropic.claude-opus-5-5"
@@ -30,7 +31,7 @@ DEFAULT_AZURE_API_VERSION = "2024-10-21"
 
 # Các section provider có chứa API key (được mã hoá → <section>.api_key_enc)
 _KEYED_SECTIONS = ("anthropic", "openai", "openrouter", "bedrock", "azure_openai", "gemini", "vertex", "openai_compatible")
-PROVIDERS = ("anthropic", "bedrock", "openai", "openrouter", "azure_openai", "gemini", "vertex", "openai_compatible")
+PROVIDERS = ai_providers.names()   # [OC-3] thứ tự đăng ký = thứ tự UI / providers_available
 
 DEFAULT_CONFIG: Dict[str, Any] = {
     "provider": "anthropic",          # cloud provider dùng cho hybrid / cloud_only

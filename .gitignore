@@ -86,6 +86,8 @@ storage/admin_credentials.txt
 
 # Mã nguồn upload để scan (giải nén tạm, không commit)
 storage/scan_uploads/
+# SCM clone working directories
+storage/scm_work/
 /.coworker_venv/
 *.bak
 

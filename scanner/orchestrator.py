@@ -28,33 +28,14 @@ from scanner.scanners.sca import TrivySCAScanner, PipAuditScanner
 from scanner.scanners.container import TrivyContainerScanner, GrypeScanner
 from scanner.scanners.iac import CheckovScanner, TrivyIaCScanner, HadolintScanner
 from scanner.scanners.secrets import GitleaksScanner, DetectSecretsScanner
+from scanner.registry import scanner_map, tool_labels, tool_label
 
 logger = logging.getLogger(__name__)
 
-# Mapping scan_type → danh sách scanners (theo thứ tự ưu tiên)
-SCANNER_MAP = {
-    "SAST":      [BanditScanner, SemgrepScanner, SonarQubeScanner],
-    "SCA":       [TrivySCAScanner, PipAuditScanner],
-    "CONTAINER": [TrivyContainerScanner, GrypeScanner],
-    "IAC":       [CheckovScanner, TrivyIaCScanner, HadolintScanner],
-    "SECRETS":   [GitleaksScanner, DetectSecretsScanner],
-}
-
-# Tên hiển thị thân thiện cho từng tool
-TOOL_LABELS = {
-    "bandit":           "Bandit (Python SAST)",
-    "semgrep":          "Semgrep (Multi-lang SAST)",
-    "sonar-scanner":    "SonarQube (Community SAST)",
-    "trivy":            "Trivy (SCA/Dependencies)",
-    "pip-audit":        "pip-audit (Python Deps)",
-    "trivy-container":  "Trivy (Container Images)",
-    "grype":            "Grype (Container)",
-    "checkov":          "Checkov (IaC)",
-    "trivy-iac":        "Trivy (IaC)",
-    "hadolint":         "Hadolint (Dockerfile)",
-    "gitleaks":         "Gitleaks (Secrets)",
-    "detect-secrets":   "detect-secrets (Secrets)",
-}
+# Mapping scan_type → danh sách scanners (theo thứ tự ưu tiên), tên hiển thị của từng tool.
+# Cả hai là view trực tiếp của scanner.registry — đăng ký scanner ở đó.
+SCANNER_MAP = scanner_map()
+TOOL_LABELS = tool_labels()
 
 
 def deduplicate(findings: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
@@ -86,7 +67,7 @@ class Orchestrator:
                     continue
                 tools.append({
                     "tool": tool_name,
-                    "label": TOOL_LABELS.get(tool_name, tool_name),
+                    "label": tool_label(tool_name),
                     "scan_type": scan_type,
                 })
         return tools
@@ -145,7 +126,7 @@ class Orchestrator:
                     "error": error,
                     "count": 0,
                     "duration_s": round(duration, 1),
-                    "label": TOOL_LABELS.get(tool, tool),
+                    "label": tool_label(tool),
                 }
                 continue
             if error:
@@ -155,7 +136,7 @@ class Orchestrator:
                     "error": error,
                     "count": 0,
                     "duration_s": round(duration, 1),
-                    "label": TOOL_LABELS.get(tool, tool),
+                    "label": tool_label(tool),
                 }
             elif getattr(scanner, "warnings", None):
                 # Một phần đầu vào lỗi: giữ findings của phần còn lại nhưng KHÔNG báo "ok".
@@ -166,7 +147,7 @@ class Orchestrator:
                     "error": warn,
                     "count": count,
                     "duration_s": round(duration, 1),
-                    "label": TOOL_LABELS.get(tool, tool),
+                    "label": tool_label(tool),
                 }
             else:
                 logger.info(f"✓ {tool}: {count} findings ({duration:.1f}s)")
@@ -174,7 +155,7 @@ class Orchestrator:
                     "status": "ok",
                     "count": count,
                     "duration_s": round(duration, 1),
-                    "label": TOOL_LABELS.get(tool, tool),
+                    "label": tool_label(tool),
                 }
 
             # Gộp findings (dedup inline)
