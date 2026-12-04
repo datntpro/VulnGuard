@@ -1,0 +1,75 @@
+"""The interface plugins import. See docs/PLUGINS.md.
+
+    from api.plugins import plugin_api
+
+    def register(ctx):
+        plugin_api.register_router(ctx, router)
+
+Every call takes the ``ctx`` given to the plugin's entry function. The id being registered must be
+listed in the manifest's ``provides``; registrations are applied after the entry function returns.
+"""
+import re
+from typing import Any, Callable, Optional
+
+from api.auth_models import UserRole
+from api.plugins import routes
+from api.plugins.host import PluginContext
+from api.plugins.manifest import PLUGIN_API
+
+__all__ = ["PLUGIN_API", "PluginContext", "UserRole", "register_ai_provider", "register_nav",
+           "register_report_kind", "register_router", "register_scanner"]
+
+_NAV_TOKEN = re.compile(r"[a-z0-9_-]{1,64}")
+_MAX_LABEL = 64
+
+
+def register_scanner(ctx: PluginContext, scan_type: str, cls: type, *, tool_name: str, label: str) -> None:
+    """Declared in ``provides.scanners`` by tool_name."""
+    ctx.register_scanner(scan_type, cls, tool_name=tool_name, label=label)
+
+
+def register_ai_provider(ctx: PluginContext, name: str, *, family_fn: Callable, client_builder: Callable,
+                         user_allowed: bool = False) -> None:
+    """Declared in ``provides.ai_providers`` by name."""
+    ctx.register_ai_provider(name, family_fn=family_fn, client_builder=client_builder,
+                             user_allowed=user_allowed)
+
+
+def register_report_kind(ctx: PluginContext, kind: str, prepare_fn: Callable,
+                         template_dir: Optional[str] = None) -> None:
+    """Declared in ``provides.report_kinds``. ``template_dir`` is confined to ``ctx.root``, the
+    verified copy of the signed files; there is deliberately no way to pass another root."""
+    ctx.register_report_kind(kind, prepare_fn, template_dir)
+
+
+def register_router(ctx: PluginContext, router: Any, *, name: Optional[str] = None,
+                    min_role: UserRole = UserRole.ANALYST, prefix: Optional[str] = None) -> None:
+    """Mount ``router`` under ``/api/p/<id>/`` for signed-in users of at least ``min_role``.
+
+    ``name`` (default: the plugin id) is what ``provides.routes`` declares. ``prefix`` may only
+    be ``/api/p/<id>`` (the default) or a path below it.
+    """
+    try:
+        role = UserRole(min_role)
+    except ValueError:
+        ctx._refuse("unknown min_role")
+    try:
+        copy, prefix = routes.check_plugin_router(ctx.id, router, prefix)
+    except ValueError as exc:
+        ctx._refuse(str(exc))      # fixed messages; disables the plugin even if it catches this
+    name = ctx.id if name is None else name
+    mount = routes.PluginMount(ctx.id, copy, prefix, role)
+    ctx.stage("routes", name, lambda: routes.add_mount(name, mount))
+
+
+def register_nav(ctx: PluginContext, nav_id: str, *, page: str, label: str, admin_only: bool = False) -> None:
+    """Add a navigation entry, reported by /api/features. Declared in ``provides.nav`` by id.
+
+    ``admin_only`` only hides the entry; access control is the router's ``min_role``.
+    """
+    if not all(isinstance(v, str) and _NAV_TOKEN.fullmatch(v) for v in (nav_id, page)):
+        ctx._refuse("nav id and page must match [a-z0-9_-]+")
+    if not (isinstance(label, str) and 0 < len(label) <= _MAX_LABEL and label.strip() and label.isprintable()):
+        ctx._refuse("nav label must be 1-64 printable characters")
+    entry = {"id": nav_id, "page": page, "label": label, "admin_only": bool(admin_only)}
+    ctx.stage("nav", nav_id, lambda: routes.add_nav(ctx.id, entry))

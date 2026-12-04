@@ -8,10 +8,10 @@ import os
 
 from api.config import settings as app_settings
 from api.database import Base, engine
-from api.routes import projects, scans, vulns, compare, ollama, settings, report, domains, coworker, coworker_agent, docreview, file_assistant
-from api.routes import ai_credentials as ai_credentials_routes, ai_settings
+from api.plugins import routes as core_routes   # imports every core route module
+from api.plugins import manifest as plugin_manifest
 from api.services.llm_resolver import RouteRefused
-from api.routes import auth, ai, webscans, pentest, assets, intel, connectors, dashboard, scm, knowledge
+from api.routes import auth
 # domain_models / docreview_models phải được import trước create_all() để SQLAlchemy
 # đăng ký các bảng tương ứng (module riêng, tách khỏi models.py)
 from api import domain_models  # noqa: F401
@@ -241,42 +241,15 @@ app.middleware("http")(deprecation_middleware)   # chỉ thêm header Deprecatio
 # Đăng ký SAU auth_middleware → ngoài cùng, bọc cả response 401/403/421 của auth
 app.middleware("http")(_security_headers)
 
-# API Routes
-app.include_router(auth.router)
-
-
 @app.exception_handler(RouteRefused)
 async def _route_refused_handler(request, exc):     # [AI PR-3] mã chuẩn hoá, không bao giờ văn bản provider
     from fastapi.responses import JSONResponse
     return JSONResponse({"detail": {"code": exc.code, "message_key": exc.message_key}, "code": exc.code}, status_code=409)
 
-app.include_router(ai.router)
-app.include_router(ai_settings.router)
-app.include_router(ai_credentials_routes.router)
-app.include_router(webscans.router)
-app.include_router(pentest.router)
-from api.routes import pentest_accounts  # noqa: E402  P2-11
-app.include_router(pentest_accounts.router)
-app.include_router(assets.router)
-app.include_router(intel.router)
-app.include_router(connectors.router)
-app.include_router(dashboard.router)
-app.include_router(projects.router)
-app.include_router(scans.router)
-app.include_router(vulns.router)
-app.include_router(compare.router)
-app.include_router(ollama.router)
-app.include_router(settings.router)
-app.include_router(report.router)
-from api.routes import pdf_jobs  # noqa: E402  PDF PR-3
-app.include_router(pdf_jobs.router)
-app.include_router(domains.router)
-app.include_router(coworker.router)
-app.include_router(coworker_agent.router)
-app.include_router(docreview.router)
-app.include_router(file_assistant.router)
-app.include_router(scm.router)
-app.include_router(knowledge.router)
+
+# API Routes: bảng router lõi, rồi plugin đã ký (nạp lúc import, trước request đầu tiên) và khoá registry
+core_routes.include_core(app)
+_plugin_records = core_routes.start_plugins(app, app_settings.plugins_dir)
 
 
 @app.on_event("startup")
@@ -362,6 +335,11 @@ def features():
         "coworker": app_settings.feature_coworker,
         "docreview": app_settings.feature_docreview,
         "file_assistant": app_settings.feature_file_assistant,
+        # v2: 3 khoá trên giữ nguyên
+        "core_version": plugin_manifest.CORE_VERSION,
+        "plugin_api": plugin_manifest.PLUGIN_API,
+        "nav": core_routes.core_nav(),
+        "plugins": core_routes.plugin_summaries(_plugin_records),
     }
 
 

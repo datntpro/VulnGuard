@@ -77,7 +77,9 @@ class Box:
 
 
 @pytest.fixture(autouse=True)
-def _isolate():
+def _isolate(monkeypatch):
+    for module in (registry, ai_providers, report_registry):    # frozen once api.main is imported
+        monkeypatch.setattr(module, "_frozen", False)
     snapshot = host._core_snapshot()
     yield
     host._core_restore(snapshot)
@@ -124,10 +126,6 @@ def test_env_directory_is_used(box, monkeypatch):
     box.build()
     monkeypatch.setenv(host.ENV_PLUGINS_DIR, str(box.dir))
     assert [r.status for r in host.load_all(state_path=box.state)] == ["loaded"]
-
-
-def test_app_does_not_call_the_host_yet():
-    assert "api.plugins" not in (REPO / "api" / "main.py").read_text()
 
 
 def test_shipped_keys_are_public_keys_distinct_from_kb_keys():

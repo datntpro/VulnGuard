@@ -1,3 +1,4 @@
+from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 from typing import Literal
 
@@ -94,6 +95,10 @@ class Settings(BaseSettings):
     kb_max_manifest_age_days: int = 7      # manifest đã ký cũ hơn → cảnh báo freeze (stale)
     kb_auto_update: bool = True            # kiểm tra + tải bản mới hàng ngày
     kb_update_interval_hours: int = 24     # chu kỳ kiểm tra
+
+    # ── Plugin (docs/PLUGINS.md) ──
+    # VG_PLUGINS_DIR: thư mục chứa plugin đã ký. Rỗng → không nạp plugin nào.
+    plugins_dir: str = Field(default="", validation_alias="VG_PLUGINS_DIR")
 
     # ── Allow-list đường dẫn (M-3/H-1, D-7) ──
     # CSV các thư mục được phép scan. Rỗng → docker: /workspace; native: thư mục home.
