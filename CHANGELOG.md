@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+### Changed — report kind registry (OC-4)
+- PDF report kinds are now registered in `scanner/pdf/report_registry.py`, which also accepts additional kinds with their own template directory; the built-in kinds, output and errors are unchanged.
+
 ### Fixed — admin-only navigation and server logs (#178)
 - The Co-work and File Assistant menu items show only to a signed-in ADMIN (and when the module is enabled); File Assistant server logs record a redacted, single-line error summary.
 

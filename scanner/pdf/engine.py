@@ -1,7 +1,7 @@
 """Hardened Typst PDF engine.
 
 Only entry point for callers: :func:`render`. There is deliberately no "render arbitrary
-source" API: templates are our own files; report data travels as JSON in ``sys.inputs``.
+source" API: templates are files registered in ``report_registry``; report data travels as JSON in ``sys.inputs``.
 """
 from __future__ import annotations
 
@@ -16,7 +16,7 @@ import sys
 import threading
 import time
 from pathlib import Path
-from typing import Any, Literal, Mapping, Optional
+from typing import Any, Mapping, Optional
 
 from .errors import (
     PdfCompileError,
@@ -27,17 +27,19 @@ from .errors import (
     PdfOutputTooLarge,
     PdfTimeout,
     PdfWorkerKilled,
+    UnsafeRoot,
 )
-from .root import Workspace, build_workspace
+from . import report_registry
+from .root import TEMPLATES_DIR, Workspace, build_workspace
 from .sanitize import sanitize
 from .charts import severity_donut
 from .model import normalize_doc
 
-Kind = Literal["scan", "pentest", "webscan", "docreview"]
-KINDS = ("scan", "pentest", "webscan", "docreview")
+Kind = str
+KINDS = report_registry.kinds()  # builtin kinds; render() asks the registry
 
 WORKER_PATH = Path(__file__).resolve().parent / "worker.py"
-ENTRY = "report.typ"
+ENTRY = report_registry.ENTRY
 
 MAX_DATA_BYTES = 8 * 1024 * 1024  # adversarial no-space payloads near 30 MB reached 1.5 GB RSS (PR-1 verify F4)
 MAX_CHART_BYTES = 256 * 1024
@@ -357,6 +359,18 @@ def apply_caps(doc: Mapping[str, Any]) -> dict[str, Any]:
     return out
 
 
+def _workspace_args(entry: report_registry.ReportKind) -> dict[str, Any]:
+    """build_workspace() arguments for a kind: builtins use the defaults; a custom template is
+    re-checked and copied in, together with the bundled fonts (plus any it ships itself)."""
+    if entry.template_dir is None:
+        return {}
+    try:
+        tpl = report_registry.check_template_dir(entry.template_dir, entry.plugin_root)
+    except ValueError as e:
+        raise UnsafeRoot(str(e)) from e
+    return {"template_dir": tpl, "font_dirs": (TEMPLATES_DIR / "fonts", tpl / "fonts")}
+
+
 def render(
     kind: Kind,
     doc: Mapping[str, Any],
@@ -370,7 +384,8 @@ def render(
     All strings in ``doc`` are sanitised and passed to Typst as a single ``sys.inputs`` JSON
     value; nothing is ever interpolated into Typst source.
     """
-    if kind not in KINDS:
+    entry = report_registry.get(kind)
+    if entry is None:
         raise PdfInvalidInput("unknown report kind")
     try:
         clean = sanitize(normalize_doc(apply_caps(doc)))
@@ -386,7 +401,7 @@ def render(
     if not _SEM.acquire(timeout=BUSY_WAIT_S):
         raise PdfBusy("pdf renderer busy; retry shortly")
     try:
-        with build_workspace() as ws:
+        with build_workspace(**_workspace_args(entry)) as ws:
             pdf = run_worker(ws, inputs, timestamp=generated_at, timeout_s=timeout_s)
     finally:
         _SEM.release()

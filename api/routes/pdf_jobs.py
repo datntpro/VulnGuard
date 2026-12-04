@@ -3,11 +3,13 @@ from typing import Literal, Optional
 
 from fastapi import APIRouter, Depends, Request
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic_core import PydanticCustomError
 from sqlalchemy.orm import Session
 
 from api.database import get_db
 from api.services import pdf_export as px
+from scanner.pdf import report_registry
 
 router = APIRouter(prefix="/api/reports", tags=["report"])
 
@@ -21,9 +23,19 @@ class PdfJobOptions(BaseModel):
 
 class PdfJobIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    kind: Literal["scan", "pentest", "webscan", "docreview"]
+    # checked against the registry; the schema still lists the allowed values
+    kind: str = Field(json_schema_extra=lambda schema: schema.update(enum=list(report_registry.kinds())))
     id: str = Field(min_length=1, max_length=64)
     options: PdfJobOptions = Field(default_factory=PdfJobOptions)
+
+    @field_validator("kind", mode="before")
+    @classmethod
+    def _registered_kind(cls, v):
+        if report_registry.get(v) is None:   # same error as the former Literal[...]
+            *head, last = [repr(k) for k in report_registry.kinds()]
+            raise PydanticCustomError("literal_error", "Input should be {expected}",
+                                      {"expected": f"{', '.join(head)} or {last}"})
+        return v
 
 
 @router.post("/pdf-jobs", status_code=202)
