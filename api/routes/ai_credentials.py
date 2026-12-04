@@ -31,7 +31,7 @@ from api.auth_models import User, UserRole
 from api.database import get_db
 from api.routes.auth import current_user, require_admin
 from api.services import ai_credentials as creds
-from api.services import ai_policy, ai_usage
+from api.services import ai_policy, ai_providers, ai_usage
 from api.services.ai_config import (DEFAULT_BEDROCK_MODEL, DEFAULT_CLAUDE_MODEL, DEFAULT_GEMINI_MODEL, DEFAULT_OPENAI_MODEL,
                                     DEFAULT_OPENROUTER_MODEL)
 
@@ -39,7 +39,7 @@ router = APIRouter(tags=["ai-credentials"])
 audit = logging.getLogger("vulnguard.audit.ai")
 
 # [PR-6] thêm azure_openai (key theo deployment; user chỉ đưa TÊN resource) và gemini. Vertex / openai_compatible chỉ ADMIN.
-USER_PROVIDERS = ("anthropic", "bedrock", "openai", "openrouter", "azure_openai", "gemini")
+USER_PROVIDERS = ai_providers.user_names()
 _AUTH_MODE = {"anthropic": "api_key", "bedrock": "bedrock_api_key", "openai": "api_key", "openrouter": "api_key",
               "azure_openai": "api_key", "gemini": "api_key"}
 _DEFAULT_MODEL = {"anthropic": DEFAULT_CLAUDE_MODEL, "bedrock": DEFAULT_BEDROCK_MODEL,

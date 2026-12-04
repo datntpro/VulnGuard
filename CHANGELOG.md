@@ -2,11 +2,19 @@
 
 ## Unreleased
 
+### Security — OOB collector write key (#179)
+- **Operator action** if `PENTEST_OOB_WRITE_KEY` was set on a build older than #177: upgrade the API and collector, set a new key on both, then remove the old one from stored data with `python -m scripts.scrub_legacy_oob_key` (dry-run, then `--apply`) and clean up old reports and logs. Runbook: `docs/PENTEST_AGENT.md`, "Rotating the collector write key".
+- The API checks the collector at start-up and before each SSRF validation; a mismatch is reported as `pentest OOB self-check: <code>` and the validator returns `inconclusive` without target traffic.
+- Callback tags are masked in the injection-signal and tool-error log lines and in the HTTP client request log lines.
+
 ### Fixed — IaC scan limits (checkov, #185)
 - Projects with kustomize files are scanned (overlays are not rendered; the scan is `partial`), the checkov time budget grows with the number of IaC files (`IAC_TIMEOUT_*`) with Terraform scanned in its own pass (second, with the time the first left unused) so a timeout keeps the other pass's findings, and the framework probe is bounded.
 
 ### Changed — scanner registry (OC-2)
 - Scanners and their display labels are now registered in `scanner/registry.py`; the built-in set, order and behaviour are unchanged.
+
+### Changed — AI provider registry (OC-3)
+- Cloud AI providers are now listed in one registry (`api/services/ai_providers.py`); provider tuples and client dispatch derive from it. No behaviour change.
 
 ### Fixed — IaC scan completeness (checkov)
 - checkov framework runners now run sequentially, so a runner that stops unexpectedly makes the scan report an error instead of completing without its results.
@@ -176,7 +184,6 @@
 - Web UI: forced-change dialog has new + confirm fields, strength meter, rule text, show/hide; reloads after success so the
   stale "must change password" errors disappear.
 - Tests: `tests/test_change_password.py` (API) and `tests/test_ui_change_password.py` (headless Chromium, runs in CI).
-
 
 ### Security — path allow-lists, zip bomb, File Assistant (fix/path-policy)
 - **M-3** `scan_path` must resolve (realpath, so symlinks and `..` cannot escape) under an allowed root for every role. New `api/services/path_policy.py`; roots from `SCAN_ALLOWED_ROOTS`, default `/workspace` (Docker) or the user's home (native), plus `storage/scan_uploads`. The app storage directory (DB, `secret.key`) is always refused. Violations return 400.
