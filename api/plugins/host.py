@@ -21,6 +21,8 @@ import stat
 import sys
 import tempfile
 from dataclasses import dataclass, field
+from pathlib import Path
+from types import MappingProxyType
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from api.plugins import keys, state
@@ -174,12 +176,53 @@ def _trusted_keys() -> Tuple[str, ...]:
 
 # ── registration ────────────────────────────────────────────────────────
 
-def _core_snapshot() -> Tuple[Dict[str, tuple], Dict[str, str], Dict[str, Any]]:
+def _ui_snapshot() -> Tuple[Dict[Any, Any], Dict[str, Any]]:
+    """Plugin router mounts and nav entries (api/plugins/routes.py). Not imported from here: while
+    it is not loaded nothing can be in it, and a plugin that loads it shows up as a change."""
+    ui = sys.modules.get("api.plugins.routes")
+    return (dict(ui._mounts), dict(ui._nav)) if ui else ({}, {})
+
+
+def _core_snapshot() -> Tuple[Any, ...]:
     from api.services import ai_providers
     from scanner import registry
     from scanner.pdf import report_registry
     return ({k: tuple(v) for k, v in registry.scanner_map().items()},
-            dict(registry.tool_labels()), dict(ai_providers._REGISTRY), dict(report_registry._kinds))
+            dict(registry.tool_labels()), dict(ai_providers._REGISTRY), dict(report_registry._kinds),
+            *_ui_snapshot())
+
+
+def _check_applied(manifest: Manifest, kind: str, ident: str, root: str, before) -> None:
+    """Core-side check of what one staged registration actually did. `apply` may be any callable
+    and the context's attributes are plugin-writable, so only `manifest` and `root` are trusted."""
+    refuse = PluginRejected("a registration does not match what was declared")
+    if ident not in manifest.provides.get(kind, ()):
+        raise refuse
+    after = _core_snapshot()
+    # router mounts and nav entries: at most the declared one, owned by this plugin
+    for old, new, allowed, key_kind in ((before[4], after[4], (manifest.id, ident), "routes"),
+                                        (before[5], after[5], ident, "nav")):
+        if any(new.get(key) is not value for key, value in old.items()):
+            raise refuse
+        added = new.keys() - old.keys()
+        if added and (kind != key_kind or added != {allowed}):
+            raise refuse
+    for mount in (after[4][k] for k in after[4].keys() - before[4].keys()):
+        base = f"/api/p/{manifest.id}"
+        if mount.plugin_id != manifest.id or not (mount.prefix == base or mount.prefix.startswith(base + "/")):
+            raise refuse
+    for owner, _entry in (after[5][k] for k in after[5].keys() - before[5].keys()):
+        if owner != manifest.id:
+            raise refuse
+    # report templates: only from the verified copy
+    if any(after[3].get(name) is not value for name, value in before[3].items()):
+        raise refuse
+    verified = Path(root).resolve()
+    for name in after[3].keys() - before[3].keys():
+        entry = after[3][name]
+        if entry.template_dir is not None and (entry.plugin_root != verified
+                                               or verified not in Path(entry.template_dir).resolve().parents):
+            raise PluginRejected("report template is outside the verified copy")
 
 
 def _core_restore(snapshot) -> None:
@@ -187,11 +230,15 @@ def _core_restore(snapshot) -> None:
     from api.services import ai_providers
     from scanner import registry
     from scanner.pdf import report_registry
-    scanners, labels, providers, report_kinds = snapshot
-    for target, saved in ((registry.scanner_map(), {k: list(v) for k, v in scanners.items()}),
-                          (registry.tool_labels(), labels),
-                          (ai_providers._REGISTRY, providers),
-                          (report_registry._kinds, report_kinds)):
+    scanners, labels, providers, report_kinds, mounts, nav = snapshot
+    restore = [(registry.scanner_map(), {k: list(v) for k, v in scanners.items()}),
+               (registry.tool_labels(), labels),
+               (ai_providers._REGISTRY, providers),
+               (report_registry._kinds, report_kinds)]
+    ui = sys.modules.get("api.plugins.routes")
+    if ui:
+        restore += [(ui._mounts, mounts), (ui._nav, nav)]
+    for target, saved in restore:
         target.clear()
         target.update(saved)
 
@@ -208,11 +255,16 @@ class PluginContext:
         self.id = manifest.id
         self.version = manifest.version
         self.permissions = manifest.permissions
-        self.root = root
-        self._provides = manifest.provides
+        self._root = root
+        self._provides = MappingProxyType({k: tuple(v) for k, v in manifest.provides.items()})
         self._staged: List[Tuple[str, str, Callable[[], Optional[Callable[[], None]]]]] = []
         self._violation: Optional[str] = None
         self._closed = False
+
+    @property
+    def root(self) -> str:
+        """The verified private copy of the plugin's files (read-only)."""
+        return self._root
 
     def _refuse(self, reason: str):
         self._violation = self._violation or reason
@@ -304,9 +356,11 @@ def _activate(manifest: Manifest, root: str, state_path: str) -> Dict[str, List[
             raise PluginRejected("plugin changed a core registry outside its context")
         registered: Dict[str, List[str]] = {}
         for kind, ident, apply in ctx._staged:
+            before = _core_snapshot()
             revert = apply()
             if revert is not None:
                 undo.append(revert)
+            _check_applied(manifest, kind, ident, root, before)
             registered.setdefault(kind, []).append(ident)
         # Only a fully successful load raises the anti-rollback floor. If the floor cannot be
         # stored, rollback protection would be silently off, so the plugin is not loaded.

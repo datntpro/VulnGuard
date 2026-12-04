@@ -80,8 +80,10 @@ Limits: manifest 64 KiB, signature 1 KiB, 2000 files, 16 MiB per file, 64 MiB pe
    still starts.
 
 `ctx` provides `id`, `version`, `root` (the verified copy) and `permissions`. Registrations are applied
-after `entry` returns. Once all plugins are loaded the scanner, AI provider and report kind registries are
-frozen.
+after `entry` returns, and core checks each one against the manifest, the `/api/p/<id>/` namespace and the
+verified copy; `ctx.root` is read-only. Once all plugins are loaded the scanner, AI provider, report kind,
+route and navigation registries are frozen. A `VG_PLUGINS_DIR` (or plugin directory) that is a symlink or
+world-writable is logged as a warning.
 
 ## Plugin API
 

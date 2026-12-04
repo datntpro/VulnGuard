@@ -28,7 +28,8 @@ GOLDEN = json.loads((REPO / "tests" / "golden" / "oc6_public_surface.json").read
 
 
 @pytest.fixture(autouse=True)
-def _plugin_registries():
+def _plugin_registries(monkeypatch):
+    monkeypatch.setattr(routes, "_frozen", False)             # frozen once api.main is imported
     mounts, nav = dict(routes._mounts), dict(routes._nav)
     yield
     for target, saved in ((routes._mounts, mounts), (routes._nav, nav)):
@@ -389,7 +390,7 @@ def test_report_root_is_the_verified_copy_and_cannot_be_passed(box, tmp_path):
     assert record.status == "disabled" and report_registry.get("sample") is None
 
 
-def test_start_plugins_logs_when_the_directory_is_unset(monkeypatch, caplog):
+def test_start_plugins_logs_when_the_directory_is_unset(_isolate, monkeypatch, caplog):
     from fastapi import FastAPI
     monkeypatch.setattr(keys, "PLUGIN_PUBLIC_KEYS", ("A" * 43 + "=",))
     with caplog.at_level(logging.INFO, logger="uvicorn.error"):
@@ -446,3 +447,155 @@ def test_template_dir_rejects_unsupported_files(template, name):
     target.write_text("x")
     with pytest.raises(ValueError, match="file type"):
         report_registry.check_template_dir("tpl", template)
+
+
+# ── attacks from inside register(): core enforces what the facade checks ─
+
+ATTACK_HEAD = (
+    "from api.plugins import routes as r\nfrom api.auth_models import UserRole\n"
+    "from scanner.pdf import report_registry\n\n"
+    "def prepare(rid, db, user, options):\n    pass\n\n"
+    "def mount(ctx, prefix, owner=None, source=router):\n"
+    "    return r.PluginMount(owner or ctx.id, source, prefix, UserRole.VIEWER)\n"
+)
+BAD_PREFIXES = ["/api/zz", "/api/p/other", "/api/p/samples", "/api/auth", ""]
+
+
+def assert_refused(box, body, head=""):
+    kinds = report_registry.kinds()
+    record = load(box, body, ATTACK_HEAD + head)
+    assert_nothing_registered(record)
+    assert report_registry.kinds() == kinds
+    from fastapi import FastAPI
+    app = FastAPI(openapi_url=None, docs_url=None, redoc_url=None)
+    routes.mount_plugins(app, [record])
+    assert not list(iter_route_contexts(app.routes))
+
+
+@pytest.mark.parametrize("prefix", BAD_PREFIXES)
+@pytest.mark.parametrize("call", [
+    "r.add_mount('sample', mount(ctx, {p!r}))",
+    "ctx.stage('routes', 'sample', lambda: r.add_mount('sample', mount(ctx, {p!r})))",
+    "ctx.stage('routes', 'sample', lambda: r._mounts.__setitem__((ctx.id, 'sample'), mount(ctx, {p!r})))",
+])
+def test_mounting_outside_the_namespace_is_refused(box, call, prefix):
+    assert_refused(box, call.format(p=prefix))
+
+
+@pytest.mark.parametrize("body", [
+    # called directly inside register(), even with a valid prefix
+    "r.add_mount('sample', mount(ctx, '/api/p/sample'))",
+    "r.add_nav(ctx.id, {'id': 'evil', 'page': 'x', 'label': 'E', 'admin_only': False})",
+    # staged under a declared name, doing something else
+    "ctx.stage('routes', 'sample', lambda: r.add_mount('other', mount(ctx, '/api/p/sample')))",
+    "ctx.stage('routes', 'sample', lambda: r.add_mount('sample', mount(ctx, '/api/p/other', owner='other')))",
+    "ctx.stage('nav', 'sample', lambda: r.add_nav(ctx.id, {'id': 'evil', 'page': 'x', 'label': 'E'}))",
+    "ctx.stage('nav', 'sample', lambda: r.add_nav('other', {'id': 'sample', 'page': 'x', 'label': 'E'}))",
+    "ctx.stage('report_kinds', 'sample', lambda: r.add_mount('sample', mount(ctx, '/api/p/sample')))",
+])
+def test_registries_cannot_be_filled_around_the_declaration(box, body):
+    assert_refused(box, body)
+
+
+def test_a_staged_mount_cannot_carry_a_websocket(box):
+    head = "ws = APIRouter()\n\n@ws.websocket('/ws')\nasync def socket(s):\n    pass\n"
+    assert_refused(box, "ctx.stage('routes', 'sample', lambda: r.add_mount('sample', "
+                        "mount(ctx, '/api/p/sample', source=ws)))", head)
+
+
+@pytest.mark.parametrize("prefix", BAD_PREFIXES)
+def test_the_mount_point_checks_the_prefix_itself(prefix):
+    from fastapi import FastAPI
+    inner = APIRouter()
+    inner.add_api_route("/ping", lambda: {})
+    routes._mounts[("sample", "sample")] = routes.PluginMount("sample", inner, prefix, UserRole.VIEWER)
+    record = host.PluginRecord("sample", "1.0.0", "loaded")
+    app = FastAPI(openapi_url=None, docs_url=None, redoc_url=None)
+    routes.mount_plugins(app, [record])
+    assert record.status == "disabled" and not list(iter_route_contexts(app.routes))
+
+
+@pytest.mark.parametrize("rebind", [
+    "ctx.root = {base!r}",
+    "ctx._root = {base!r}",
+    "ctx.__dict__['_root'] = {base!r}",
+    "",     # staged by hand, with a root of the plugin's choosing
+])
+def test_report_template_cannot_leave_the_verified_copy(box, tmp_path, rebind):
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "report.typ").write_text("x")
+    if rebind:
+        body = (rebind.format(base=str(tmp_path)) +
+                f"\nplugin_api.register_report_kind(ctx, 'sample', prepare, {str(outside)!r})")
+    else:
+        body = ("ctx.stage('report_kinds', 'sample', lambda: report_registry.register_report_kind("
+                f"'sample', prepare, {str(outside)!r}, plugin_root={str(tmp_path)!r}))")
+    assert_refused(box, body)
+    assert report_registry.get("sample") is None
+
+
+def test_report_template_inside_the_verified_copy_still_registers(box):
+    head = "def prepare(rid, db, user, options):\n    pass\n"
+    files = plugin("plugin_api.register_report_kind(ctx, 'sample', prepare, 'tpl')", head)
+    box.build(files={**files, "tpl/report.typ": "x"}, provides=ALL)
+    record = box.one()
+    assert record.status == "loaded", record
+    assert str(report_registry.get("sample").template_dir).startswith(os.path.realpath(record.root))
+
+
+@pytest.mark.parametrize("body", [
+    "ctx._provides['nav'] = ('extra',)\nplugin_api.register_nav(ctx, 'extra', page='x', label='X')",
+    "ctx._provides = {'nav': ('extra',)}\nplugin_api.register_nav(ctx, 'extra', page='x', label='X')",
+])
+def test_what_is_declared_cannot_be_widened(box, body):
+    assert_refused(box, body)
+
+
+def test_registries_are_frozen_and_late_calls_refused(box, monkeypatch):
+    import builtins
+    record = load(box, "import builtins\nbuiltins._oc6_ctx = ctx")
+    assert record.status == "loaded"
+    ctx = builtins.__dict__.pop("_oc6_ctx")
+    for call in (lambda: plugin_api.register_router(ctx, APIRouter()),
+                 lambda: plugin_api.register_nav(ctx, "BAD", page="x", label="X")):
+        with pytest.raises(host.PluginRejected, match="registration is closed"):
+            call()
+    monkeypatch.setattr(routes, "_frozen", True)
+    with pytest.raises(RuntimeError, match="frozen"):
+        routes.add_nav("sample", {"id": "late", "page": "x", "label": "L"})
+    with pytest.raises(RuntimeError, match="frozen"):
+        routes.add_mount("late", routes.PluginMount("sample", APIRouter(), "/api/p/sample", UserRole.VIEWER))
+    assert not routes._nav and not routes._mounts
+
+
+def test_facade_exposes_only_its_interface():
+    assert sorted(n for n in dir(plugin_api) if not n.startswith("_")) == sorted(plugin_api.__all__)
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX permissions")
+def test_unsafe_plugin_paths_are_reported(tmp_path):
+    base = tmp_path / "plugins"
+    version = base / "sample" / "1.0.0"
+    version.mkdir(parents=True)
+    for path in (base, base / "sample", version):
+        path.chmod(0o755)
+    assert routes.unsafe_plugin_paths(str(base)) == [] and routes.unsafe_plugin_paths("") == []
+    link = tmp_path / "link"
+    link.symlink_to(base, target_is_directory=True)
+    version.chmod(0o777)
+    found = routes.unsafe_plugin_paths(str(link))
+    assert found == [f"{link} (symlink)", f"{link}/sample/1.0.0 (world-writable)"]
+
+
+def test_unsafe_plugin_path_is_logged_at_startup(_isolate, tmp_path, caplog):
+    from fastapi import FastAPI
+    tmp_path.chmod(0o777)
+    logger = logging.getLogger("uvicorn.error")
+    logger.addHandler(caplog.handler)
+    try:
+        routes.start_plugins(FastAPI(), str(tmp_path))
+    finally:
+        logger.removeHandler(caplog.handler)
+        tmp_path.chmod(0o700)
+    assert f"plugins: unsafe plugin path: {tmp_path} (world-writable)" in caplog.messages

@@ -5,8 +5,10 @@
 mounts their routers under ``/api/p/<id>/`` and freezes the extension registries.
 """
 import logging
+import os
 import re
-from dataclasses import dataclass
+import stat
+from dataclasses import dataclass, replace
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from fastapi import APIRouter, Depends, FastAPI, HTTPException
@@ -63,6 +65,7 @@ class PluginMount:
 
 _mounts: Dict[Tuple[str, str], PluginMount] = {}           # (plugin id, route name)
 _nav: Dict[str, Tuple[str, Dict[str, Any]]] = {}           # nav id -> (plugin id, entry)
+_frozen = False                                           # set once start-up is over
 
 
 def require_role(min_role: UserRole) -> Callable[..., User]:
@@ -84,6 +87,8 @@ def check_plugin_router(plugin_id: str, router: Any, prefix: Optional[str]) -> T
     would not get the role check, and startup hooks would run outside the plugin's error handling.
     """
     base = PLUGIN_PREFIX + plugin_id
+    if not host.ID_RE.fullmatch(plugin_id):
+        raise ValueError("bad plugin id")
     prefix = base if prefix is None else prefix
     if not (isinstance(prefix, str) and (prefix == base or prefix.startswith(base + "/"))
             and _PREFIX_TAIL.fullmatch(prefix[len(base):])):
@@ -110,9 +115,13 @@ def _include(target: Any, mount: PluginMount) -> None:
 
 def add_mount(name: str, mount: PluginMount) -> Callable[[], None]:
     """Record a checked router; returns the undo function."""
+    if _frozen:
+        raise RuntimeError("plugin route registry is frozen")
     key = (mount.plugin_id, name)
     if key in _mounts:
         raise ValueError("route name already registered")
+    copy, prefix = check_plugin_router(mount.plugin_id, mount.router, mount.prefix)
+    mount = replace(mount, router=copy, prefix=prefix)
     trial = APIRouter()
     _include(trial, mount)
     list(iter_route_contexts(trial.routes))      # FastAPI builds lazily: fail while loading, not later
@@ -122,6 +131,8 @@ def add_mount(name: str, mount: PluginMount) -> Callable[[], None]:
 
 def add_nav(plugin_id: str, entry: Dict[str, Any]) -> Callable[[], None]:
     """Record a navigation entry; returns the undo function."""
+    if _frozen:
+        raise RuntimeError("plugin nav registry is frozen")
     nav_id = entry["id"]
     if nav_id in _nav or any(nav_id == page for page, _, _ in _CORE_NAV):
         raise ValueError("nav id already registered")
@@ -136,9 +147,17 @@ def mount_plugins(app: FastAPI, records: List[host.PluginRecord]) -> None:
             continue
         before = len(app.router.routes)
         try:
+            checked = []
             for (plugin_id, _), mount in _mounts.items():
-                if plugin_id == record.id:
-                    _include(app, mount)
+                if plugin_id != record.id:
+                    continue
+                # the core mount point: whatever filled the registry, nothing leaves /api/p/<id>/
+                if mount.plugin_id != record.id or mount.prefix is None:
+                    raise ValueError("mount does not belong to this plugin")
+                copy, prefix = check_plugin_router(record.id, mount.router, mount.prefix)
+                checked.append(replace(mount, router=copy, prefix=prefix))
+            for mount in checked:
+                _include(app, mount)
         except Exception as exc:
             del app.router.routes[before:]
             record.status, record.reason = "disabled", f"route mount failed ({type(exc).__name__})"
@@ -163,21 +182,52 @@ def plugin_summaries(records: List[host.PluginRecord]) -> List[Dict[str, Any]]:
 # ── startup ─────────────────────────────────────────────────────────────
 
 def freeze_registries() -> None:
-    """No scanner, AI provider or report kind can be added after startup."""
+    """No scanner, AI provider, report kind, plugin route or nav entry can be added after startup."""
+    global _frozen
     from api.services import ai_providers
     from scanner import registry
     from scanner.pdf import report_registry
     registry.freeze()
     ai_providers.freeze()
     report_registry.freeze()
+    _frozen = True
+
+
+def unsafe_plugin_paths(plugins_dir: str) -> List[str]:
+    """The plugin directory and, below it, the plugin and version directories that are symlinks
+    or world-writable. Signatures still protect the code; this is for the operator."""
+    if os.name == "nt" or not plugins_dir.strip():      # Windows mode bits do not describe access
+        return []
+    found: List[str] = []
+
+    def visit(path: str, depth: int) -> None:
+        try:
+            info = os.lstat(path)
+            if stat.S_ISLNK(info.st_mode):
+                found.append(f"{path} (symlink)")
+                info = os.stat(path)
+            if not stat.S_ISDIR(info.st_mode):
+                return
+            if info.st_mode & stat.S_IWOTH:
+                found.append(f"{path} (world-writable)")
+            if depth:
+                for name in sorted(os.listdir(path))[:host.MAX_PLUGINS]:
+                    visit(os.path.join(path, name), depth - 1)
+        except OSError:
+            pass        # the loader reports what it cannot read
+
+    visit(os.path.abspath(plugins_dir.strip()), 2)
+    return found
 
 
 def start_plugins(app: FastAPI, plugins_dir: str) -> List[host.PluginRecord]:
     """Load, mount, then freeze the registries. Call once, after include_core()."""
+    log = logging.getLogger("uvicorn.error")     # has an INFO handler under uvicorn
+    for problem in unsafe_plugin_paths(plugins_dir)[:20]:
+        log.warning("plugins: unsafe plugin path: %s", problem)
     records = host.load_all(plugins_dir)
     mount_plugins(app, records)
     freeze_registries()
-    log = logging.getLogger("uvicorn.error")     # has an INFO handler under uvicorn
     configured = bool(plugins_dir.strip())
     if not keys.PLUGIN_PUBLIC_KEYS:
         log.log(logging.WARNING if configured else logging.INFO,
