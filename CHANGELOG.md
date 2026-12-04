@@ -5,6 +5,9 @@
 ### Changed — scanner registry (OC-2)
 - Scanners and their display labels are now registered in `scanner/registry.py`; the built-in set, order and behaviour are unchanged.
 
+### Changed — AI provider registry (OC-3)
+- Cloud AI providers are now listed in one registry (`api/services/ai_providers.py`); provider tuples and client dispatch derive from it. No behaviour change.
+
 ### Fixed — IaC scan completeness (checkov)
 - checkov framework runners now run sequentially, so a runner that stops unexpectedly makes the scan report an error instead of completing without its results.
 - The scan is marked `partial` when a framework expected from the target files (Terraform, Kubernetes, Dockerfile) has no results.
