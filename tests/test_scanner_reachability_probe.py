@@ -33,7 +33,9 @@ def test_semgrep_result_guard():
 
 def test_captured_argv_carries_cwd_and_env(tmp_path):
     (tmp_path / "main.tf").write_text("x = 1\n")
-    argv = chk.capture_checkov_argv(str(tmp_path))
-    assert argv.cwd, "probe must run checkov from the scanner's private cwd"
-    assert argv.env and "CKV_EXTERNAL_CHECKS_PUBLIC_KEY" in argv.env
-    assert any(a.startswith("--directory=") for a in argv)
+    argvs = chk.capture_checkov_argvs(str(tmp_path))
+    assert sorted(chk.checkov_pass_name(a) for a in argvs) == ["other", "terraform"]  # every pass is probed
+    for argv in argvs:
+        assert argv.cwd, "probe must run checkov from the scanner's private cwd"
+        assert argv.env and "CKV_EXTERNAL_CHECKS_PUBLIC_KEY" in argv.env
+        assert any(a.startswith("--directory=") for a in argv)

@@ -69,7 +69,8 @@ def capture_semgrep_argv(scan_path, config_args):
     return captured[0]
 
 
-def capture_checkov_argv(scan_path):
+def capture_checkov_argvs(scan_path):
+    """Every argv CheckovScanner would run for this target (one per pass)."""
     from scanner.scanners import iac
     captured = []
 
@@ -83,7 +84,11 @@ def capture_checkov_argv(scan_path):
         asyncio.run(iac.CheckovScanner(scan_path).scan())
     finally:
         iac.run_command = orig
-    return captured[0]
+    return captured
+
+
+def checkov_pass_name(argv):
+    return "terraform" if "--framework" in argv and argv[argv.index("--framework") + 1] == "terraform" else "other"
 
 
 def parse_probe(lines):
@@ -211,14 +216,25 @@ def main():
             good, p = run_probed(argv, SEMGREP_WATCH, forb, label, SEMGREP_CONTROL_RUN,
                                  require_import="mcp/")
             ok &= good and semgrep_result_ok(p, label)
-        good, p = run_probed(capture_checkov_argv(iac_dir), CHECKOV_WATCH, CHECKOV_FORBIDDEN, "checkov",
-                             CHECKOV_CONTROL_RUN)
-        ok &= good
-        if "failed_checks" not in p.stdout:
-            print("[checkov] FAIL: no failed_checks in output - checkov did not scan the fixture")
-            print("    stdout tail:", p.stdout[-600:].replace("\n", " | "))
-            print("    stderr tail:", p.stderr[-1200:].replace("\n", " | "))
+        argvs = capture_checkov_argvs(iac_dir)
+        names = sorted(checkov_pass_name(argv) for argv in argvs)
+        if names != ["other", "terraform"]:
+            print(f"[checkov] FAIL: expected one terraform and one other pass for the fixture, got {names}")
             ok = False
+        for argv in argvs:
+            name = checkov_pass_name(argv)
+            good, p = run_probed(argv, CHECKOV_WATCH, CHECKOV_FORBIDDEN, f"checkov {name}",
+                                 CHECKOV_CONTROL_RUN)
+            ok &= good
+            # Only the terraform pass has anything to report on this fixture; the other must still exit 0/1.
+            if name == "terraform" and "failed_checks" not in p.stdout:
+                print("[checkov] FAIL: no failed_checks in output - checkov did not scan the fixture")
+                print("    stdout tail:", p.stdout[-600:].replace("\n", " | "))
+                print("    stderr tail:", p.stderr[-1200:].replace("\n", " | "))
+                ok = False
+            elif p.returncode not in (0, 1):
+                print(f"[checkov {name}] FAIL: exit {p.returncode}; stderr: {p.stderr[-1200:]}")
+                ok = False
     finally:
         shutil.rmtree(work, ignore_errors=True)
     print("REACHABILITY OK" if ok else "REACHABILITY FAILED: an ignored advisory is now reachable or the probe is vacuous - re-verify docker/scanners/audit-ignores.toml")

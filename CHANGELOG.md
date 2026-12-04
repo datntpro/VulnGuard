@@ -10,6 +10,9 @@
 - The API checks the collector at start-up and before each SSRF validation; a mismatch is reported as `pentest OOB self-check: <code>` and the validator returns `inconclusive` without target traffic.
 - Callback tags are masked in the injection-signal and tool-error log lines and in the HTTP client request log lines.
 
+### Fixed — IaC scan limits (checkov, #185)
+- Projects with kustomize files are scanned (overlays are not rendered; the scan is `partial`), the checkov time budget grows with the number of IaC files (`IAC_TIMEOUT_*`) with Terraform scanned in its own pass (second, with the time the first left unused) so a timeout keeps the other pass's findings, and the framework probe is bounded.
+
 ### Changed — scanner registry (OC-2)
 - Scanners and their display labels are now registered in `scanner/registry.py`; the built-in set, order and behaviour are unchanged.
 
