@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- OC-5: loader for Ed25519-signed first-party plugins (`docs/PLUGINS.md`); not called by the app yet and no key is trusted. The knowledge-base signature check shares it and now rejects small-order keys.
+
 ### Changed — report kind registry (OC-4)
 - PDF report kinds are now registered in `scanner/pdf/report_registry.py`, which also accepts additional kinds with their own template directory; the built-in kinds, output and errors are unchanged.
 
