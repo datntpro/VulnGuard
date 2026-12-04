@@ -199,6 +199,114 @@ def test_startup_self_check_silent_without_collector(monkeypatch, caplog):
     assert "OOB self-check" not in caplog.text
 
 
+@pytest.mark.parametrize("failure, code", [("config", "config_invalid"), ("crash", "error")])
+def test_startup_self_check_records_code_and_time_only(monkeypatch, failure, code):
+    from api import main
+
+    def boom():
+        raise (oob.OobConfigError if failure == "config" else RuntimeError)("http://oob.lab:8081 secret")
+    monkeypatch.setattr(oob, "collector_from_settings", boom)
+    monkeypatch.setattr(oob, "_last_self_check", None)
+    run(main._run_oob_self_check())
+    got, checked_at = oob.last_self_check()
+    assert got == code and re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ", checked_at)
+
+
+@pytest.mark.parametrize("matching, code", [(True, "ok"), (False, "write_rejected")])
+def test_startup_self_check_stores_result(stub, monkeypatch, matching, code):
+    from api import main
+    admin, write = secrets.token_hex(16), secrets.token_hex(16)
+    base, _ = stub(admin, write if matching else secrets.token_hex(16))
+    for name, value in (("oob_url", base), ("oob_admin_url", ""), ("oob_admin_key", admin), ("oob_write_key", write)):
+        monkeypatch.setattr(pentest_settings, name, value)
+    monkeypatch.setattr(oob, "_last_self_check", None)
+    run(main._run_oob_self_check())
+    assert oob.last_self_check()[0] == code
+
+
+# ───────── collector store: eviction + TTL ─────────
+def _hit(store, token):
+    store.add(token, "10.0.0.5", "GET", "oob.lab", "ua")
+
+
+def _tok(i):
+    return f"{i:024x}"
+
+
+def test_full_store_evicts_the_oldest_last_write_first(monkeypatch):
+    monkeypatch.setattr(oob, "_MAX_TOKENS", 3)
+    store = oob._Store()
+    for i in (1, 2, 3):
+        _hit(store, _tok(i))
+    _hit(store, _tok(1))            # ghi lại → 1 thành mới nhất, 2 là cũ nhất
+    assert store.evicted == 0       # ghi vào token đã có không đẩy ai ra
+    store.get(_tok(2))              # đọc không làm mới thứ tự
+    _hit(store, _tok(4))
+    assert [bool(store.get(_tok(i))) for i in (1, 2, 3, 4)] == [True, False, True, True]
+    _hit(store, _tok(5))
+    assert [bool(store.get(_tok(i))) for i in (1, 3, 4, 5)] == [True, False, True, True]
+    assert store.evicted == 2 and len(store.get(_tok(1))) == 2
+
+
+def test_new_and_active_tokens_survive_a_flood():
+    store = oob._Store()
+    for i in range(oob._MAX_TOKENS + 100):
+        _hit(store, _tok(i))
+    live = _tok(10 ** 6)
+    _hit(store, live)                                   # store đầy: token mới vẫn được ghi (trước đây bị bỏ im lặng)
+    assert len(store.get(live)) == 1
+    for i in range(oob._MAX_TOKENS - 1):                # flood tiếp, ít hơn sức chứa kể từ lần ghi cuối
+        _hit(store, _tok(2 * 10 ** 6 + i))
+    assert len(store.get(live)) == 1 and len(store._hits) == oob._MAX_TOKENS
+    assert store.evicted == 100 + 1 + oob._MAX_TOKENS - 1
+
+
+def test_hits_expire_after_ttl_since_last_write():
+    now = [1000.0]
+    store = oob._Store(clock=lambda: now[0])
+    _hit(store, _tok(1))
+    _hit(store, _tok(2))
+    now[0] += oob._HIT_TTL_S - 1
+    _hit(store, _tok(1))
+    assert store.get(_tok(2))
+    now[0] += 1
+    assert store.get(_tok(2)) == [] and len(store.get(_tok(1))) == 2
+    now[0] += oob._HIT_TTL_S
+    _hit(store, _tok(3))
+    assert list(store._hits) == [_tok(3)] and store.evicted == 0
+
+
+def test_hit_ttl_outlasts_the_longest_validator_wait():
+    cls = type(pentest_settings)
+
+    def upper(name):
+        return next(m.le for m in cls.model_fields[name].metadata if hasattr(m, "le"))
+    ceiling = cls.model_fields["max_tool_timeout_ceiling_s"].default
+    assert oob._HIT_TTL_S > upper("oob_wait_s") + ceiling
+
+
+def test_untagged_flood_cannot_create_or_evict_entries(monkeypatch):
+    monkeypatch.setattr(oob, "_MAX_TOKENS", 2)
+    store = oob._Store()
+    write = secrets.token_hex(16)
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), oob.make_handler(store, "adm", write))
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    try:
+        import httpx
+        base = f"http://127.0.0.1:{srv.server_address[1]}"
+        live = oob.new_token()
+        with httpx.Client(trust_env=False) as c:
+            c.get(oob._callback_url(base, write, live))
+            for _ in range(5):
+                other = oob.new_token()
+                c.get(f"{base}/{other}")
+                c.get(f"{base}/{oob.write_tag(write, live)}/{other}")
+        assert list(store._hits) == [live] and store.evicted == 0
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
 # ───────── log lines ─────────
 def _callback():
     token = oob.new_token()

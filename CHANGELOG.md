@@ -4,6 +4,9 @@
 
 - Supply chain (#191): native installers install the Python scanner CLIs from hash-locked files, each in its own venv; nuclei templates are installed from a commit-pinned, sha256-checked archive (no template update at install or build time; an existing user-managed `~/nuclei-templates` is kept); install hints no longer suggest running a remote script; the Security self-scan workflow installs its tools from hash-pinned packages and checksummed releases.
 
+### Security — OOB follow-ups (#197)
+- The egress gateway masks the OOB write tag in its own log lines (the events sent to the API are unchanged). When the in-process OOB collector is full it drops the least recently written token instead of ignoring new ones, and hits expire after an hour. New ADMIN-only `GET /api/pentest/oob/status` returns the code and time of the start-up collector self-check.
+
 ### Security — path policy follow-ups (#192)
 - Path scans and File Assistant also refuse the app storage when it or one of its subfolders is reachable under another path (for example a Docker `SCAN_WORKSPACE` that contains the app folder, or points into `storage`); a warning is logged at start-up. Leftover SCM clones in `storage/scm_work` older than 10 minutes are removed at start-up (leftovers in the old location are only reported). For a path under an allowed folder, the refusal now says why.
 
