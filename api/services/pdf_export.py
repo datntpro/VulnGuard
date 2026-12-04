@@ -27,12 +27,13 @@ from urllib.parse import quote
 from fastapi import HTTPException, Request
 from fastapi.responses import JSONResponse, Response
 
+from scanner.pdf import report_registry
 from scanner.pdf.errors import PdfBusy, PdfEngineError
 
 _log = logging.getLogger("vulnguard.pdf")
 _audit = logging.getLogger("vulnguard.audit")
 
-KINDS = ("scan", "pentest", "webscan", "docreview")
+KINDS = report_registry.kinds()  # builtin kinds; dispatch asks the registry
 ASYNC_THRESHOLD = int(os.environ.get("VG_PDF_ASYNC_THRESHOLD", "300"))
 JOB_TTL_S = int(os.environ.get("VG_PDF_JOB_TTL_S", "3600"))
 SWEEP_INTERVAL_S = float(os.environ.get("VG_PDF_SWEEP_INTERVAL_S", "300"))
@@ -204,94 +205,117 @@ def _branding_org() -> str:
         return "VulnGuard"
 
 
+def _prepare_scan(rid: str, db, user: Any, options: Dict[str, Any]) -> Prepared:
+    from scanner.pdf import adapters
+
+    from api.routes.report import load_report_data
+    project, scan, vulns, grouped, counts = load_report_data(db, rid)
+    branding = None
+    try:
+        from scanner import report_builder as rb
+        branding = rb.load_branding()
+    except Exception:  # noqa: BLE001
+        pass
+
+    def build_scan():
+        doc = adapters.scan_doc(project, scan, grouped, counts, branding=branding)
+        stem = f"VulnGuard_{slugify(project.name)}_Scan{int(getattr(scan, 'scan_number', 0) or 0)}_{_date()}"
+        return doc, stem, f"VulnGuard_{project.name}_Scan{getattr(scan, 'scan_number', '')}_{_date()}", "scan"
+
+    return Prepared(len(vulns), build_scan)
+
+
+def _prepare_pentest(rid: str, db, user: Any, options: Dict[str, Any]) -> Prepared:
+    from scanner.pdf import adapters
+
+    from api.pentest_models import Engagement, PentestFinding, PentestRun
+    from scanner.pentest import report as rp
+    run = db.query(PentestRun).filter(PentestRun.id == rid).first()
+    if not run:
+        raise HTTPException(status_code=404, detail="Run không tồn tại")
+    eng = db.query(Engagement).filter(Engagement.id == run.engagement_id).first()
+    if not eng or (eng.deleted_at is not None and not _is_admin(user)):
+        raise HTTPException(status_code=404, detail="Engagement không tồn tại")
+    include = options.get("include") or "confirmed"
+    if include not in ("confirmed", "likely", "all"):
+        raise HTTPException(status_code=422, detail="include không hợp lệ")
+    cap = rp.MAX_FINDINGS["json"]
+    try:
+        lim = options.get("limit")
+        lim = cap if lim is None else max(1, min(int(lim), cap))
+        off = max(0, int(options.get("offset") or 0))
+    except (TypeError, ValueError):
+        raise HTTPException(status_code=422, detail={"code": "pdf_invalid_options", "message": "limit/offset phải là số nguyên"})
+    n = db.query(PentestFinding).filter(PentestFinding.run_id == rid).count()
+
+    def build_pentest():
+        model = rp.build_report_model(db, rid, include=include, limit=lim, offset=off)
+        doc = adapters.pentest_doc(model, org=_branding_org())
+        stem = f"VulnGuard_Pentest_{slugify(eng.name)}_{str(rid)[:8]}_{_date()}"
+        return doc, stem, f"VulnGuard_Pentest_{eng.name}_{str(rid)[:8]}_{_date()}", "pentest"
+
+    return Prepared(min(n, lim), build_pentest)
+
+
+def _prepare_webscan(rid: str, db, user: Any, options: Dict[str, Any]) -> Prepared:
+    from scanner.pdf import adapters
+
+    from api.routes import webscans as ws
+    from api.webscan_models import WebFinding, WebScan
+    scan = db.query(WebScan).filter(WebScan.id == rid).first()
+    if not scan:
+        raise HTTPException(status_code=404, detail="Web scan không tồn tại")
+    rows = db.query(WebFinding).filter(WebFinding.scan_id == rid).all()
+
+    def build_web():
+        doc = adapters.webscan_doc(scan, [ws._finding_out(f) for f in rows], org=_branding_org())
+        num = getattr(scan, "scan_number", None) or str(rid)[:8]
+        stem = f"VulnGuard_WebScan_{slugify(num)}_{_date()}"
+        return doc, stem, stem, "webscan"
+
+    return Prepared(len(rows), build_web)
+
+
+def _prepare_docreview(rid: str, db, user: Any, options: Dict[str, Any]) -> Prepared:
+    from scanner.pdf import adapters
+
+    from api.docreview_models import Document, DocumentVersion, ReviewFinding
+    from api.routes.docreview import _compute_summary
+    version = db.query(DocumentVersion).filter(DocumentVersion.id == rid).first()
+    if not version:
+        raise HTTPException(status_code=404, detail="Version không tồn tại")
+    document = db.query(Document).filter(Document.id == version.document_id).first()
+    findings = db.query(ReviewFinding).filter(ReviewFinding.version_id == rid).all()
+
+    def build_dr():
+        doc = adapters.docreview_doc(document, version, findings, _compute_summary(findings), org=_branding_org())
+        name = getattr(document, "name", "document")
+        vn = getattr(version, "version_number", "")
+        return (doc, f"VulnGuard_DocReview_{slugify(name)}_v{slugify(vn)}_{_date()}",
+                f"VulnGuard_DocReview_{name}_v{vn}_{_date()}", "docreview")
+
+    return Prepared(len(findings), build_dr)
+
+
+# Preparers of the builtin kinds (their registry entries carry no prepare_fn).
+_BUILTIN_PREPARERS = {
+    "scan": _prepare_scan,
+    "pentest": _prepare_pentest,
+    "webscan": _prepare_webscan,
+    "docreview": _prepare_docreview,
+}
+
+
 def prepare(kind: str, rid: str, db, user: Any, options: Dict[str, Any]) -> Prepared:
     """Same existence/permission checks as the matching HTML/JSON export, plus a finding count.
 
     Raises HTTPException (404/400/403). ``build()`` is only invoked after this succeeded.
     """
-    from scanner.pdf import adapters
-
-    if kind == "scan":
-        from api.routes.report import load_report_data
-        project, scan, vulns, grouped, counts = load_report_data(db, rid)
-        branding = None
-        try:
-            from scanner import report_builder as rb
-            branding = rb.load_branding()
-        except Exception:  # noqa: BLE001
-            pass
-
-        def build_scan():
-            doc = adapters.scan_doc(project, scan, grouped, counts, branding=branding)
-            stem = f"VulnGuard_{slugify(project.name)}_Scan{int(getattr(scan, 'scan_number', 0) or 0)}_{_date()}"
-            return doc, stem, f"VulnGuard_{project.name}_Scan{getattr(scan, 'scan_number', '')}_{_date()}", "scan"
-
-        return Prepared(len(vulns), build_scan)
-
-    if kind == "pentest":
-        from api.pentest_models import Engagement, PentestFinding, PentestRun
-        from scanner.pentest import report as rp
-        run = db.query(PentestRun).filter(PentestRun.id == rid).first()
-        if not run:
-            raise HTTPException(status_code=404, detail="Run không tồn tại")
-        eng = db.query(Engagement).filter(Engagement.id == run.engagement_id).first()
-        if not eng or (eng.deleted_at is not None and not _is_admin(user)):
-            raise HTTPException(status_code=404, detail="Engagement không tồn tại")
-        include = options.get("include") or "confirmed"
-        if include not in ("confirmed", "likely", "all"):
-            raise HTTPException(status_code=422, detail="include không hợp lệ")
-        cap = rp.MAX_FINDINGS["json"]
-        try:
-            lim = options.get("limit")
-            lim = cap if lim is None else max(1, min(int(lim), cap))
-            off = max(0, int(options.get("offset") or 0))
-        except (TypeError, ValueError):
-            raise HTTPException(status_code=422, detail={"code": "pdf_invalid_options", "message": "limit/offset phải là số nguyên"})
-        n = db.query(PentestFinding).filter(PentestFinding.run_id == rid).count()
-
-        def build_pentest():
-            model = rp.build_report_model(db, rid, include=include, limit=lim, offset=off)
-            doc = adapters.pentest_doc(model, org=_branding_org())
-            stem = f"VulnGuard_Pentest_{slugify(eng.name)}_{str(rid)[:8]}_{_date()}"
-            return doc, stem, f"VulnGuard_Pentest_{eng.name}_{str(rid)[:8]}_{_date()}", "pentest"
-
-        return Prepared(min(n, lim), build_pentest)
-
-    if kind == "webscan":
-        from api.routes import webscans as ws
-        from api.webscan_models import WebFinding, WebScan
-        scan = db.query(WebScan).filter(WebScan.id == rid).first()
-        if not scan:
-            raise HTTPException(status_code=404, detail="Web scan không tồn tại")
-        rows = db.query(WebFinding).filter(WebFinding.scan_id == rid).all()
-
-        def build_web():
-            doc = adapters.webscan_doc(scan, [ws._finding_out(f) for f in rows], org=_branding_org())
-            num = getattr(scan, "scan_number", None) or str(rid)[:8]
-            stem = f"VulnGuard_WebScan_{slugify(num)}_{_date()}"
-            return doc, stem, stem, "webscan"
-
-        return Prepared(len(rows), build_web)
-
-    if kind == "docreview":
-        from api.docreview_models import Document, DocumentVersion, ReviewFinding
-        from api.routes.docreview import _compute_summary
-        version = db.query(DocumentVersion).filter(DocumentVersion.id == rid).first()
-        if not version:
-            raise HTTPException(status_code=404, detail="Version không tồn tại")
-        document = db.query(Document).filter(Document.id == version.document_id).first()
-        findings = db.query(ReviewFinding).filter(ReviewFinding.version_id == rid).all()
-
-        def build_dr():
-            doc = adapters.docreview_doc(document, version, findings, _compute_summary(findings), org=_branding_org())
-            name = getattr(document, "name", "document")
-            vn = getattr(version, "version_number", "")
-            return (doc, f"VulnGuard_DocReview_{slugify(name)}_v{slugify(vn)}_{_date()}",
-                    f"VulnGuard_DocReview_{name}_v{vn}_{_date()}", "docreview")
-
-        return Prepared(len(findings), build_dr)
-
-    raise HTTPException(status_code=404, detail="Loại báo cáo không hợp lệ")
+    entry = report_registry.get(kind)
+    if entry is None:
+        raise HTTPException(status_code=404, detail="Loại báo cáo không hợp lệ")
+    fn = entry.prepare_fn or _BUILTIN_PREPARERS[entry.kind]
+    return fn(rid, db, user, options)
 
 
 def render_pdf(kind: str, prepared: Prepared) -> Tuple[bytes, str, str]:
