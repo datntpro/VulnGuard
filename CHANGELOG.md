@@ -6,6 +6,9 @@
 - OC-6: the app loads signed plugins at start-up (none can load while no publisher key is configured): plugin API facade, routers under `/api/p/<id>/` with a role check, `VG_PLUGINS_DIR`, extension registries frozen after loading, `/api/features` additionally reports `core_version`, `plugin_api`, `nav` and `plugins`, and plugin report templates reject hardlinks and unsupported files.
 - OC-5: loader for Ed25519-signed first-party plugins (`docs/PLUGINS.md`); not called by the app yet and no key is trusted. The knowledge-base signature check shares it and now rejects small-order keys.
 
+### Fixed — IaC scan with a small time budget (#198)
+- When half of the checkov time ceiling is below `IAC_TIMEOUT_S` (with the defaults: `SCANNER_TOOL_BUDGET_S` under 660 or `IAC_TIMEOUT_MAX_S` under 600), Terraform projects are scanned in one combined pass instead of two shortened ones.
+
 ### Changed — report kind registry (OC-4)
 - PDF report kinds are now registered in `scanner/pdf/report_registry.py`, which also accepts additional kinds with their own template directory; the built-in kinds, output and errors are unchanged.
 

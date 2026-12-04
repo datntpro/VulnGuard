@@ -219,11 +219,46 @@ def test_each_pass_gets_at_least_the_base(monkeypatch, tmp_path, n_tf, other_tak
     ({"iac_timeout_s": 60}, 100, {"other": 319, "terraform": 219}),  # 518 tf: both scale with the files
     ({"iac_timeout_s": 60}, 300, {"other": 319, "terraform": 60}),   # floor
     ({}, 10_000, {"other": 559, "terraform": 300}),
-    ({"scanner_tool_budget_s": 460}, 10_000, {"other": 200, "terraform": 200}),  # never past upper
+    ({"scanner_tool_budget_s": 660}, 10_000, {"other": 300, "terraform": 300}),  # smallest split
 ])
 def test_terraform_gets_the_remainder_within_bounds(monkeypatch, tmp_path, settings, other_takes, expected):
     _tf_files(tmp_path, 518)
     assert _timed_scan(monkeypatch, tmp_path, other_takes, **settings) == expected
+
+
+@pytest.mark.parametrize("settings,expected", [
+    ({"scanner_tool_budget_s": 1200}, [(True, 400), (False, 366)]),  # two passes
+    ({"scanner_tool_budget_s": 660}, [(True, 300), (False, 366)]),   # upper 600 holds two bases
+    ({"scanner_tool_budget_s": 659}, [(False, 400)]),                # upper 599 does not
+    ({"scanner_tool_budget_s": 600}, [(False, 400)]),
+    ({"scanner_tool_budget_s": 300}, [(False, 240)]),                # never past upper
+    ({"iac_timeout_max_s": 599}, [(False, 400)]),
+])
+def test_low_budget_runs_one_combined_pass(monkeypatch, tmp_path, settings, expected):
+    """expected: (terraform skipped, timeout) per invocation; total = 300 + 0.5 * 200 = 400."""
+    _tf_files(tmp_path, 200)
+    _settings(monkeypatch, **settings)
+    monkeypatch.setattr(iac, "_clock", lambda: 1000.0 if not calls else 1034.0)
+    calls = []
+
+    async def fake(cmd, **kw):
+        calls.append((cmd, kw["timeout"]))
+        return 0, _report("terraform"), ""
+    monkeypatch.setattr(iac, "run_command", fake)
+    _scan(tmp_path)
+    assert [("terraform" in _flag_values(c, "--skip-framework"), t) for c, t in calls] == expected
+    if len(expected) == 1:  # the combined pass covers terraform; only kustomize is skipped
+        assert "--framework" not in calls[0][0]
+        assert _flag_values(calls[0][0], "--skip-framework") == ["kustomize"]
+
+
+def test_low_budget_combined_pass_timing_out_is_an_error(monkeypatch, tmp_path):
+    (tmp_path / "main.tf").write_text(_TF_BUCKET)
+    _settings(monkeypatch, scanner_tool_budget_s=600)
+    calls = _fake(monkeypatch, _TIMEOUT)
+    with pytest.raises(ScannerRunError, match="timeout"):
+        _scan(tmp_path)
+    assert len(calls) == 1
 
 
 def test_settings_defaults_and_override_reach_run_command(monkeypatch, tmp_path):
