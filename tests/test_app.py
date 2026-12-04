@@ -1,5 +1,7 @@
 from fastapi.testclient import TestClient
+
 from api.main import app
+from tests._authutil import login, make_user
 
 
 def test_health_and_auth_flow(monkeypatch):
@@ -15,6 +17,8 @@ def test_health_and_auth_flow(monkeypatch):
                                                        "setup_token": "test-setup-token"})
             assert r.status_code == 200 and r.json()["user"]["role"] == "ADMIN"
         else:
-            c.post("/api/auth/login", json={"email": "a@b.com", "password": "Longpass-123"})
+            # DB dùng chung cả phiên pytest: test khác đã tạo user đầu → tạo ADMIN riêng cho test này
+            email, _ = make_user()
+            login(c, email)
         assert c.get("/api/projects").status_code == 200
         assert "posture" in c.get("/api/dashboard/overview").json()
