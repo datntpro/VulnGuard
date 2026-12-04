@@ -116,14 +116,19 @@ _EMAIL_RE = re.compile(r"^[A-Za-z0-9._%+\-]{1,64}@[A-Za-z0-9\-]+(\.[A-Za-z0-9\-]
 
 
 def _check_owner_email(email: str, request: Request) -> Optional[str]:
-    """owner_email receives scan reports: must be well-formed, and only ADMIN may name someone else."""
+    """owner_email receives scan reports: it needs an authenticated caller, must be well-formed,
+    and only ADMIN may name someone else."""
     email = (email or "").strip()
     if not email:
         return None
+    u = getattr(request.state, "user", None)
+    if u is None:   # AUTH_ENABLED=false: no caller identity, so no recipient can be authorized
+        raise HTTPException(403, detail={
+            "code": "owner_email_requires_auth",
+            "message": "Cần bật đăng nhập (AUTH_ENABLED=true) để đặt owner_email — hãy để trống"})
     if len(email) > 200 or not _EMAIL_RE.match(email):
         raise HTTPException(422, "owner_email không hợp lệ")
-    u = getattr(request.state, "user", None)
-    if u is not None and getattr(u, "role", None) != UserRole.ADMIN \
+    if getattr(u, "role", None) != UserRole.ADMIN \
             and email.lower() != (getattr(u, "email", "") or "").lower():
         raise HTTPException(403, "Chỉ ADMIN được đặt owner_email khác email của chính mình")
     return email

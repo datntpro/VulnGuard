@@ -3,6 +3,7 @@ Secret Detection Scanners:
 - Gitleaks: Git history + filesystem (binary, fast)
 - DetectSecretsScanner: dùng Python API trực tiếp (bypass CLI filter bug)
 """
+import asyncio
 import json
 import logging
 import os
@@ -12,11 +13,17 @@ import tempfile
 from typing import List, Dict, Any
 
 from scanner.scanners.base import (ScannerRunError, BaseScanner, run_command, make_fingerprint,
-                                   classify_failed_run)
+                                   classify_failed_run, count_files_over)
 
 logger = logging.getLogger(__name__)
 
 _CFG_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "config")
+
+# gitleaks 8.18.4 (detect/directory.go) skips a file when size // 1_000_000 > this value, without
+# reporting it. _GITLEAKS_MAX_SCANNED_BYTES is the largest size it still reads.
+_GITLEAKS_MAX_TARGET_MB = 25
+_GITLEAKS_MAX_SCANNED_BYTES = (_GITLEAKS_MAX_TARGET_MB + 1) * 1_000_000 - 1
+_PRECHECK_MAX_ENTRIES = 200_000
 
 # 1.3: giảm false positive cho secret
 _TEST_PATH_RE = re.compile(
@@ -56,6 +63,10 @@ class GitleaksScanner(BaseScanner):
     async def scan(self) -> List[Dict[str, Any]]:
         findings = []
 
+        # Count the files gitleaks will skip; reported below only if the tool itself ran.
+        too_big, truncated = await asyncio.to_thread(
+            count_files_over, self.scan_path, _GITLEAKS_MAX_SCANNED_BYTES, _PRECHECK_MAX_ENTRIES)
+
         # F3: report file RIÊNG cho mỗi lần quét — tránh các scan song song/liên tiếp
         # ghi đè & đọc lẫn kết quả của nhau (trước đây dùng chung /tmp/gitleaks-report.json).
         fd, report_path = tempfile.mkstemp(prefix="gitleaks-", suffix=".json")
@@ -75,7 +86,7 @@ class GitleaksScanner(BaseScanner):
             "--config", os.path.abspath(os.path.join(_CFG_DIR, "gitleaks.toml")),
             "--gitleaks-ignore-path", td,
             "--ignore-gitleaks-allow",
-            "--max-target-megabytes", "25",
+            "--max-target-megabytes", str(_GITLEAKS_MAX_TARGET_MB),
             "--report-format", "json",
             "--report-path", report_path,
             "--no-git",
@@ -96,6 +107,13 @@ class GitleaksScanner(BaseScanner):
             # --exit-code=0: rc != 0 nghĩa là gitleaks hỏng (không phải "có secret").
             if rc != 0:
                 raise ScannerRunError(f"gitleaks thất bại (exit {rc}): {stderr[-500:]}")
+
+            if too_big:   # count only, never file names
+                self.warnings.append(
+                    f"gitleaks: {too_big} file(s) over {_GITLEAKS_MAX_TARGET_MB} MB were not scanned")
+            if truncated:
+                self.warnings.append(
+                    "gitleaks: size pre-check stopped early; large files may have been skipped")
 
             # Report file: không tồn tại hoặc rỗng khi rc=0 = không có finding;
             # có nội dung mà không parse được = hỏng.
