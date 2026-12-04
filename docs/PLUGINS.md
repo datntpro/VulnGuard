@@ -2,8 +2,8 @@
 
 VulnGuard can load **first-party plugins signed by VulnGuard**. There is no unsigned or developer mode.
 
-Status: the loader (`api/plugins/host.py`) exists, but the application does not call it yet, and no
-publisher key is configured. Nothing is loaded today.
+Status: the application runs the loader (`api/plugins/host.py`) once at start-up, but no publisher key
+is configured, so nothing is loaded today. The start-up log says so (`plugins: ...`).
 
 ## Trusted key
 
@@ -24,7 +24,7 @@ Never commit the private key.
 
 ## Layout
 
-Set `VG_PLUGINS_DIR`. Unset or empty means no plugins.
+Set `VG_PLUGINS_DIR` (environment or `.env`). Unset or empty means no plugins. Changes need a restart.
 
 ```
 $VG_PLUGINS_DIR/<id>/<version>/
@@ -79,9 +79,62 @@ Limits: manifest 64 KiB, signature 1 KiB, 2000 files, 16 MiB per file, 64 MiB pe
 6. `entry(ctx)` is called. A failure disables that plugin and undoes its registrations; the application
    still starts.
 
-`ctx` provides `id`, `version`, `root` (the verified copy), `permissions`, `register_scanner()`,
-`register_ai_provider()`, `register_report_kind()` (a `template_dir` must be inside `root`) and
-`stage(kind, id, apply)`. Registrations are applied after `entry` returns.
+`ctx` provides `id`, `version`, `root` (the verified copy) and `permissions`. Registrations are applied
+after `entry` returns, and core checks each one against the manifest, the `/api/p/<id>/` namespace and the
+verified copy; `ctx.root` is read-only. Once all plugins are loaded the scanner, AI provider, report kind,
+route and navigation registries are frozen. A `VG_PLUGINS_DIR` (or plugin directory) that is a symlink or
+world-writable is logged as a warning.
+
+## Plugin API
+
+Plugins import `api.plugins.plugin_api` (`PLUGIN_API = 1`) and pass it the `ctx` they were given:
+
+```python
+from fastapi import APIRouter
+from api.plugins import plugin_api
+
+router = APIRouter()
+
+@router.get("/ping")
+def ping():
+    return {"pong": True}
+
+def register(ctx):
+    plugin_api.register_router(ctx, router)                      # GET /api/p/sample/ping
+    plugin_api.register_nav(ctx, "sample", page="home", label="Sample")
+```
+
+| Function | Declared in `provides` as |
+|---|---|
+| `register_scanner(ctx, scan_type, cls, *, tool_name, label)` | `scanners`: `tool_name` |
+| `register_router(ctx, router, *, name=ctx.id, min_role=ANALYST, prefix=None)` | `routes`: `name` |
+| `register_nav(ctx, nav_id, *, page, label, admin_only=False)` | `nav`: `nav_id` |
+| `register_ai_provider(ctx, name, *, family_fn, client_builder, user_allowed=False)` | `ai_providers`: `name` |
+| `register_report_kind(ctx, kind, prepare_fn, template_dir=None)` | `report_kinds`: `kind` |
+
+**Routers.** A router is mounted under `/api/p/<id>/` only (`prefix` may name a path below it), behind the
+normal sign-in middleware plus a `min_role` check (`VIEWER`, `ANALYST` or `ADMIN`). A `VIEWER` can never
+call a writing method. With `AUTH_ENABLED=false` the caller counts as `ANALYST`. Only plain HTTP path
+operations are accepted: no websocket routes, mounts, nested routers or startup/shutdown handlers, and
+route paths must be relative (not starting with `/api/`).
+
+**Navigation.** `nav_id` and `page` match `[a-z0-9_-]+` and `nav_id` must not collide with a core entry.
+The web UI does not show plugin entries yet.
+
+**Report templates.** `template_dir` must be inside `ctx.root`, contain `report.typ`, hold no symlinks or
+hardlinks and, outside `fonts/`, only file types the renderer accepts.
+
+**AI providers.** A provider added by a plugin is routed by the resolver, but the paths that save AI
+configuration and credentials do not accept it yet.
+
+## `/api/features`
+
+Besides the module flags (`coworker`, `docreview`, `file_assistant`) it returns:
+
+- `core_version`, `plugin_api`
+- `nav`: the core entries, `{id, page, feature, admin_only}`
+- `plugins`: `{id, version, status, reason?, nav[]}` per plugin directory; `status` is `loaded` or
+  `disabled`, and plugin nav entries are `{id, page, label, admin_only}`
 
 ## Rollback protection
 

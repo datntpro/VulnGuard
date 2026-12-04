@@ -16,6 +16,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Dict, Optional, Tuple
 
+from .root import ALLOWED_SUFFIXES
+
 ENTRY = "report.typ"
 _KIND_RE = re.compile(r"[a-z][a-z0-9_]{0,31}")
 
@@ -33,8 +35,9 @@ _frozen = False
 
 
 def check_template_dir(template_dir: Any, plugin_root: Any) -> Path:
-    """Return the real path of ``template_dir``; raise ValueError unless it is a symlink-free
-    directory strictly inside ``plugin_root`` holding a regular ``report.typ``."""
+    """Return the real path of ``template_dir``; raise ValueError unless it is a directory strictly
+    inside ``plugin_root``, free of symlinks and hardlinks, holding a regular ``report.typ`` and
+    (outside ``fonts/``) only file types the renderer accepts."""
     given = Path(template_dir)
     if ".." in given.parts:
         raise ValueError("template_dir must not contain '..'")
@@ -42,8 +45,10 @@ def check_template_dir(template_dir: Any, plugin_root: Any) -> Path:
         root = Path(plugin_root).resolve(strict=True)
         path = given if given.is_absolute() else root / given
         # lstat every component below the plugin root, so a link is refused even if it points inside
+        # (or back to the root itself): stop on the root's own spelling, not on what a path resolves to
+        roots = (root, Path(os.path.abspath(plugin_root)))
         cur = path
-        while cur.resolve(strict=True) != root:
+        while cur not in roots:
             if cur.is_symlink():
                 raise ValueError("template_dir must not contain symlinks")
             if cur.parent == cur:
@@ -57,12 +62,20 @@ def check_template_dir(template_dir: Any, plugin_root: Any) -> Path:
             raise err
 
         for dp, dns, fns in os.walk(real, onerror=fail, followlinks=False):
+            top = Path(dp).relative_to(real).parts[:1]
             for name in dns + fns:
-                mode = os.lstat(os.path.join(dp, name)).st_mode
-                if stat.S_ISLNK(mode):
+                info = os.lstat(os.path.join(dp, name))
+                if stat.S_ISLNK(info.st_mode):
                     raise ValueError("template_dir must not contain symlinks")
-                if not (stat.S_ISDIR(mode) or stat.S_ISREG(mode)):
+                if stat.S_ISDIR(info.st_mode):
+                    continue
+                if not stat.S_ISREG(info.st_mode):
                     raise ValueError("template_dir must hold only files and directories")
+                if info.st_nlink > 1:
+                    raise ValueError("template_dir must not contain hardlinks")
+                # fonts/ is copied separately: other files there (licence texts) are left behind
+                if top != ("fonts",) and Path(name).suffix.lower() not in ALLOWED_SUFFIXES:
+                    raise ValueError("template_dir holds a file type the renderer does not accept")
         if not (real / ENTRY).is_file():
             raise ValueError(f"template_dir has no {ENTRY}")
     except (OSError, RuntimeError) as e:   # RuntimeError: symlink loop
