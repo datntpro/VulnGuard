@@ -85,11 +85,11 @@ def test_without_terraform_files_there_is_one_invocation(monkeypatch, tmp_path):
 
 def test_terraform_files_split_into_two_invocations(monkeypatch, tmp_path):
     (tmp_path / "main.tf").write_text(_TF_BUCKET)
-    calls = _fake(monkeypatch, (1, _report("terraform", "CKV_AWS_1"), ""),
-                  (1, _report("secrets", "CKV_SECRET_1"), ""))
+    calls = _fake(monkeypatch, (1, _report("secrets", "CKV_SECRET_1"), ""),
+                  (1, _report("terraform", "CKV_AWS_1"), ""))
     findings, warnings = _scan(tmp_path)
-    assert [f["rule_id"] for f in findings] == ["CKV_AWS_1", "CKV_SECRET_1"] and warnings == []
-    (a, a_kw), (b, b_kw) = calls
+    assert [f["rule_id"] for f in findings] == ["CKV_SECRET_1", "CKV_AWS_1"] and warnings == []
+    (b, b_kw), (a, a_kw) = calls  # terraform runs last
     assert _flag_values(a, "--framework") == ["terraform"]
     assert _flag_values(a, "--skip-framework") == ["kustomize"]
     assert "--framework" not in b and _flag_values(b, "--skip-framework") == ["kustomize", "terraform"]
@@ -103,7 +103,7 @@ def test_one_pass_timing_out_keeps_the_other(monkeypatch, tmp_path, slow, kept):
     (tmp_path / "main.tf").write_text(_TF_BUCKET)
     (tmp_path / "pod.yaml").write_text(_K8S_POD)
     ok = (1, _report(kept, "CKV_KEPT_1"), "")
-    _fake(monkeypatch, *((_TIMEOUT, ok) if slow == "terraform" else (ok, _TIMEOUT)))
+    _fake(monkeypatch, *((ok, _TIMEOUT) if slow == "terraform" else (_TIMEOUT, ok)))
     findings, log = _status(monkeypatch, tmp_path)
     assert [f["rule_id"] for f in findings] == ["CKV_KEPT_1"]
     assert log["status"] == "partial"
@@ -115,7 +115,7 @@ def test_one_pass_timing_out_keeps_the_other(monkeypatch, tmp_path, slow, kept):
 def test_surviving_pass_still_checks_its_expected_frameworks(monkeypatch, tmp_path):
     (tmp_path / "main.tf").write_text(_TF_BUCKET)
     (tmp_path / "pod.yaml").write_text(_K8S_POD)
-    _fake(monkeypatch, _TIMEOUT, (0, json.dumps({"passed": 0, "failed": 0, "parsing_errors": 0}), ""))
+    _fake(monkeypatch, (0, json.dumps({"passed": 0, "failed": 0, "parsing_errors": 0}), ""), _TIMEOUT)
     _, warnings = _scan(tmp_path)
     assert "checkov: no results for expected framework(s): kubernetes" in warnings
 
@@ -137,7 +137,7 @@ def test_single_pass_timing_out_is_an_error(monkeypatch, tmp_path):
 
 def test_pass_failure_other_than_timeout_is_an_error(monkeypatch, tmp_path):
     (tmp_path / "main.tf").write_text(_TF_BUCKET)
-    _fake(monkeypatch, (1, _report("terraform", "CKV_AWS_1"), ""), (2, "", "boom"))
+    _fake(monkeypatch, (1, _report("secrets", "CKV_SECRET_1"), ""), (2, "", "boom"))
     with pytest.raises(ScannerRunError):
         _scan(tmp_path)
 
@@ -153,29 +153,77 @@ def test_missing_tool_stops_after_first_invocation(monkeypatch, tmp_path):
 def test_warnings_from_both_passes_are_combined(monkeypatch, tmp_path):
     (tmp_path / "main.tf").write_text(_TF_BUCKET)
     tb = "Traceback (most recent call last):\n  File \"x.py\", line 1\n{}: runner died"
-    _fake(monkeypatch, (0, _report("terraform"), tb.format("RuntimeError")),
-          (0, _report("secrets"), tb.format("ValueError")))
+    _fake(monkeypatch, (0, _report("secrets"), tb.format("RuntimeError")),
+          (0, _report("terraform"), tb.format("ValueError")))
     _, warnings = _scan(tmp_path)
     assert warnings == ["checkov: framework crashed: RuntimeError", "checkov: framework crashed: ValueError"]
 
 
-@pytest.mark.parametrize("settings,n_tf,n_iac,expected", [
-    ({}, 0, 0, [300]),
-    ({}, 0, 100, [350]),
-    ({}, 0, 5000, [1080]),
-    ({"scanner_tool_budget_s": 600}, 0, 5000, [540]),
-    ({"iac_timeout_max_s": 400}, 0, 5000, [400]),
-    ({"iac_timeout_s": 60}, 0, 0, [60]),
-    ({"iac_timeout_per_file_s": 2.0}, 0, 100, [500]),
-    ({"iac_timeout_s": 900, "scanner_tool_budget_s": 600}, 0, 0, [540]),
-    ({}, 100, 200, [200, 200]),
-    ({}, 5000, 5000, [930, 150]),
-    ({"iac_timeout_s": 60}, 518, 518, [289, 30]),
-    ({"scanner_tool_budget_s": 160}, 10, 10, [50, 50]),
+@pytest.mark.parametrize("settings,n_iac,expected", [
+    ({}, 0, (300, 300, 1080)),
+    ({}, 100, (350, 300, 1080)),
+    ({}, 5000, (1080, 300, 1080)),
+    ({"scanner_tool_budget_s": 600}, 5000, (540, 270, 540)),
+    ({"iac_timeout_max_s": 400}, 5000, (400, 200, 400)),
+    ({"iac_timeout_s": 60}, 518, (319, 60, 1080)),
+    ({"iac_timeout_per_file_s": 2.0}, 100, (500, 300, 1080)),
+    ({"iac_timeout_s": 900, "scanner_tool_budget_s": 600}, 0, (540, 270, 540)),
+    ({"scanner_tool_budget_s": 160}, 10, (100, 50, 100)),
 ])
-def test_timeout_formula(monkeypatch, settings, n_tf, n_iac, expected):
+def test_budget_formula(monkeypatch, settings, n_iac, expected):
     _settings(monkeypatch, **settings)
-    assert iac._checkov_timeouts(n_tf, n_iac) == expected
+    assert iac._checkov_budget(n_iac) == expected
+
+
+def _timed_scan(monkeypatch, path, other_takes, **settings):
+    """Run a two-pass scan on a fake clock; returns the timeout each pass was given."""
+    _settings(monkeypatch, **settings)
+    now, timeouts = [1000.0], {}
+    monkeypatch.setattr(iac, "_clock", lambda: now[0])
+
+    async def fake(cmd, **kw):
+        label = "terraform" if "--framework" in cmd else "other"
+        timeouts[label] = kw["timeout"]
+        if label == "other":
+            took = min(other_takes, kw["timeout"])
+            now[0] += took
+            if other_takes > kw["timeout"]:
+                return _TIMEOUT
+        return 0, _report(label), ""
+    monkeypatch.setattr(iac, "run_command", fake)
+    _scan(path)
+    return timeouts
+
+
+def _tf_files(path, n):
+    for i in range(n):
+        (path / f"m{i}.tf").write_text(_TF_BUCKET)
+
+
+def test_fast_first_pass_leaves_its_unused_time_to_terraform(monkeypatch, tmp_path):
+    _tf_files(tmp_path, 200)  # total = 300 + 0.5 * 200 = 400
+    assert _timed_scan(monkeypatch, tmp_path, 34) == {"other": 400, "terraform": 366}
+
+
+@pytest.mark.parametrize("n_tf", [1, 77])
+@pytest.mark.parametrize("other_takes", [0, 100, 290, 10_000])
+def test_each_pass_gets_at_least_the_base(monkeypatch, tmp_path, n_tf, other_takes):
+    """A small or mid-size repo that fits one 300 s scan must not time out in either pass."""
+    _tf_files(tmp_path, n_tf)
+    got = _timed_scan(monkeypatch, tmp_path, other_takes)
+    assert got["other"] >= 300 and got["terraform"] >= 300
+    assert min(other_takes, got["other"]) + got["terraform"] <= 1080
+
+
+@pytest.mark.parametrize("settings,other_takes,expected", [
+    ({"iac_timeout_s": 60}, 100, {"other": 319, "terraform": 219}),  # 518 tf: both scale with the files
+    ({"iac_timeout_s": 60}, 300, {"other": 319, "terraform": 60}),   # floor
+    ({}, 10_000, {"other": 559, "terraform": 300}),
+    ({"scanner_tool_budget_s": 460}, 10_000, {"other": 200, "terraform": 200}),  # never past upper
+])
+def test_terraform_gets_the_remainder_within_bounds(monkeypatch, tmp_path, settings, other_takes, expected):
+    _tf_files(tmp_path, 518)
+    assert _timed_scan(monkeypatch, tmp_path, other_takes, **settings) == expected
 
 
 def test_settings_defaults_and_override_reach_run_command(monkeypatch, tmp_path):

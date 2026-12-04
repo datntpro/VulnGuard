@@ -57,6 +57,8 @@ _IAC_FILE_PATTERNS = ("*.tf", "*.yaml", "*.yml", "*.json", "Dockerfile*")
 _IAC_COUNT_CAP = 5000
 _KUSTOMIZE_FILES = ("kustomization.yaml", "kustomization.yml", "Kustomization")
 
+_clock = time.monotonic
+
 
 def _is_k8s_workload(text: str) -> bool:
     if "{{" in text or "apiVersion" not in text:
@@ -93,7 +95,8 @@ _FRAMEWORK_PROBES = (
 def _expected_frameworks(root: str) -> set:
     """Frameworks that must show up in checkov's output for this target. Blocking.
 
-    Stops once the byte or time budget is spent; what was not probed is not expected."""
+    Stops once the byte or time budget is spent; what was not probed is not expected. The time budget
+    is checked between files, so the last parse can run past it by a few seconds."""
     expected = set()
     deadline = time.monotonic() + _PROBE_MAX_S
     bytes_left = _PROBE_TOTAL_BYTES
@@ -130,22 +133,30 @@ def _checkov_inputs(root: str) -> Tuple[int, int, bool]:
     return n_tf, n_iac, bool(find_files(root, _KUSTOMIZE_FILES, 1)[0])
 
 
-def _checkov_timeouts(n_tf: int, n_iac: int) -> List[int]:
-    """Seconds per checkov invocation: [single] without terraform, else [terraform, other].
+def _checkov_budget(n_iac: int) -> Tuple[int, int, int]:
+    """(total, floor, upper) seconds for the checkov invocations of one scan.
 
-    The sum is base + per_file * n_iac, never above iac_timeout_max_s or the per-scanner
-    budget minus 60 s (so checkov times out before the orchestrator cancels the scanner)."""
+    total = base + per_file * n_iac within [base, upper]. upper is iac_timeout_max_s, and 60 s under
+    the per-scanner budget so checkov times out before the orchestrator cancels the scanner. floor is
+    what each of two passes is guaranteed: the base (one pass never gets less than a whole scan's
+    base), or half of upper when upper cannot hold two."""
     base = float(_setting("iac_timeout_s", 300))
     per_file = float(_setting("iac_timeout_per_file_s", 0.5))
-    upper = min(float(_setting("iac_timeout_max_s", 1080)),
-                float(_setting("scanner_tool_budget_s", 1200)) - 60)
+    upper = max(2, int(min(float(_setting("iac_timeout_max_s", 1080)),
+                           float(_setting("scanner_tool_budget_s", 1200)) - 60)))
     total = max(1, int(min(max(base + per_file * n_iac, base), upper)))
-    if not n_tf:
-        return [total]
-    # The non-terraform pass always keeps a reserve, however many terraform files there are.
-    reserve = min(base / 2, total / 2)
-    tf = max(1, int(min(per_file * n_tf + base / 2, total - reserve)))
-    return [tf, max(1, total - tf)]
+    floor = max(1, int(min(base, upper // 2)))
+    return total, floor, upper
+
+
+def _first_pass_timeout(total: int, floor: int, upper: int) -> int:
+    """The non-terraform pass may use the whole total, as long as terraform's floor still fits."""
+    return max(1, min(total, upper - floor))
+
+
+def _terraform_pass_timeout(total: int, floor: int, upper: int, elapsed: float) -> int:
+    """What the first pass left of the total, at least the floor, never past upper."""
+    return max(1, int(min(max(total - elapsed, floor), upper - elapsed)))
 
 
 class CheckovScanner(BaseScanner):
@@ -227,18 +238,24 @@ class CheckovScanner(BaseScanner):
             logger.info("checkov: target config file present and ignored")
 
         n_tf, n_iac, has_kustomize = await asyncio.to_thread(_checkov_inputs, self.scan_path)
-        timeouts = _checkov_timeouts(n_tf, n_iac)
+        total, floor, upper = _checkov_budget(n_iac)
         # With terraform files, scan them in their own invocation so that one slow half does not
         # discard the findings of the other. Without, one invocation covers everything.
+        # Terraform runs last so that it inherits the time the other pass did not use.
         if n_tf:
-            passes = [("terraform", ["--framework", "terraform"], timeouts[0]),
-                      ("other", ["--skip-framework", "terraform"], timeouts[1])]
+            passes = [("other", ["--skip-framework", "terraform"]),
+                      ("terraform", ["--framework", "terraform"])]
         else:
-            passes = [("other", [], timeouts[0])]
+            passes = [("other", [])]
 
         results_list: list = []
         timed_out: dict = {}
-        for label, framework_args, timeout in passes:
+        started = _clock()
+        for label, framework_args in passes:
+            if label == "terraform":
+                timeout = _terraform_pass_timeout(total, floor, upper, _clock() - started)
+            else:
+                timeout = _first_pass_timeout(total, floor, upper) if n_tf else total
             outcome = await self._run_pass(framework_args, timeout)
             if outcome == "missing":
                 if label != passes[0][0]:

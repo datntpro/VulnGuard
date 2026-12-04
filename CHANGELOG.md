@@ -3,7 +3,10 @@
 ## Unreleased
 
 ### Fixed — IaC scan limits (checkov, #185)
-- Projects with kustomize files are scanned (overlays are not rendered; the scan is `partial`), the checkov time budget grows with the number of IaC files (`IAC_TIMEOUT_*`) with Terraform scanned in its own pass so a timeout keeps the other pass's findings, and the framework probe is bounded.
+- Projects with kustomize files are scanned (overlays are not rendered; the scan is `partial`), the checkov time budget grows with the number of IaC files (`IAC_TIMEOUT_*`) with Terraform scanned in its own pass (second, with the time the first left unused) so a timeout keeps the other pass's findings, and the framework probe is bounded.
+
+### Changed — scanner registry (OC-2)
+- Scanners and their display labels are now registered in `scanner/registry.py`; the built-in set, order and behaviour are unchanged.
 
 ### Fixed — IaC scan completeness (checkov)
 - checkov framework runners now run sequentially, so a runner that stops unexpectedly makes the scan report an error instead of completing without its results.

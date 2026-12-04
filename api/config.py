@@ -44,7 +44,8 @@ class Settings(BaseSettings):
     # ── Giới hạn tài nguyên scanner / clone ──
     scanner_max_output_mb: int = 128      # stdout tối đa của một lệnh scanner
     scanner_tool_budget_s: int = 1200     # wall-clock tối đa cho một scanner
-    # checkov: base + per_file × số file IaC, tối đa iac_timeout_max_s và (scanner_tool_budget_s − 60)
+    # checkov: base + per_file × số file IaC; trần = iac_timeout_max_s và (scanner_tool_budget_s − 60).
+    # Có *.tf → 2 lượt, mỗi lượt ít nhất iac_timeout_s (nếu trần đủ chỗ), thời gian thừa chuyển sang lượt sau.
     iac_timeout_s: int = 300
     iac_timeout_per_file_s: float = 0.5
     iac_timeout_max_s: int = 1080
