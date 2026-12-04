@@ -23,4 +23,11 @@ jobs:
       - name: Check CLA signatures
         env:
           GITHUB_TOKEN: ${{ github.token }}
-        run: python3 -I .github/scripts/cla_check.py
+          BASE_REF: ${{ github.event.pull_request.base.ref }}
+        # The script is taken from the base ref too, so a pull request cannot change the rules it is checked by.
+        run: |
+          if ! git show "origin/$BASE_REF:.github/scripts/cla_check.py" > "$RUNNER_TEMP/cla_check.py"; then
+            echo "CLA check failed: the base branch has no CLA check script" | tee -a "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
+          python3 -I "$RUNNER_TEMP/cla_check.py"

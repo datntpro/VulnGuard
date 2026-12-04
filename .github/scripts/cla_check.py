@@ -4,6 +4,7 @@ Signatories and the allowlist always come from the base ref. The head copy of th
 only to validate a signing pull request. Anything unreadable or unexpected fails the check.
 """
 import datetime
+import http.client
 import json
 import os
 import subprocess
@@ -60,8 +61,10 @@ def _is_current(entry):
             and CLA_SHA256.get(kind) == entry.get("cla_sha256"))
 
 
-def is_covered(user, data):
-    return (any(_same_user(e, user) for e in data["allowlist"])
+def is_covered(user, data, role="author"):
+    """Allowlist entries with role "committer" (GitHub's web-flow) never cover an author."""
+    return (any(_same_user(e, user) and (role == "committer" or e.get("role") != "committer")
+                for e in data["allowlist"])
             or any(_same_user(e, user) and _is_current(e) for e in data["signatories"]))
 
 
@@ -110,7 +113,7 @@ def _commit_problems(commits, data):
             if not user or not user.get("login"):
                 problems.append(f"commit {sha}: the {role} email is not linked to a GitHub account. "
                                 "Add the email to your account or rewrite the commit.")
-            elif not is_covered(user, data):
+            elif not is_covered(user, data, role):
                 problems.append(f"commit {sha}: {role} @{user['login']} has not signed the CLA {CLA_VERSION}")
     return problems
 
@@ -200,6 +203,9 @@ def main():
             pr, _api_list(f"{path}/commits"), _api_list(f"{path}/files"), base_text, signing_texts)
     except ClaError as exc:
         errors, notes = [str(exc)], []
+    except (OSError, ValueError, http.client.HTTPException) as exc:  # HTTPError/URLError are OSError
+        status = f" {exc.code}" if hasattr(exc, "code") else ""
+        errors, notes = [f"GitHub API request failed ({type(exc).__name__}{status}); re-run the job"], []
 
     lines = ["## CLA check: " + ("failed" if errors else "passed")]
     lines += [f"- {e}" for e in errors] + [f"- note: {n}" for n in notes]

@@ -2,6 +2,11 @@
 import hashlib
 import importlib.util
 import json
+import os
+import shutil
+import subprocess
+import textwrap
+import urllib.error
 from pathlib import Path
 
 import pytest
@@ -225,3 +230,63 @@ def test_workflow_is_read_only_and_not_pull_request_target():
     assert "pull_request_target" not in code and "write" not in code and "secrets." not in code
     ci = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
     assert next(line.strip() for line in code.splitlines() if "actions/checkout@" in line).split()[-1] in ci
+
+
+def test_web_flow_is_accepted_as_committer_only():
+    assert run(commits=[commit(ALICE, WEB_FLOW)])[0] == []
+    errors, _ = run(commits=[commit(WEB_FLOW, ALICE)])
+    assert errors and all("author @web-flow" in e for e in errors)
+    assert run(author=WEB_FLOW, commits=[commit(ALICE)])[0]
+
+
+@pytest.mark.parametrize("exc, text", [
+    (urllib.error.HTTPError("u", 502, "bad", None, None), "HTTPError 502"),
+    (urllib.error.URLError("down"), "URLError"),
+    (json.JSONDecodeError("x", "", 0), "JSONDecodeError"),
+])
+def test_api_failure_writes_a_summary(tmp_path, monkeypatch, exc, text):
+    event_path = tmp_path / "event.json"
+    event_path.write_text(json.dumps({"pull_request": {"number": 7, "base": {"ref": "main"}, "head": {"sha": "h1"}}}))
+    summary = tmp_path / "summary.md"
+    for key, value in {"GITHUB_EVENT_PATH": str(event_path), "GITHUB_REPOSITORY": "o/r",
+                       "GITHUB_TOKEN": "t", "GITHUB_STEP_SUMMARY": str(summary)}.items():
+        monkeypatch.setenv(key, value)
+
+    def boom(path):
+        raise exc
+
+    monkeypatch.setattr(cla, "_git", lambda *a: sigs())
+    monkeypatch.setattr(cla, "_api", boom)
+    assert cla.main() == 1
+    assert f"GitHub API request failed ({text})" in summary.read_text()
+
+
+@pytest.mark.skipif(not (shutil.which("bash") and shutil.which("git")) or os.name == "nt", reason="needs bash and git")
+@pytest.mark.parametrize("on_base", [True, False])
+def test_workflow_runs_the_script_from_the_base_ref(tmp_path, on_base):
+    workflow = (ROOT / ".github/workflows/cla.yml").read_text(encoding="utf-8")
+    step = textwrap.dedent(workflow.split("        run: |\n", 1)[1])
+    repo = tmp_path / "repo"
+    script = repo / ".github/scripts/cla_check.py"
+    script.parent.mkdir(parents=True)
+
+    def git(*args):
+        subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false",
+                        "-c", "core.hooksPath=/dev/null", *args], cwd=repo, check=True, capture_output=True)
+
+    git("init", "-q")
+    if on_base:
+        script.write_text("print('base script')\n")
+        git("add", "-A")
+    git("commit", "-q", "--allow-empty", "-m", "base")
+    git("update-ref", "refs/remotes/origin/main", "HEAD")
+    script.write_text("print('head script')\n")  # what the pull request checkout holds
+    env = {**os.environ, "BASE_REF": "main", "RUNNER_TEMP": str(tmp_path),
+           "GITHUB_STEP_SUMMARY": str(tmp_path / "summary.md")}
+    proc = subprocess.run(["bash", "-e", "-c", step], cwd=repo, env=env, capture_output=True, text=True)
+    assert "head script" not in proc.stdout
+    if on_base:
+        assert (proc.returncode, proc.stdout) == (0, "base script\n")
+    else:
+        assert proc.returncode == 1
+        assert "no CLA check script" in (tmp_path / "summary.md").read_text()
