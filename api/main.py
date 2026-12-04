@@ -308,14 +308,15 @@ async def _run_oob_self_check():
         try:
             col = oob.collector_from_settings()
         except oob.OobConfigError:
-            log.warning("pentest OOB self-check: %s", "config_invalid")
+            log.warning("pentest OOB self-check: %s", oob.record_self_check("config_invalid"))
             return
         if col is None:
             return
         code, _ = await col.self_check()
-        (log.info if code == "ok" else log.warning)("pentest OOB self-check: %s", code)
+        (log.info if code == "ok" else log.warning)("pentest OOB self-check: %s", oob.record_self_check(code))
     except Exception as e:
         log.warning("pentest OOB self-check: error (%s)", type(e).__name__)
+        oob.record_self_check("error")
 
 
 @app.on_event("startup")

@@ -7,9 +7,11 @@ import os
 import socket
 import struct
 import sys
+import time
 import types
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from urllib.parse import quote
 
 import pytest
 
@@ -420,6 +422,65 @@ def test_addon_expired_policy_denies_everything(tmp_path):
     f = Flow("http", "inscope.lab", 80)
     a.requestheaders(f)
     assert f.response.status_code == 403
+
+
+# ───────────── #197: write tag của callback OOB không vào log gateway ─────────────
+def _oob_callback():
+    from scanner.pentest import oob
+    token = oob.new_token()
+    tag = oob.write_tag("k" * 32, token)
+    return tag, f"http://oob.lab:8081/{tag}/{token}"
+
+
+def test_events_stderr_masks_write_tag_but_event_is_unchanged(capsys):
+    tag, cb = _oob_callback()
+    probe = f"http://inscope.lab/fetch?url={quote(cb, safe='')}"
+    ev = Events("e1")
+    ev.emit("http", url=probe, method="GET")
+    ev.emit("egress_redirect_oos", url=cb, location=cb.replace(tag, tag.upper()))
+    ev.emit("nft_error", error=ValueError(cb))     # giá trị không phải str (default=str)
+    err = capsys.readouterr().err
+    assert tag.lower() not in err.lower() and err.count("<write_tag>") == 4
+    assert [json.loads(line)["kind"] for line in err.splitlines()] == ["http", "egress_redirect_oos", "nft_error"]
+    assert ev.recent[0]["url"] == probe and ev.recent[1]["url"] == cb     # sự kiện giữ nguyên
+
+
+@pytest.mark.parametrize("keep", [6, 20, 36])
+def test_events_stderr_masks_a_truncated_write_tag(capsys, keep):
+    tag, cb = _oob_callback()
+    Events("e1").emit("egress_redirect_oos", location=cb[:cb.index(tag) + keep])
+    err = capsys.readouterr().err
+    assert tag[:6] not in err and "<write_tag>" in err
+
+
+def test_events_ingest_gets_the_full_url_and_ingest_error_is_masked(capsys):
+    import threading
+    tag, cb = _oob_callback()
+    got, done = [], threading.Event()
+
+    def opener(req, timeout=0):
+        got.append(json.loads(req.data))
+        done.set()
+        raise OSError("x" * 150 + " " + cb)       # lỗi mang URL, tag nằm vắt qua mốc cắt 200
+
+    Events("e1", url="http://api/ingest", token="tok", opener=opener).emit("http", url=cb)
+    assert done.wait(5)
+    assert got[0]["events"][0]["url"] == cb
+    err, deadline = capsys.readouterr().err, time.monotonic() + 5
+    while "ingest_error" not in err and time.monotonic() < deadline:
+        time.sleep(0.02)
+        err += capsys.readouterr().err
+    assert "ingest_error" in err and "vgw1-" not in err
+
+
+def test_gateway_mask_matches_api_scrub():
+    from scanner.pentest import oob
+    from vg_egw import mask
+    assert (mask._TAG_RE.pattern, mask._TAG_RE.flags) == (oob._TAG_RE.pattern, oob._TAG_RE.flags)
+    assert mask.TAG_PLACEHOLDER == oob.TAG_PLACEHOLDER
+    tag, cb = _oob_callback()
+    for text in (cb, cb.upper(), quote(quote(cb, safe=""), safe=""), f"a {tag}{tag} b", "không có tag vgw1- ở đây"):
+        assert mask.scrub(text) == oob.scrub(text)
 
 
 def test_gateway_sign_matches_api_sign():
