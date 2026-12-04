@@ -7,6 +7,7 @@ hoặc trực tiếp:  python3 scripts/setup.py
   python3 scripts/setup.py                      # tương tác: chọn Docker/Native + công cụ
   python3 scripts/setup.py --tools sast,sca,web --no-run
   python3 scripts/setup.py --check              # kiểm tra công cụ đã cài
+  python3 scripts/setup.py --nuclei-templates   # chỉ cài/làm mới nuclei-templates đã pin
   python3 scripts/setup.py --docker             # dùng Docker Compose (mọi OS)
 """
 import argparse
@@ -111,6 +112,16 @@ SECLISTS_TAG = "2026.2"
 SECLISTS_COMMIT = "145f1f45ba7bc5fd6b3966d3a79bf95654deb20e"
 SECLISTS_DIR = "/usr/share/seclists"
 
+# nuclei-templates: pin theo COMMIT (cùng commit với docker/pentest-runner) + sha256 của archive.
+# GitHub không phát hành checksum cho archive: sha256 do dự án ghi lại sau khi đối chiếu cây file trong
+# archive trùng cây git của commit. Archive đổi → sai sha256 → không cài. Đổi bản: sửa 3 giá trị này,
+# ARG NUCLEI_TEMPLATES_* trong api/Dockerfile và NUCLEI_TEMPLATES_COMMIT trong docker/pentest-runner.
+NUCLEI_TEMPLATES_VERSION = "10.5.2"
+NUCLEI_TEMPLATES_COMMIT = "5442582a875f96887bfe403c6de562de460897e7"
+NUCLEI_TEMPLATES_SHA256 = "bf1fc3c85b5009f215157ad91811d4f186ffa68e4b816ffb32806f7f39483143"
+NUCLEI_TEMPLATES_URL = f"https://github.com/projectdiscovery/nuclei-templates/archive/{NUCLEI_TEMPLATES_COMMIT}.tar.gz"
+_TEMPLATES_MARKER = ".vulnguard-pin"
+
 GROUPS = [
     ("sast", "SAST — quét source code (semgrep*, bandit)"),
     ("sca", "SCA — quét thư viện/CVE (trivy, pip-audit)"),
@@ -178,11 +189,104 @@ def sys_install(*pkgs) -> bool:
     return False
 
 
-def pip_install(*pkgs):
-    ok = run([venv_python(), "-m", "pip", "install", "-q", *pkgs],
-             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    g(f"  ✓ {' '.join(pkgs)}") if ok else y(f"  ⚠ pip {' '.join(pkgs)} lỗi")
+def pip_install(tool) -> bool:
+    """Cài một scanner Python từ lockfile có hash vào venv RIÊNG (.venv/tools/<tool>), rồi đưa lệnh
+    vào .venv/bin. Venv riêng: các scanner không chia sẻ dependency với app hay với nhau (N-4)."""
+    lock = ROOT / "scripts" / f"tool-requirements-{tool}.txt"
+    sub = "Scripts" if IS_WIN else "bin"
+    vdir = ROOT / ".venv" / "tools" / tool
+    vpy = vdir / sub / ("python.exe" if IS_WIN else "python")
+    quiet = {"stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL}
+    ok = ((vpy.exists() or run([venv_python(), "-m", "venv", str(vdir)], **quiet))
+          and run([str(vpy), "-m", "pip", "install", "-q", "--require-hashes", "-r", str(lock)], **quiet)
+          and _expose(tool, vdir / sub, ROOT / ".venv" / sub))
+    g(f"  ✓ {tool}") if ok else y(f"  ⚠ pip {tool} lỗi")
     return ok
+
+
+def _expose(tool, src_dir: Path, bin_path: Path) -> bool:
+    """Đưa lệnh của venv riêng ra thư mục bin của app (nằm trong PATH của run.sh / run.ps1)."""
+    try:
+        if not IS_WIN:
+            link = bin_path / tool
+            link.unlink(missing_ok=True)
+            link.symlink_to(src_dir / tool)
+            return (src_dir / tool).exists()
+        found = False
+        for ext in (".exe", ".cmd"):
+            src = src_dir / (tool + ext)
+            if not src.exists():
+                continue
+            if ext == ".exe":   # launcher của pip nhúng đường dẫn python tuyệt đối → chép được
+                shutil.copy2(src, bin_path / src.name)
+            else:
+                (bin_path / src.name).write_text(f'@call "{src}" %*\n', encoding="utf-8")
+            found = True
+        return found
+    except OSError:
+        return False
+
+
+def _nuclei_config_dir() -> Path:
+    """Thư mục cấu hình của nuclei (nơi nó đọc .nuclei-ignore)."""
+    if os.environ.get("NUCLEI_CONFIG_DIR"):
+        return Path(os.environ["NUCLEI_CONFIG_DIR"])
+    if IS_WIN:
+        base = Path(os.environ.get("APPDATA") or Path.home() / "AppData" / "Roaming")
+    elif IS_MAC:
+        base = Path.home() / "Library" / "Application Support"
+    else:
+        base = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config")
+    return base / "nuclei"
+
+
+def install_nuclei_templates(dest: Path = None) -> bool:
+    """Tải nuclei-templates đã pin, kiểm sha256 rồi đặt vào ~/nuclei-templates (mặc định của nuclei).
+    Không đụng vào thư mục template do người dùng tự quản (không có dấu pin của VulnGuard)."""
+    dest = dest or Path.home() / "nuclei-templates"
+    marker = dest / _TEMPLATES_MARKER
+    if dest.exists():
+        if not marker.is_file():
+            y(f"  ⚠ nuclei-templates: {dest} đã có sẵn (không do VulnGuard cài) — giữ nguyên. "
+              "Muốn dùng bản pin: đổi tên thư mục đó rồi chạy lại.")
+            return False
+        if marker.read_text(encoding="utf-8").strip() == NUCLEI_TEMPLATES_COMMIT:
+            g(f"  ✓ nuclei-templates {NUCLEI_TEMPLATES_VERSION}")
+            return True
+    try:
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=dest.parent) as td:
+            arc, stage = Path(td) / "t.tgz", Path(td) / "templates"
+            if not fetch_verified(NUCLEI_TEMPLATES_URL, NUCLEI_TEMPLATES_SHA256, arc):
+                return False
+            stage.mkdir()
+            with tarfile.open(arc) as t:
+                members = t.getmembers()
+                if any(_unsafe_member(i.name) or not (i.isfile() or i.isdir()) for i in members):
+                    raise ValueError("Archive chứa mục không an toàn")
+                for info in members:
+                    parts = info.name.split("/")[1:]   # bỏ thư mục gốc nuclei-templates-<commit>/
+                    if not info.isfile() or not parts:
+                        continue
+                    if parts[0].startswith(".") and parts != [".nuclei-ignore"]:
+                        continue                       # .github, .review-bot… không phải template
+                    target = stage.joinpath(*parts)
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    with t.extractfile(info) as src, open(target, "wb") as dst:
+                        shutil.copyfileobj(src, dst)
+            # Danh sách loại trừ mặc định (dos, fuzz…): nuclei đọc từ thư mục cấu hình, không từ template.
+            config = _nuclei_config_dir()
+            config.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(stage / ".nuclei-ignore", config / ".nuclei-ignore")
+            (stage / _TEMPLATES_MARKER).write_text(NUCLEI_TEMPLATES_COMMIT + "\n", encoding="utf-8")
+            if dest.exists():
+                shutil.rmtree(dest)
+            stage.rename(dest)
+    except Exception as e:
+        y(f"  ⚠ nuclei-templates: cài thất bại ({type(e).__name__}: {e})")
+        return False
+    g(f"  ✓ nuclei-templates {NUCLEI_TEMPLATES_VERSION}")
+    return True
 
 
 def fetch_verified(url: str, sha256: str, dest: Path) -> bool:
@@ -355,7 +459,7 @@ def install_group(key):
             else:
                 y("  ⚠ trivy — cài thủ công (github.com/aquasecurity/trivy)")
     elif key == "secrets":
-        pip_install("detect-secrets")
+        # detect-secrets nằm trong lockfile của app (api/requirements.txt) — ensure_venv đã cài.
         if not has("gitleaks"):
             y("  ⚠ gitleaks — tải binary tại github.com/gitleaks/gitleaks/releases") if not sys_install("gitleaks") else g("  ✓ gitleaks")
     elif key == "iac":
@@ -374,8 +478,7 @@ def install_group(key):
                 continue
             g(f"  ✓ {t}") if download_bin(t) else y(f"  ⚠ {t} — github.com/projectdiscovery/{t}/releases")
         if has("nuclei"):
-            subprocess.run([shutil.which("nuclei") or "nuclei", "-update-templates", "-silent"],
-                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            install_nuclei_templates()
     elif key == "pentest":
         for t in ("nmap", "sqlmap"):
             if not has(t):
@@ -428,11 +531,9 @@ def ensure_venv():
     if not Path(".venv").exists():
         g("Tạo virtualenv + cài API dependencies…")
         run([sys.executable, "-m", "venv", ".venv"])
-        run([venv_python(), "-m", "pip", "install", "-q", "--upgrade", "pip"],
-            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    ok = run([venv_python(), "-m", "pip", "install", "-q", "-r", "api/requirements.txt"],
+    ok = run([venv_python(), "-m", "pip", "install", "-q", "--require-hashes", "-r", "api/requirements.txt"],
              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    g("✓ Python dependencies") if ok else y("⚠ Lỗi cài deps — chạy: " + venv_python() + " -m pip install -r api/requirements.txt")
+    g("✓ Python dependencies") if ok else y("⚠ Lỗi cài deps — chạy: " + venv_python() + " -m pip install --require-hashes -r api/requirements.txt")
 
 
 def set_env():
@@ -494,8 +595,12 @@ def main():
     ap.add_argument("--docker", action="store_true")
     ap.add_argument("--admin-email", default=None)
     ap.add_argument("--skip-admin", action="store_true")
+    ap.add_argument("--nuclei-templates", action="store_true", help="chỉ cài nuclei-templates đã pin")
     a = ap.parse_args()
     interactive = a.tools is None and a.mode is None and not a.docker
+
+    if a.nuclei_templates:
+        sys.exit(0 if install_nuclei_templates() else 1)
 
     if a.check:
         check_tools()

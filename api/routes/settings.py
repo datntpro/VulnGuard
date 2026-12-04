@@ -69,7 +69,7 @@ TOOL_REGISTRY = [
         "description": "Multi-ecosystem SCA + IaC + Container scanner — npm, Maven, pip, Go modules, Terraform, K8s...",
         "scan_type": "SCA / IAC / CONTAINER",
         "check_cmd": ["trivy", "--version"],
-        "install_hint": "curl -sfL https://raw.githubusercontent.com/aquasecurity/trivy/main/contrib/install.sh | sh",
+        "install_hint": "python3 scripts/setup.py --mode native --tools sca --no-run --skip-admin  (hoặc github.com/aquasecurity/trivy/releases)",
         "icon": "🔒",
     },
     {
@@ -126,7 +126,7 @@ TOOL_REGISTRY = [
         "description": "Container + filesystem vulnerability scanner (Anchore) — quét CVEs trong images và dependencies.",
         "scan_type": "CONTAINER",
         "check_cmd": ["grype", "version"],
-        "install_hint": "curl -sSfL https://raw.githubusercontent.com/anchore/grype/main/install.sh | sh",
+        "install_hint": "python3 scripts/setup.py --mode native --tools container --no-run --skip-admin  (hoặc github.com/anchore/grype/releases)",
         "icon": "🐋",
     },
     # DAST / Web

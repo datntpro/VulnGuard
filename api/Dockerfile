@@ -58,7 +58,7 @@ RUN set -eu; \
     echo "${SUM}  /usr/local/bin/hadolint" | sha256sum -c -; \
     chmod +x /usr/local/bin/hadolint
 
-# 4. Grype — release tarball + sha256 (trước đây: curl main/install.sh | sh, không pin, không kiểm)
+# 4. Grype — release tarball + sha256 (trước đây: script cài từ nhánh main, không pin, không kiểm)
 ARG GRYPE_VERSION=0.122.1
 ARG GRYPE_SHA256_AMD64=f1ba7e2917ee1395618de20a98da0aa7c0fb1788927797651047c50502a37538
 ARG GRYPE_SHA256_ARM64=819e5be3d9516432fedb7b6b56df7306c3a16607606dfc05826eefbb00e471da
@@ -83,7 +83,7 @@ RUN set -eu; \
     [ -x /usr/local/bin/katana ] || echo "⚠ Katana install failed/unverified — skipping (chỉ ảnh hưởng tính năng Domain Sitemap)"
 
 # 6. Nuclei — web vulnerability scanner (template-based). TUỲ CHỌN.
-#    Template tải sẵn lúc build để chạy được offline.
+#    Template (bản pin, cuối file) tải sẵn lúc build để chạy được offline.
 ARG NUCLEI_VERSION=3.4.7
 ARG NUCLEI_SHA256_AMD64=1eb0c78ab15c1a271ae4cc86c5d08cb386cda89e69ecb0cd1a4356da8abdf0dd
 ARG NUCLEI_SHA256_ARM64=5b46e7bde6b79a5bf0697d002139630e9f7f34dcb3ab95fc7cb980983d9cdb89
@@ -92,8 +92,7 @@ RUN set -eu; \
     curl -fsSL "https://github.com/projectdiscovery/nuclei/releases/download/v${NUCLEI_VERSION}/nuclei_${NUCLEI_VERSION}_linux_${A}.zip" -o /tmp/nuclei.zip \
     && echo "${SUM}  /tmp/nuclei.zip" | sha256sum -c - \
     && unzip -p /tmp/nuclei.zip nuclei > /usr/local/bin/nuclei \
-    && chmod +x /usr/local/bin/nuclei \
-    && (nuclei -update-templates -silent || echo "⚠ Không tải được nuclei-templates lúc build — sẽ tải khi chạy lần đầu"); \
+    && chmod +x /usr/local/bin/nuclei; \
     rm -f /tmp/nuclei.zip; \
     [ -x /usr/local/bin/nuclei ] || echo "⚠ Nuclei install failed/unverified — skipping (chỉ ảnh hưởng tính năng Web Scan)"
 
@@ -183,12 +182,34 @@ RUN chmod 0755 /usr/local/bin/docker-entrypoint.sh
 RUN mkdir -p /app/storage/db /app/storage/reports /app/storage/.trivy-cache \
     && chown -R appuser:appuser /app /home/appuser
 
+# nuclei-templates: archive theo COMMIT + sha256 (cùng giá trị scripts/setup.py và docker/pentest-runner).
+# TUỲ CHỌN: tải/kiểm lỗi → cảnh báo, không cài. Phải là thư mục thật ở $HOME/nuclei-templates (mặc định
+# của nuclei, không theo symlink); .nuclei-ignore đặt vào thư mục cấu hình. Không tự cập nhật (-duc).
+ARG NUCLEI_TEMPLATES_VERSION=10.5.2
+ARG NUCLEI_TEMPLATES_COMMIT=5442582a875f96887bfe403c6de562de460897e7
+ARG NUCLEI_TEMPLATES_SHA256=bf1fc3c85b5009f215157ad91811d4f186ffa68e4b816ffb32806f7f39483143
+RUN set -eu; \
+    if curl -fsSL "https://github.com/projectdiscovery/nuclei-templates/archive/${NUCLEI_TEMPLATES_COMMIT}.tar.gz" -o /tmp/templates.tgz \
+       && echo "${NUCLEI_TEMPLATES_SHA256}  /tmp/templates.tgz" | sha256sum -c -; then \
+        T=/home/appuser/nuclei-templates; C=/home/appuser/.config/nuclei; mkdir -p "$T" "$C"; \
+        tar -xzf /tmp/templates.tgz -C "$T" --strip-components=1 --no-same-owner; \
+        cp "$T/.nuclei-ignore" "$C/.nuclei-ignore"; \
+        rm -rf "$T"/.[!.]*; \
+        chown -R appuser:appuser "$T" /home/appuser/.config; \
+    else \
+        echo "⚠ nuclei-templates ${NUCLEI_TEMPLATES_VERSION} download failed/unverified — skipping (Web Scan sẽ không có template)"; \
+    fi; \
+    rm -f /tmp/templates.tgz
+
 USER appuser
 
 # PDF (Typst) self-test: build FAIL nếu wheel typst/font/worker/sandbox hỏng (amd64 + arm64).
 # Render 1 trang tiếng Việt trong worker đã siết, kiểm font nhúng và chặn @preview (không mạng).
 # Không dùng `python -I`: -I bỏ cwd khỏi sys.path nên không import được scanner.* (WORKDIR=/app).
 RUN python -m scanner.pdf.selftest
+
+# Ghi vào log build số template mà nuclei nạp được bằng đúng user chạy app (0 = tải template đã bị bỏ qua).
+RUN if [ -x /usr/local/bin/nuclei ]; then echo "nuclei templates loaded: $(nuclei -duc -tl 2>/dev/null | grep -c '\.yaml')"; fi
 
 EXPOSE 8080
 

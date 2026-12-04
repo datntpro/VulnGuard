@@ -1,0 +1,4 @@
+# Tool pins for the Security workflow self-scan.
+bandit==1.9.4
+semgrep==1.187.0
+pip-audit==2.10.1
