@@ -139,7 +139,9 @@ def _checkov_budget(n_iac: int) -> Tuple[int, int, int]:
     total = base + per_file * n_iac within [base, upper]. upper is iac_timeout_max_s, and 60 s under
     the per-scanner budget so checkov times out before the orchestrator cancels the scanner. floor is
     what each of two passes is guaranteed: the base (one pass never gets less than a whole scan's
-    base), or half of upper when upper cannot hold two."""
+    base). When upper cannot hold two bases (upper // 2 < base; with the default base,
+    scanner_tool_budget_s < 660 or iac_timeout_max_s < 600) the scan is not split: one combined
+    invocation, terraform included, gets total (so at least the base, or upper if that is lower)."""
     base = float(_setting("iac_timeout_s", 300))
     per_file = float(_setting("iac_timeout_per_file_s", 0.5))
     upper = max(2, int(min(float(_setting("iac_timeout_max_s", 1080)),
@@ -147,6 +149,11 @@ def _checkov_budget(n_iac: int) -> Tuple[int, int, int]:
     total = max(1, int(min(max(base + per_file * n_iac, base), upper)))
     floor = max(1, int(min(base, upper // 2)))
     return total, floor, upper
+
+
+def _two_passes_fit(upper: int) -> bool:
+    """Whether upper holds two passes of at least the base each."""
+    return upper // 2 >= float(_setting("iac_timeout_s", 300))
 
 
 def _first_pass_timeout(total: int, floor: int, upper: int) -> int:
@@ -240,9 +247,11 @@ class CheckovScanner(BaseScanner):
         n_tf, n_iac, has_kustomize = await asyncio.to_thread(_checkov_inputs, self.scan_path)
         total, floor, upper = _checkov_budget(n_iac)
         # With terraform files, scan them in their own invocation so that one slow half does not
-        # discard the findings of the other. Without, one invocation covers everything.
+        # discard the findings of the other. Without, or when the budget is too small to give each
+        # half the base, one invocation covers everything.
         # Terraform runs last so that it inherits the time the other pass did not use.
-        if n_tf:
+        split = bool(n_tf) and _two_passes_fit(upper)
+        if split:
             passes = [("other", ["--skip-framework", "terraform"]),
                       ("terraform", ["--framework", "terraform"])]
         else:
@@ -255,7 +264,7 @@ class CheckovScanner(BaseScanner):
             if label == "terraform":
                 timeout = _terraform_pass_timeout(total, floor, upper, _clock() - started)
             else:
-                timeout = _first_pass_timeout(total, floor, upper) if n_tf else total
+                timeout = _first_pass_timeout(total, floor, upper) if split else total
             outcome = await self._run_pass(framework_args, timeout)
             if outcome == "missing":
                 if label != passes[0][0]:
