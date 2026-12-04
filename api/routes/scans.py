@@ -47,7 +47,8 @@ def _compute_summary(vulns: List[Vulnerability]) -> dict:
 
 async def _run_scan_background(scan_id: str, scan_path: str, scan_types: list, run_ai: bool):
     """Chạy scan trong background với live progress updates."""
-    from scanner.orchestrator import Orchestrator, TOOL_LABELS
+    from scanner.orchestrator import Orchestrator
+    from scanner.registry import tool_label
 
     db = SessionLocal()
     completed_tools = {}  # tool_name -> log dict
@@ -109,7 +110,7 @@ async def _run_scan_background(scan_id: str, scan_path: str, scan_types: list, r
                 "count": count,
                 "duration_s": round(duration, 1),
                 "error": error or None,
-                "label": TOOL_LABELS.get(tool_name, tool_name),
+                "label": tool_label(tool_name),
             }
 
             # Lấy scan từ DB mới để tránh stale state
@@ -134,7 +135,7 @@ async def _run_scan_background(scan_id: str, scan_path: str, scan_types: list, r
                         "status": "error" if error else "done",
                         "count": count,
                         "duration_s": round(duration, 1),
-                        "label": TOOL_LABELS.get(tool_name, tool_name),
+                        "label": tool_label(tool_name),
                     }
 
                 done_count = sum(

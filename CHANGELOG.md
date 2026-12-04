@@ -7,6 +7,9 @@
 - The API checks the collector at start-up and before each SSRF validation; a mismatch is reported as `pentest OOB self-check: <code>` and the validator returns `inconclusive` without target traffic.
 - Callback tags are masked in the injection-signal and tool-error log lines.
 
+### Changed — scanner registry (OC-2)
+- Scanners and their display labels are now registered in `scanner/registry.py`; the built-in set, order and behaviour are unchanged.
+
 ### Fixed — IaC scan completeness (checkov)
 - checkov framework runners now run sequentially, so a runner that stops unexpectedly makes the scan report an error instead of completing without its results.
 - The scan is marked `partial` when a framework expected from the target files (Terraform, Kubernetes, Dockerfile) has no results.
