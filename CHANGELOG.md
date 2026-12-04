@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+### Fixed — admin-only navigation and server logs (#178)
+- The Co-work and File Assistant menu items show only to a signed-in ADMIN (and when the module is enabled); File Assistant server logs record a redacted, single-line error summary.
+
 ### Security — scanner follow-ups (#172)
 - Setting `owner_email` on an SCM repo now requires sign-in; SCM repos are now cloned under the app storage directory (`storage/scm_work`), and path scans reject any directory that is inside or contains the storage directory or SCM clones; the gitleaks result is `partial` when files over its size limit are skipped.
 

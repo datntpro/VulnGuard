@@ -8,6 +8,9 @@ import logging
 from typing import Optional, Tuple
 from pathlib import Path
 
+from api.services.log_safety import safe_exc
+from scanner.cloud_ai import redact_text_basic
+
 logger = logging.getLogger(__name__)
 
 # File size limits
@@ -140,7 +143,7 @@ async def extract_text_from_file(file_path: str) -> Tuple[str, int]:
             raise ValueError(f"Extraction not implemented for: {file_type}")
 
     except Exception as e:
-        logger.error(f"Failed to extract {file_path}: {e}")
+        logger.error("Failed to extract %s: %s", redact_text_basic(file_path), safe_exc(e))
         raise
 
 
@@ -153,7 +156,7 @@ async def _extract_text_file(file_path: str) -> Tuple[str, int]:
         lines = content.split('\n')
         return content, len(lines)
     except Exception as e:
-        logger.error(f"Failed to read text file {file_path}: {e}")
+        logger.error("Failed to read text file %s: %s", redact_text_basic(file_path), safe_exc(e))
         raise
 
 
@@ -178,7 +181,7 @@ async def _extract_pdf(file_path: str) -> Tuple[str, int]:
     except ImportError:
         raise Exception("Chưa cài thư viện đọc PDF. Cài: pip install pypdf")
     except Exception as e:
-        logger.error(f"Failed to extract PDF {file_path}: {e}")
+        logger.error("Failed to extract PDF %s: %s", redact_text_basic(file_path), safe_exc(e))
         raise
 
 
@@ -217,7 +220,7 @@ def extract_images_from_file(file_path: str, max_images: int = 10) -> list:
                 if len(images) >= max_images:
                     break
     except Exception as e:
-        logger.warning(f"Không trích được ảnh từ {file_path}: {e}")
+        logger.warning("Không trích được ảnh từ %s: %s", redact_text_basic(file_path), safe_exc(e))
     return images[:max_images]
 
 
@@ -236,7 +239,7 @@ async def _extract_docx(file_path: str) -> Tuple[str, int]:
     except ImportError:
         raise Exception("python-docx not installed. Install with: pip install python-docx")
     except Exception as e:
-        logger.error(f"Failed to extract DOCX {file_path}: {e}")
+        logger.error("Failed to extract DOCX %s: %s", redact_text_basic(file_path), safe_exc(e))
         raise
 
 
