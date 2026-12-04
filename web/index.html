@@ -1920,6 +1920,7 @@
 
 <div class="toast-stack" id="toast-stack" aria-live="polite"></div>
 
+<script src="/static/nav-registry.js"></script>
 <script>
 const API = '';  // Same origin
 let currentProjectId = null;
@@ -1935,22 +1936,15 @@ let docReviewPollInterval = null;
 let docTypesCache = null;
 
 // ─── Navigation ───────────────────────────────────────────────
-// Mục chỉ ADMIN đã đăng nhập dùng được (server trả 403 cả khi auth tắt) — ẩn sẵn trong HTML
-const ADMIN_NAV = ['nav-coworker', 'nav-fileassistant'];
-const disabledNav = new Set();   // module bị tắt bằng feature flag
+// Danh sách mục, cờ tính năng và quyền hiển thị: web/nav-registry.js (VGNav)
 // KHÔNG dùng canAdmin(): hàm đó trả true khi auth tắt
 function isSignedInAdmin() { return currentUser?.role === 'ADMIN'; }
-// Gọi từ cả renderUserChip() lẫn applyFeatureFlags() — hai luồng async, thứ tự không cố định
-function applyRoleNav() {
-  for (const id of ADMIN_NAV) {
-    const el = document.getElementById(id);
-    if (el) el.style.display = isSignedInAdmin() && !disabledNav.has(id) ? '' : 'none';
-  }
-}
+// Gọi từ renderUserChip(); applyFeatureFlags() tự áp quyền — hai luồng async, thứ tự không cố định
+function applyRoleNav() { VGNav.applyRole(isSignedInAdmin()); }
 
 function navigate(page) {
   if (page !== 'pentest-engagement' && typeof ptState !== 'undefined') ptState.proxySecret = null;   // token proxy chỉ hiện một lần
-  if (ADMIN_NAV.includes('nav-' + page) && (!isSignedInAdmin() || disabledNav.has('nav-' + page))) page = 'dashboard';
+  if (VGNav.isBlocked(page, isSignedInAdmin())) page = 'dashboard';
   document.querySelectorAll('.page').forEach(p => p.classList.remove('active', 'vg-enter'));
   document.querySelectorAll('.nav-item').forEach(n => n.classList.remove('active'));
   const pageEl = document.getElementById('page-' + page);
@@ -7017,11 +7011,7 @@ async function applyFeatureFlags() {
   try {
     const f = await fetch('/api/features').then(r => r.ok ? r.json() : null);
     if (!f) return;
-    const map = { docreview: 'nav-docreview', coworker: 'nav-coworker', file_assistant: 'nav-fileassistant' };
-    for (const [key, navId] of Object.entries(map)) {
-      if (f[key] === false) { disabledNav.add(navId); const el = document.getElementById(navId); if (el) el.style.display = 'none'; }
-    }
-    applyRoleNav();
+    VGNav.applyFeatures(f, isSignedInAdmin());
   } catch {}
 }
 
