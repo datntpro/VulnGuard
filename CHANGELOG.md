@@ -5,6 +5,17 @@
 ### Security — scanner follow-ups (#172)
 - Setting `owner_email` on an SCM repo now requires sign-in; SCM repos are now cloned under the app storage directory (`storage/scm_work`), and path scans reject any directory that is inside or contains the storage directory or SCM clones; the gitleaks result is `partial` when files over its size limit are skipped.
 
+### Security — OOB collector write key (#179)
+- **Operator action** if `PENTEST_OOB_WRITE_KEY` was set on a build older than #177: upgrade the API and collector, set a new key on both, then remove the old one from stored data with `python -m scripts.scrub_legacy_oob_key` (dry-run, then `--apply`) and clean up old reports and logs. Runbook: `docs/PENTEST_AGENT.md`, "Rotating the collector write key".
+- The API checks the collector at start-up and before each SSRF validation; a mismatch is reported as `pentest OOB self-check: <code>` and the validator returns `inconclusive` without target traffic.
+- Callback tags are masked in the injection-signal and tool-error log lines and in the HTTP client request log lines.
+
+### Changed — scanner registry (OC-2)
+- Scanners and their display labels are now registered in `scanner/registry.py`; the built-in set, order and behaviour are unchanged.
+
+### Changed — AI provider registry (OC-3)
+- Cloud AI providers are now listed in one registry (`api/services/ai_providers.py`); provider tuples and client dispatch derive from it. No behaviour change.
+
 ### Fixed — IaC scan completeness (checkov)
 - checkov framework runners now run sequentially, so a runner that stops unexpectedly makes the scan report an error instead of completing without its results.
 - The scan is marked `partial` when a framework expected from the target files (Terraform, Kubernetes, Dockerfile) has no results.
