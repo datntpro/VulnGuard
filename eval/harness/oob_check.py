@@ -38,6 +38,9 @@ async def check(base: str, admin_key: str, write_key: str) -> list:
     _get(col.callback_url(token))
     if len(await col.hits(token)) != 1:
         errors.append("valid callback was not recorded (collector and API keys differ?)")
+    code, _ = await col.self_check()
+    if code != "ok":
+        errors.append(f"collector self-check: {code}")
     return errors
 
 

@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+### Security — OOB collector write key (#179)
+- **Operator action** if `PENTEST_OOB_WRITE_KEY` was set on a build older than #177: upgrade the API and collector, set a new key on both, then remove the old one from stored data with `python -m scripts.scrub_legacy_oob_key` (dry-run, then `--apply`) and clean up old reports and logs. Runbook: `docs/PENTEST_AGENT.md`, "Rotating the collector write key".
+- The API checks the collector at start-up and before each SSRF validation; a mismatch is reported as `pentest OOB self-check: <code>` and the validator returns `inconclusive` without target traffic.
+- Callback tags are masked in the injection-signal and tool-error log lines and in the HTTP client request log lines.
+
 ### Changed — scanner registry (OC-2)
 - Scanners and their display labels are now registered in `scanner/registry.py`; the built-in set, order and behaviour are unchanged.
 
