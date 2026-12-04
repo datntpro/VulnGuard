@@ -64,10 +64,11 @@ def test_core_nav_matches_the_sidebar():
     html = (REPO / "web" / "index.html").read_text(encoding="utf-8")
     entries = routes.core_nav()
     assert [e["id"] for e in entries] == re.findall(r'<div class="nav-item[^"]*"[^>]*id="nav-([a-z]+)"', html)
-    admin = re.findall(r"nav-([a-z]+)", re.search(r"const ADMIN_NAV = \[(.*?)\]", html).group(1))
+    js = (REPO / "web" / "nav-registry.js").read_text(encoding="utf-8")   # flags and admin-only entries
+    admin = re.findall(r"page: '([a-z]+)', feature: [^,]+, adminOnly: true", js)
     assert [e["id"] for e in entries if e["admin_only"]] == admin
-    flags = dict(re.findall(r"(\w+): 'nav-([a-z]+)'", html))          # applyFeatureFlags()
-    assert {e["feature"]: e["id"] for e in entries if e["feature"]} == flags
+    flags = dict(re.findall(r"page: '([a-z]+)', feature: '(\w+)'", js))
+    assert {e["id"]: e["feature"] for e in entries if e["feature"]} == flags
 
 
 def test_plugins_dir_setting(monkeypatch):

@@ -288,6 +288,7 @@ def test_admin_only_nav_markup():
     html = (ROOT / "web" / "index.html").read_text(encoding="utf-8")
     for nav in ("nav-coworker", "nav-fileassistant"):
         assert f'id="{nav}" style="display:none"' in html      # ẩn tới khi biết là ADMIN
-    assert "const ADMIN_NAV = ['nav-coworker', 'nav-fileassistant'];" in html
     assert "currentUser?.role === 'ADMIN'" in html
-    assert "file_assistant: 'nav-fileassistant'" in html
+    js = (ROOT / "web" / "nav-registry.js").read_text(encoding="utf-8")
+    for page, flag in (("coworker", "coworker"), ("fileassistant", "file_assistant")):
+        assert f"page: '{page}', feature: '{flag}', adminOnly: true" in js
