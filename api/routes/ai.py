@@ -100,6 +100,7 @@ async def test_ai(request: Request, payload: Optional[Dict[str, Any]] = Body(Non
     import copy
     from api.security import encrypt_secret
     from api.services import ai_providers
+    from api.services.ai_config import drop_secrets
     from api.services.ai_probe import probe_cloud
     from api.services.llm_resolver import cloud_route_for
     _throttled(request)
@@ -125,6 +126,8 @@ async def test_ai(request: Request, payload: Optional[Dict[str, Any]] = Body(Non
     for k in body:                       # trường lạ (deployment/project/endpoint/…) cũng được coi là đổi nơi gửi
         if k not in _TEST_FIELDS and k not in ("provider", "api_key"):
             moved = True
+    if moved:                          # đổi nơi gửi: không mang theo bí mật nào đã lưu
+        drop_secrets(sec, ai_providers.secret_fields(provider))
     key = body.get("api_key")
     if isinstance(key, str) and key.strip():
         sec["api_key_enc"] = encrypt_secret(key.strip())

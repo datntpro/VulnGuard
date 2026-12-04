@@ -158,12 +158,134 @@ def _keyed_sections(*configs: Dict[str, Any]) -> tuple:
     return tuple(found)
 
 
+# Mục cấp cao nhất không phải section provider: không quét bí mật (policy/privacy có tên kiểu "…_keys", "redact_secrets")
+_NOT_SECTIONS = frozenset({"hybrid", "privacy", "policy", "probe", "migrations", "org_credential_id"})
+
+
+def _is_secret(name: str, siblings: Dict[str, Any], declared: frozenset) -> bool:
+    """`<name>_enc` đã có (vd field khai báo bởi plugin nay đã gỡ) cũng tính là bí mật."""
+    if name.endswith(("_enc", "_set", "_hint")):
+        return False
+    return name in declared or f"{name}_enc" in siblings or ai_providers.is_secret_name(name)
+
+
+def _is_flag(name: str, siblings: Dict[str, Any], declared: frozenset) -> bool:
+    """`<bí mật>_set` / `<bí mật>_hint`: chỉ do GET sinh ra, không bao giờ lưu."""
+    base, _, suffix = name.rpartition("_")
+    return suffix in ("set", "hint") and bool(base) and _is_secret(base, siblings, declared)
+
+
+def _encrypt_secrets(node: Any, declared: frozenset = frozenset(), root: bool = True) -> bool:
+    """Sửa tại chỗ: mọi trường bí mật còn ở dạng thô → `<field>_enc`. Trả True nếu có thay đổi."""
+    changed = False
+    if isinstance(node, list):
+        for item in node:
+            changed |= _encrypt_secrets(item, declared, False)
+    elif isinstance(node, dict):
+        for k in list(node):
+            v = node[k]
+            if root and k in _NOT_SECTIONS:
+                continue
+            if root and isinstance(v, dict):            # section provider (kể cả của plugin đã gỡ)
+                changed |= _encrypt_secrets(v, ai_providers.secret_fields(k), False)
+            elif _is_flag(k, node, declared):
+                del node[k]
+                changed = True
+            elif _is_secret(k, node, declared) and not (v is None or v == "" or isinstance(v, bool)):
+                node[f"{k}_enc"] = encrypt_secret(v if isinstance(v, str) else json.dumps(v))
+                del node[k]
+                changed = True
+            else:
+                changed |= _encrypt_secrets(v, declared, False)
+    return changed
+
+
+def _mask_secrets(node: Any, root: bool = True) -> None:
+    """Sửa tại chỗ: `<field>_enc` → `<field>_set: bool`."""
+    if isinstance(node, list):
+        for item in node:
+            _mask_secrets(item, False)
+    elif isinstance(node, dict):
+        for k in list(node):
+            if root and k in _NOT_SECTIONS:
+                continue
+            if k.endswith("_enc"):
+                node[f"{k[:-4]}_set"] = bool(node.pop(k))
+            else:
+                _mask_secrets(node[k], False)
+
+
+def _clean_update(node: Any, stored: Any, declared: frozenset = frozenset(), root: bool = True) -> None:
+    """Dọn body của client trước khi merge: không nhận ciphertext / cờ; bí mật rỗng = giữ giá trị cũ;
+    `clear_<field>` = xoá (trong `stored`)."""
+    if isinstance(node, list):
+        for item in node:
+            _clean_update(item, {}, declared, False)
+        return
+    if not isinstance(node, dict):
+        return
+    stored = stored if isinstance(stored, dict) else {}
+    for k in list(node):
+        v = node[k]
+        if root and k in _NOT_SECTIONS:
+            continue
+        if k.startswith("clear_") and _is_secret(k[6:], stored, declared):
+            if node.pop(k):
+                stored.pop(k[6:], None)
+                stored.pop(f"{k[6:]}_enc", None)
+        elif k.endswith("_enc") or _is_flag(k, stored, declared):
+            del node[k]
+        elif root and isinstance(v, dict):
+            _clean_update(v, stored.get(k), ai_providers.secret_fields(k), False)
+        elif _is_secret(k, stored, declared):
+            if v is None or (isinstance(v, str) and not v.strip()):
+                del node[k]
+            elif isinstance(v, str):
+                node[k] = v.strip()
+        else:
+            _clean_update(v, stored.get(k), declared, False)
+
+
+def drop_secrets(section: Any, declared: frozenset) -> None:
+    """Sửa tại chỗ: bỏ mọi bí mật đã lưu của một section (vd khi test đổi nơi gửi)."""
+    if isinstance(section, list):
+        for item in section:
+            drop_secrets(item, declared)
+    elif isinstance(section, dict):
+        for k in list(section):
+            if k.endswith("_enc") or (_is_secret(k, section, declared) and not isinstance(section[k], bool)):
+                section.pop(k, None)
+            else:
+                drop_secrets(section[k], declared)
+
+
+def get_secret(section: Dict[str, Any], field: str) -> Optional[str]:
+    """Giải mã một trường bí mật của section (cho client_builder của plugin). Chấp nhận giá trị thô lưu từ trước."""
+    plain = section.get(field)
+    return decrypt_secret(section.get(f"{field}_enc")) or (plain if isinstance(plain, str) and plain else None)
+
+
+def encrypt_stored_secrets() -> bool:
+    """Lúc khởi động: mã hoá bí mật thô còn trong file (lưu bởi bản trước)."""
+    with _lock:
+        try:
+            with open(_path(), "r", encoding="utf-8") as f:
+                cfg = json.load(f)
+        except (FileNotFoundError, json.JSONDecodeError):
+            return False
+        if not isinstance(cfg, dict) or not _encrypt_secrets(cfg):
+            return False
+        _write_raw(cfg)
+        return True
+
+
 def public_config(cfg: Optional[dict] = None) -> Dict[str, Any]:
     """Config an toàn để trả về UI — bỏ secret mọi provider, chỉ để lại hint."""
     cfg = copy.deepcopy(cfg or load_config())
     # [AI PR-3] policy chỉ ADMIN thấy (qua /api/ai/settings); id credential org / cờ migrate / kết quả probe là nội bộ
     for k in ("policy", "org_credential_id", "migrations", "probe"):
         cfg.pop(k, None)
+    _encrypt_secrets(cfg)       # giá trị thô lưu từ trước: xử lý như đã mã hoá (chỉ trên bản sao)
     for sec in _keyed_sections(cfg):
         if not isinstance(cfg.get(sec), dict):
             continue
@@ -173,6 +295,7 @@ def public_config(cfg: Optional[dict] = None) -> Dict[str, Any]:
         cfg[sec]["api_key_set"] = bool(enc)
         cfg[sec]["api_key_hint"] = (   # SA JSON: không hint
             "" if sec == "vertex" or not key or key.lstrip().startswith("{") else mask_secret(key))
+    _mask_secrets(cfg)
     return cfg
 
 
@@ -193,6 +316,8 @@ def _validate_and_save(update: Dict[str, Any]) -> Dict[str, Any]:
     """Merge update vào config hiện tại, validate, mã hoá api_key mới (nếu có), ghi file."""
     with _lock:
         cfg = load_config()
+        _encrypt_secrets(cfg)
+        old_provider = cfg.get("provider")
         old_base_url = str((cfg.get("openai") or {}).get("base_url") or "").strip()
         old_compat_url = str((cfg.get("openai_compatible") or {}).get("base_url") or "").strip()
         update = copy.deepcopy(update or {})
@@ -208,6 +333,7 @@ def _validate_and_save(update: Dict[str, Any]) -> Dict[str, Any]:
                 update[sec].pop("api_key_enc", None)
                 if update[sec].pop("clear_api_key", False) and isinstance(cfg.get(sec), dict):
                     cfg[sec]["api_key_enc"] = None
+        _clean_update(update, cfg)
         cfg = _deep_merge(cfg, update)
         up = update.get("policy")
         if isinstance(up, dict) and "azure_deployment_models" in up:
@@ -215,11 +341,13 @@ def _validate_and_save(update: Dict[str, Any]) -> Dict[str, Any]:
             cfg.setdefault("policy", {})["azure_deployment_models"] = copy.deepcopy(up["azure_deployment_models"])
 
         providers = ai_providers.names()
-        if cfg["provider"] not in providers:
+        if cfg["provider"] in providers:
+            # provider của plugin không có section mặc định; resolver cần một object
+            if not isinstance(cfg.setdefault(cfg["provider"], {}), dict):
+                raise ValueError("section của provider phải là object")
+        elif not (isinstance(old_provider, str) and cfg["provider"] == old_provider):
+            # provider của plugin đã gỡ mà đang được chọn: vẫn lưu được phần khác (resolver từ chối nó)
             raise ValueError("provider phải thuộc: " + ", ".join(providers))
-        # provider của plugin không có section mặc định; resolver cần một object
-        if not isinstance(cfg.setdefault(cfg["provider"], {}), dict):
-            raise ValueError("section của provider phải là object")
         if cfg["mode"] not in ("local_only", "hybrid", "cloud_only"):
             raise ValueError("mode phải là local_only | hybrid | cloud_only")
         if cfg["anthropic"]["auth_mode"] not in ("api_key", "wif", "environment"):
@@ -279,6 +407,7 @@ def _validate_and_save(update: Dict[str, Any]) -> Dict[str, Any]:
 
 
 def _write_raw(cfg: Dict[str, Any]) -> None:
+    _encrypt_secrets(cfg)       # đường ghi DUY NHẤT: không bí mật nào xuống đĩa ở dạng thô
     path = _path()
     os.makedirs(os.path.dirname(path), exist_ok=True)
     tmp = path + ".tmp"

@@ -471,6 +471,11 @@ def startup() -> None:
     except Exception:
         logger.error("[ai-cred] không tạo được unique index org/provider (có hàng org trùng?)")
     try:
+        from api.services import ai_config
+        ai_config.encrypt_stored_secrets()
+    except Exception:
+        logger.error("[ai-cred] không mã hoá lại được bí mật thô trong cấu hình AI")
+    try:
         migrate_org_config()
     except Exception:
         logger.error("[ai-cred] startup migration lỗi (app vẫn chạy với cấu hình cũ)")

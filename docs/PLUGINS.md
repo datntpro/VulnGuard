@@ -94,7 +94,8 @@ route mounts, navigation) before and after `entry` and before and after each reg
 - a router must stay under `/api/p/<id>/` and a report template inside the verified copy.
 
 Otherwise the registries are restored and the plugin is disabled. This compares those registries only: it
-does not see anything else the code does. Once all plugins are loaded the scanner, AI provider, report
+does not see anything else the code does, and it does not see changes made later, for example by a thread the
+plugin started, until the registries are frozen. Once all plugins are loaded the scanner, AI provider, report
 kind, route and navigation registries are frozen. A `VG_PLUGINS_DIR` (or plugin directory) that is a
 symlink or world-writable is logged as a warning.
 
@@ -122,7 +123,7 @@ def register(ctx):
 | `register_scanner(ctx, scan_type, cls, *, tool_name, label)` | `scanners`: `tool_name` |
 | `register_router(ctx, router, *, name=ctx.id, min_role=ANALYST, prefix=None)` | `routes`: `name` |
 | `register_nav(ctx, nav_id, *, page, label, admin_only=False)` | `nav`: `nav_id` |
-| `register_ai_provider(ctx, name, *, family_fn, client_builder, user_allowed=False)` | `ai_providers`: `name` |
+| `register_ai_provider(ctx, name, *, family_fn, client_builder, user_allowed=False, secret_fields=())` | `ai_providers`: `name` |
 | `register_report_kind(ctx, kind, prepare_fn, template_dir=None)` | `report_kinds`: `kind` |
 
 **Routers.** A router is mounted under `/api/p/<id>/` only (`prefix` may name a path below it), behind the
@@ -138,14 +139,20 @@ The web UI does not show plugin entries yet.
 hardlinks and, outside `fonts/`, only file types the renderer accepts.
 
 **AI providers.** `name` matches `[a-z][a-z0-9_-]{0,29}` and must not be a top-level key of the AI
-configuration (`mode`, `policy`, `privacy`, ...). A plugin provider can be selected and configured through
+configuration (`mode`, `policy`, `privacy`, ...) or end in `_enc`, `_set` or `_hint`. A plugin provider can be selected and configured through
 `PUT /api/ai/config` and `PUT /api/ai/settings` (its section is named after it) and, with
 `user_allowed=True`, users can store their own key for it under `/api/me/ai-credentials` (`model` only;
-auth mode `api_key`). Put the secret in the field `api_key`: it is the only field core encrypts and hides,
-so any other field is stored and returned as sent. Core does not validate other section fields or restrict
-the hosts a plugin provider connects to. If the plugin is removed, its saved configuration and credentials
-stay (credentials can still be deleted) but cannot be used; choose another provider before saving the AI
-configuration again. The web UI and `/api/ai/models` do not list plugin providers.
+auth mode `api_key`). Core does not validate other section fields or restrict the hosts a plugin provider
+connects to. If the plugin is removed, its saved configuration and credentials stay (credentials can still be
+deleted) but cannot be used, and an administrator can switch to another provider. The web UI and
+`/api/ai/models` do not list plugin providers.
+
+**Secrets in provider sections.** A field is a secret if it is `api_key`, is listed in `secret_fields`, or has a
+name that looks like one (`...key`, `...token`, `...secret...`, `password`, `credential`, `authorization`, ...),
+at any depth of any provider section, built-in ones included. Secrets are stored encrypted as `<field>_enc` and
+are never returned: the configuration APIs show `<field>_set: true`. Sending an empty value keeps the stored one;
+`clear_<field>: true` removes it. Read one inside `client_builder` with
+`plugin_api.get_secret(cfg[name], "<field>")`. List every secret in `secret_fields`; do not rely on the name match.
 
 ## `/api/features`
 

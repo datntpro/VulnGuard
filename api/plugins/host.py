@@ -338,11 +338,11 @@ class PluginContext:
         self.stage("scanners", tool_name, apply)
 
     def register_ai_provider(self, name: str, *, family_fn, client_builder,
-                             user_allowed: bool = False) -> None:
+                             user_allowed: bool = False, secret_fields=()) -> None:
         def apply():
             from api.services import ai_providers
             ai_providers.register_provider(name, family_fn=family_fn, client_builder=client_builder,
-                                           user_allowed=user_allowed)
+                                           user_allowed=user_allowed, secret_fields=secret_fields)
         self.stage("ai_providers", name, apply)
 
     def register_report_kind(self, kind: str, prepare_fn, template_dir: Optional[str] = None) -> None:

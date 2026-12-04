@@ -9,7 +9,7 @@ Every call takes the ``ctx`` given to the plugin's entry function. The id being 
 listed in the manifest's ``provides``; registrations are applied after the entry function returns.
 """
 import re as _re
-from typing import Any as _Any, Callable as _Callable, Optional as _Optional
+from typing import Any as _Any, Callable as _Callable, Optional as _Optional, Sequence as _Sequence
 
 from api.auth_models import UserRole
 from api.plugins import routes as _routes
@@ -17,7 +17,7 @@ from api.plugins.host import PluginContext, PluginRejected as _PluginRejected
 from api.plugins.manifest import PLUGIN_API
 
 __all__ = ["PLUGIN_API", "PluginContext", "UserRole", "register_ai_provider", "register_nav",
-           "register_report_kind", "register_router", "register_scanner"]
+           "get_secret", "register_report_kind", "register_router", "register_scanner"]
 
 _NAV_TOKEN = _re.compile(r"[a-z0-9_-]{1,64}")
 _MAX_LABEL = 64
@@ -34,10 +34,17 @@ def register_scanner(ctx: PluginContext, scan_type: str, cls: type, *, tool_name
 
 
 def register_ai_provider(ctx: PluginContext, name: str, *, family_fn: _Callable, client_builder: _Callable,
-                         user_allowed: bool = False) -> None:
-    """Declared in ``provides.ai_providers`` by name."""
+                         user_allowed: bool = False, secret_fields: _Sequence[str] = ()) -> None:
+    """Declared in ``provides.ai_providers`` by name. ``secret_fields`` names the fields of the
+    provider's config section, besides ``api_key``, that hold secrets."""
     ctx.register_ai_provider(name, family_fn=family_fn, client_builder=client_builder,
-                             user_allowed=user_allowed)
+                             user_allowed=user_allowed, secret_fields=secret_fields)
+
+
+def get_secret(section: dict, field: str) -> _Optional[str]:
+    """The value of a secret field of the config section given to ``client_builder``."""
+    from api.services import ai_config
+    return ai_config.get_secret(section, field)
 
 
 def register_report_kind(ctx: PluginContext, kind: str, prepare_fn: _Callable,

@@ -9,7 +9,8 @@
 
 ### Fixed — plugin host: registry checks and AI provider saving (#203)
 - Each plugin registration must now add exactly the declared entry to the scanner, tool label, AI provider, report kind, route or navigation registry and change nothing else; otherwise the registries are restored and the plugin is disabled. Signed plugins still run in-process with full rights: these checks are not a sandbox.
-- AI providers added by a plugin can be saved through the AI configuration and per-user credential APIs; their `api_key` is encrypted and never returned. Without plugins nothing changes.
+- AI providers added by a plugin can be saved through the AI configuration and per-user credential APIs. A removed plugin's credentials are refused without being opened, and an administrator can still save and switch the configuration.
+- Secret-like fields (such as `token`, `client_secret`, `password`) in any AI provider section, built-in ones included, are now encrypted at rest and never returned by `/api/ai/config` or `/api/ai/settings`; values already stored in plain text are encrypted at start-up or on the next save. If such a value was stored before, rotate it.
 
 ### Security — path policy follow-ups (#192)
 - Path scans and File Assistant also refuse the app storage when it or one of its subfolders is reachable under another path (for example a Docker `SCAN_WORKSPACE` that contains the app folder, or points into `storage`); a warning is logged at start-up. Leftover SCM clones in `storage/scm_work` older than 10 minutes are removed at start-up (leftovers in the old location are only reported). For a path under an allowed folder, the refusal now says why.

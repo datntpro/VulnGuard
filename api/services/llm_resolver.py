@@ -143,7 +143,8 @@ class ResolvedCredential:
 
     def public_params(self) -> Dict[str, Any]:
         """Tham số KHÔNG bí mật của credential (region, profile, auth_mode, base_url…) — cho liệt kê model/UI."""
-        return {k: copy.deepcopy(v) for k, v in self._section.items() if k != "api_key_enc"}
+        return {k: copy.deepcopy(v) for k, v in self._section.items()
+                if not k.endswith("_enc") and not ai_providers.is_secret_name(k)}
 
     def _cfg(self) -> Dict[str, Any]:
         """CHỈ dùng nội bộ module này để dựng client."""
@@ -251,6 +252,8 @@ def _user_cloud(db, row, ctx: LLMContext, policy: Dict[str, Any], *, act_as: Opt
     """Dựng route từ MỘT hàng credential của user (đã chọn). Giải mã đúng lúc qua open_for_call."""
     from api.services import ai_credentials
     from api.services.ai_credentials import CredentialError
+    if ai_providers.get(row.provider) is None:      # plugin đã gỡ: từ chối TRƯỚC khi mở/giải mã credential
+        return Refuse(AI_BAD_PROVIDER, "ai.error.bad_provider")
     model, family = _model_family(row.provider, row.params or {})
     from api.services import ai_policy
     if not ai_policy.is_allowed_model(policy, row.provider, ai_policy.policy_model(policy, row.provider, row.params, model)):
@@ -308,6 +311,8 @@ def _resolve_user_cloud(ctx: LLMContext, cfg, policy) -> Route:
         if policy["byok"] != "off":
             row = _default_row(db, ctx.user_id, policy)
             if row is not None:
+                if ai_providers.get(row.provider) is None:
+                    return Refuse(AI_BAD_PROVIDER, "ai.error.bad_provider")
                 from api.services import ai_policy
                 model, _ = _model_family(row.provider, row.params or {})
                 if ai_policy.is_allowed_model(policy, row.provider, ai_policy.policy_model(policy, row.provider, row.params, model)):

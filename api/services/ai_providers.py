@@ -10,8 +10,9 @@ Code dựng client của provider dựng sẵn vẫn nằm trong `llm_resolver` 
 
 Các đường lưu cấu hình / credential gọi `names()` / `user_names()` ở MỖI lần dùng (không chụp tuple lúc import), nên
 nhận cả provider của plugin. Tên provider là khoá section trong ai_config.json và giá trị cột `ai_credentials.provider`
-(không có ràng buộc DB theo danh sách); gỡ plugin → hàng/section còn đó nhưng resolver từ chối. Core chỉ mã hoá
-trường `api_key` của một section.
+(không có ràng buộc DB theo danh sách); gỡ plugin → hàng/section còn đó nhưng resolver từ chối.
+Trường bí mật của một section = `secret_fields` của provider + tên trông như bí mật (`is_secret_name`); ai_config mã hoá
+chúng thành `<field>_enc` và không bao giờ trả ra.
 """
 from __future__ import annotations
 
@@ -29,6 +30,7 @@ class ProviderEntry:
     family_fn: FamilyFn
     client_builder: ClientBuilder
     user_allowed: bool = False
+    secret_fields: Tuple[str, ...] = ()   # ngoài "api_key" (luôn là bí mật)
 
 
 _REGISTRY: Dict[str, ProviderEntry] = {}   # dict giữ thứ tự đăng ký
@@ -39,16 +41,36 @@ _NAME_RE = re.compile(r"[a-z][a-z0-9_-]{0,29}")       # 30 = độ dài cột ai
 _RESERVED_NAMES = frozenset({"provider", "mode", "hybrid", "policy", "privacy", "migrations", "org_credential_id",
                              "probe", "ollama", "advanced", "policy_public", "status", "providers_available"})
 
+# Nhận diện theo tên (đã bỏ ký tự phân cách, viết thường) — thà che thừa còn hơn lộ
+_SECRET_NAME = re.compile(r"secret|passw|passphrase|credential|privatekey|authorization|cookie|connectionstring"
+                          r"|serviceaccountjson|(?:key|token)(?:value|string|json|b64|[0-9]+)?$"
+                          r"|(?:keys|pwd|auth|bearer|dsn|(?:access|refresh|api|auth|bearer)tokens)$")
+_NOT_SECRET_NAMES = frozenset({"identitytokenfile"})    # đường dẫn tới file token, không phải token
+
+
+def is_secret_name(name: Any) -> bool:
+    flat = re.sub(r"[^a-z0-9]", "", str(name).lower())
+    return flat not in _NOT_SECRET_NAMES and bool(_SECRET_NAME.search(flat))
+
+
+def secret_fields(name: Any) -> frozenset:
+    """Tên trường bí mật khai báo tường minh của một section provider."""
+    entry = get(name)
+    return frozenset(("api_key",) + (entry.secret_fields if entry else ()))
+
 
 def register_provider(name: str, *, family_fn: FamilyFn, client_builder: ClientBuilder,
-                      user_allowed: bool = False) -> None:
+                      user_allowed: bool = False, secret_fields: Sequence[str] = ()) -> None:
     if _frozen:
         raise RuntimeError("AI provider registry đã khoá, không đăng ký thêm được")
-    if not isinstance(name, str) or not _NAME_RE.fullmatch(name) or name in _RESERVED_NAMES:
+    if (not isinstance(name, str) or not _NAME_RE.fullmatch(name) or name in _RESERVED_NAMES
+            or name.endswith(("_enc", "_set", "_hint"))):       # hậu tố có nghĩa riêng trong ai_config.json
         raise ValueError("tên AI provider không hợp lệ")
     if name in _REGISTRY:
         raise ValueError(f"AI provider đã tồn tại: {name}")
-    _REGISTRY[name] = ProviderEntry(name, family_fn, client_builder, user_allowed)
+    if isinstance(secret_fields, str) or not all(isinstance(f, str) and f for f in secret_fields):
+        raise ValueError("secret_fields phải là danh sách tên trường")
+    _REGISTRY[name] = ProviderEntry(name, family_fn, client_builder, user_allowed, tuple(secret_fields))
 
 
 def freeze() -> None:
@@ -113,6 +135,13 @@ def _resolver_builder(fn_name: str) -> ClientBuilder:
     return build
 
 
+# Bí mật chuẩn của provider dựng sẵn nằm ở "api_key"; đây là các tên khác người ta có thể gửi vào section
+_BUILTIN_SECRET_FIELDS = {
+    "bedrock": ("aws_access_key_id", "aws_secret_access_key", "aws_session_token"),
+    "azure_openai": ("client_secret",),
+    "vertex": ("service_account_json",),
+}
+
 for _name, _family, _builder_name, _user in (
     ("anthropic", anthropic_family, "_build_anthropic_client", True),
     ("bedrock", _bedrock_family, "_build_bedrock_client", True),
@@ -123,4 +152,5 @@ for _name, _family, _builder_name, _user in (
     ("vertex", _vertex_family, "_build_extended_openai_client", False),          # SA JSON: chỉ ADMIN
     ("openai_compatible", _compatible_family, "_build_extended_openai_client", False),   # base_url tuỳ chỉnh: ADMIN (D4)
 ):
-    register_provider(_name, family_fn=_family, client_builder=_resolver_builder(_builder_name), user_allowed=_user)
+    register_provider(_name, family_fn=_family, client_builder=_resolver_builder(_builder_name), user_allowed=_user,
+                      secret_fields=_BUILTIN_SECRET_FIELDS.get(_name, ()))

@@ -154,7 +154,8 @@ def test_secret_is_decrypted_only_inside_builder(ai_cfg, monkeypatch):
 
 
 @pytest.mark.parametrize("name", ["policy", "privacy", "hybrid", "mode", "provider", "migrations", "probe",
-                                  "org_credential_id", "ollama", "status", "", "A", "a:b", "x" * 31, "a b", None])
+                                  "org_credential_id", "ollama", "status", "", "A", "a:b", "x" * 31, "a b", None,
+                                  "x_enc", "token_set", "key_hint"])
 def test_provider_name_cannot_clash_with_config_or_column(registry, name):
     with pytest.raises(ValueError):
         registry.register_provider(name, family_fn=lambda s: ("x", "openai"), client_builder=lambda c, h: None)
@@ -168,3 +169,16 @@ def test_late_registered_provider_is_listed_per_call(registry, ai_cfg):
     assert registry.names() == RESOLVER_ORDER + ("fake",)
     assert ai_cred_models.provider_names() == MODEL_ORDER + ("fake",)
     assert registry.user_names() == USER_ORDER + ("fake",)
+
+
+@pytest.mark.parametrize("name,secret", [
+    ("api_key", True), ("apiKey", True), ("x-api-key", True), ("token", True), ("access_token", True),
+    ("client_secret", True), ("password", True), ("passwd", True), ("private_key", True), ("Authorization", True),
+    ("aws_secret_access_key", True), ("service_account_json", True), ("api_key_2", True),
+    ("model", False), ("base_url", False), ("region", False), ("auth_mode", False), ("identity_token_file", False),
+    ("tenant_id", False), ("client_id", False), ("service_account_id", False), ("federation_rule_id", False),
+    ("deployment", False), ("api_version", False), ("endpoint", False), ("project", False), ("location", False),
+    ("aws_profile", False), ("max_tokens", False),
+])
+def test_secret_name_match(name, secret):
+    assert ai_providers.is_secret_name(name) is secret
