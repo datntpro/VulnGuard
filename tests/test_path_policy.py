@@ -762,3 +762,236 @@ def test_precheck_count_matches_zipfile(tmp_path, n):
     _precheck(p, n)
     with pytest.raises(ZipLimitExceeded):
         _precheck(p, n - 1)
+
+
+# ── #192: storage under another path (bind mount), deny reasons, existence oracle ──
+def _bind_mounted_storage(monkeypatch, alias_depth=1):
+    """A scan root holding a directory that has the same (st_dev, st_ino) as the app storage,
+    which is what a bind mount of the app folder looks like."""
+    lab = os.path.realpath(tempfile.mkdtemp(prefix="vgalias_"))
+    storage = os.path.join(lab, "app", "storage")
+    root = os.path.join(lab, "ws")
+    repo = os.path.join(root, *[f"d{i}" for i in range(alias_depth - 1)], "repo")
+    alias = os.path.join(repo, "storage")
+    for d in (os.path.join(storage, "db"), os.path.join(alias, "db"), os.path.join(root, "other")):
+        os.makedirs(d, exist_ok=True)
+    real_stat = os.stat
+
+    def stat(p, *a, **k):
+        if not isinstance(p, int) and os.fspath(p) == alias:
+            return real_stat(storage)
+        return real_stat(p, *a, **k)
+
+    monkeypatch.setattr(os, "stat", stat)
+    # storage_dir is derived from database_url; the engine already exists, so this only moves it
+    monkeypatch.setattr(settings, "database_url", f"sqlite:///{storage}/db/x.db")
+    monkeypatch.setattr(settings, "scan_allowed_roots", root)
+    monkeypatch.setattr(settings, "file_assistant_allowed_roots", "")
+    return root, repo, alias
+
+
+def _refused(path, root, kind="dir"):
+    with pytest.raises(PathNotAllowed) as e:
+        resolve_under_roots(path, [root], kind)
+    return str(e.value)
+
+
+def test_storage_alias_refused(monkeypatch):
+    root, repo, alias = _bind_mounted_storage(monkeypatch)
+    assert path_policy.storage_aliases() == (alias,)
+    link = os.path.join(root, "other", "link")
+    os.symlink(os.path.join(alias, "db"), link)
+    for bad in (root, repo, alias, os.path.join(alias, "db"), link):
+        assert "STORAGE_DIR" in _refused(bad, root), bad
+    f = os.path.join(alias, "db", "x.db")
+    open(f, "w").close()
+    assert "STORAGE_DIR" in _refused(f, root, "file")
+    other = os.path.join(root, "other")
+    assert resolve_under_roots(other, [root], "dir") == other
+
+
+def test_storage_alias_below_search_depth_refused_by_inode(monkeypatch):
+    root, _, alias = _bind_mounted_storage(monkeypatch, alias_depth=5)
+    assert path_policy.storage_aliases() == ()
+    for bad in (alias, os.path.join(alias, "db")):
+        assert "STORAGE_DIR" in _refused(bad, root), bad
+
+
+def test_storage_itself_is_not_reported_as_alias(monkeypatch):
+    lab = os.path.realpath(tempfile.mkdtemp(prefix="vgalias_"))
+    storage = os.path.join(lab, "storage")
+    os.makedirs(os.path.join(storage, "db"))
+    monkeypatch.setattr(settings, "database_url", f"sqlite:///{storage}/db/x.db")
+    monkeypatch.setattr(settings, "scan_allowed_roots", lab)
+    assert path_policy.storage_aliases() == ()
+
+
+def test_startup_warns_about_storage_alias(monkeypatch, caplog):
+    from api.services import scm_service
+    _, _, alias = _bind_mounted_storage(monkeypatch)
+    scm_service.startup_path_checks()
+    assert any("[path-policy]" in r.getMessage() and alias in r.getMessage() for r in caplog.records)
+
+
+def test_outside_roots_answer_does_not_depend_on_existence(root, tmp_path):
+    outside = os.path.realpath(str(tmp_path))
+    exists = os.path.join(outside, "there")
+    os.makedirs(exists)
+    probes = (exists, os.path.join(outside, "missing"),
+              os.path.join(exists, "..", "..", os.path.basename(root), "nope"))
+    messages = []
+    for p in probes:
+        with pytest.raises(PathNotAllowed) as e:
+            resolve_under_roots(p, [root], "dir")
+        assert not e.value.public, p
+        messages.append(str(e.value))
+    assert messages[0] == messages[1]
+    c, h = _client()
+    pid = _project(c, h)
+    details = set()
+    for p in probes[:2]:
+        r = c.post(f"/api/projects/{pid}/scans", headers=h, json={"scan_path": p, "scan_types": ["SECRETS"]})
+        assert r.status_code == 400
+        details.add(r.json()["detail"])
+    assert details == {f"scan_path phải nằm trong: {root}"}
+
+
+def test_secret_files_do_not_reveal_existence(root):
+    present = os.path.join(root, "a.pem")
+    open(present, "w").close()
+    missing = os.path.join(root, "b.pem")
+    assert _refused(present, root, "file") == _refused(missing, root, "file")
+
+
+def test_symlink_leaving_the_root_gets_generic_answer(root, tmp_path):
+    link = os.path.join(root, "out")
+    os.symlink(str(tmp_path), link)
+    with pytest.raises(PathNotAllowed) as e:
+        resolve_under_roots(link, [root], "dir")
+    assert not e.value.public
+
+
+def test_scan_api_returns_reason_under_root(root):
+    c, h = _client()
+    pid = _project(c, h)
+    r = c.post(f"/api/projects/{pid}/scans", headers=h,
+               json={"scan_path": os.path.join(root, "nope"), "scan_types": ["SECRETS"]})
+    assert r.status_code == 400
+    assert r.json()["detail"] == "scan_path bị từ chối: không phải thư mục tồn tại"
+
+
+def test_native_home_root_is_not_walked(monkeypatch):
+    _, _, alias = _bind_mounted_storage(monkeypatch)
+    home = os.path.dirname(os.path.dirname(alias))   # the scan root of the fixture
+    monkeypatch.setenv("HOME", home)
+    monkeypatch.setattr(settings, "scan_allowed_roots", "")
+    monkeypatch.setattr(settings, "deploy_mode", "native")
+    assert path_policy.storage_aliases() == ()
+    assert "STORAGE_DIR" in _refused(os.path.join(alias, "db"), home)
+
+
+# ── #192: storage subfolder as a root, and aliases deeper than the walk (mount table) ──
+def _mounted_lab(monkeypatch, tmp_path, ws_source, extra=()):
+    """A fake /proc/self/mountinfo: the app storage is host directory /h/app/storage, the scan root
+    is a bind mount of `ws_source`. The directories are real and distinct, so only the mount table
+    can tell that they are the same files."""
+    lab = os.path.realpath(str(tmp_path))
+    storage = os.path.join(lab, "app", "storage")
+    ws = os.path.join(lab, "my ws")   # a space is escaped as \040 in mountinfo
+    for d in (os.path.join(storage, "db"), ws):
+        os.makedirs(d, exist_ok=True)
+    mounts = [("/", "0:1", "/"), (storage, "0:52", "/h/app/storage"), (ws, "0:52", ws_source),
+              *[(os.path.join(ws, point), dev, source) for point, dev, source in extra]]
+    table = tmp_path / "mountinfo"
+    table.write_text("".join(
+        f"{n} 1 {dev} {source} {point.replace(' ', chr(92) + '040')} rw - fakeowner src rw\n"
+        for n, (point, dev, source) in enumerate(mounts, 10)))
+    monkeypatch.setattr(path_policy, "_MOUNTINFO", str(table))
+    monkeypatch.setattr(settings, "database_url", f"sqlite:///{storage}/db/x.db")
+    monkeypatch.setattr(settings, "scan_allowed_roots", ws)
+    monkeypatch.setattr(settings, "file_assistant_allowed_roots", "")
+    return ws
+
+
+@pytest.mark.parametrize("source", ["/h/app/storage/db", "/h/app/storage/scm_work", "/h/app/storage/a/b/c/d"])
+def test_scan_root_that_is_a_storage_subfolder_refused(monkeypatch, tmp_path, source):
+    ws = _mounted_lab(monkeypatch, tmp_path, source)
+    f = os.path.join(ws, "notes.txt")
+    open(f, "w").close()
+    assert path_policy.storage_aliases() == (ws,)
+    assert "STORAGE_DIR" in _refused(ws, ws)
+    assert "STORAGE_DIR" in _refused(f, ws, "file")
+
+
+def test_file_assistant_cannot_open_file_in_mounted_storage_subfolder(monkeypatch, tmp_path):
+    ws = _mounted_lab(monkeypatch, tmp_path, "/h/app/storage/db")
+    f = os.path.join(ws, "dump.txt")
+    open(f, "w").close()
+    monkeypatch.setattr(settings, "feature_file_assistant", True)
+    c, h = _client(UserRole.ADMIN)
+    r = c.post("/api/file-assistant/sessions", headers=h,
+               json={"files": [{"path": f, "name": "dump.txt", "type": "txt", "size_bytes": 0}]})
+    assert r.status_code == 400 and "STORAGE_DIR" in r.json()["detail"], r.text
+
+
+def test_parents_of_deep_storage_alias_refused(monkeypatch, tmp_path):
+    ws = _mounted_lab(monkeypatch, tmp_path, "/h2")
+    # /h2/a/b/c/d/VG/storage on the host is the app storage
+    table = tmp_path / "mountinfo"
+    table.write_text(table.read_text().replace("/h/app/storage ", "/h2/a/b/c/d/VG/storage "))
+    deep = os.path.join(ws, "a", "b", "c", "d", "VG")
+    for d in (os.path.join(deep, "storage", "db"), os.path.join(ws, "a", "other")):
+        os.makedirs(d)
+    parts = ["a", "b", "c", "d", "VG", "storage", "db"]
+    for n in range(len(parts) + 1):
+        bad = os.path.join(ws, *parts[:n])
+        assert "STORAGE_DIR" in _refused(bad, ws), bad
+    assert path_policy.storage_aliases() == (os.path.join(deep, "storage"),)
+    other = os.path.join(ws, "a", "other")
+    assert resolve_under_roots(other, [ws], "dir") == other
+    c, h = _client()
+    pid = _project(c, h)
+    r = c.post(f"/api/projects/{pid}/scans", headers=h,
+               json={"scan_path": os.path.join(ws, "a"), "scan_types": ["SECRETS"]})
+    assert r.status_code == 400 and "STORAGE_DIR" in r.json()["detail"]
+
+
+def test_storage_mounted_below_a_selected_directory_refused(monkeypatch, tmp_path):
+    ws = _mounted_lab(monkeypatch, tmp_path, "/h2", extra=[("proj/data", "0:52", "/h/app/storage/db")])
+    os.makedirs(os.path.join(ws, "proj", "data"))
+    os.makedirs(os.path.join(ws, "clean"))
+    for bad in (ws, os.path.join(ws, "proj"), os.path.join(ws, "proj", "data")):
+        assert "STORAGE_DIR" in _refused(bad, ws), bad
+    clean = os.path.join(ws, "clean")
+    assert resolve_under_roots(clean, [ws], "dir") == clean
+
+
+def test_other_device_or_hidden_storage_stays_selectable(monkeypatch, tmp_path):
+    # same inner path on another filesystem is unrelated
+    (tmp_path / "x").mkdir()
+    ws = _mounted_lab(monkeypatch, tmp_path / "x", "/h2")
+    table = tmp_path / "x" / "mountinfo"
+    table.write_text(table.read_text().replace("0:52 /h2 ", "0:99 /h/app "))
+    assert resolve_under_roots(ws, [ws], "dir") == ws
+    # a mount put on top of the storage copy hides it
+    ws = _mounted_lab(monkeypatch, tmp_path / "x", "/h/app", extra=[("storage", "0:7", "/")])
+    assert resolve_under_roots(ws, [ws], "dir") == ws
+
+
+def test_storage_subfolder_recognised_by_inode_without_mount_table(monkeypatch, tmp_path):
+    ws = _mounted_lab(monkeypatch, tmp_path, "/h2")
+    monkeypatch.setattr(path_policy, "_MOUNTINFO", str(tmp_path / "none"))   # e.g. macOS
+    sub = os.path.join(os.path.dirname(ws), "app", "storage", "db")
+    real_stat = os.stat
+
+    def stat(p, *a, **k):
+        if not isinstance(p, int) and os.fspath(p) == ws:
+            return real_stat(sub)
+        return real_stat(p, *a, **k)
+
+    monkeypatch.setattr(os, "stat", stat)
+    f = os.path.join(ws, "notes.txt")
+    open(f, "w").close()
+    assert path_policy.storage_aliases() == (ws,)
+    assert "STORAGE_DIR" in _refused(ws, ws)
+    assert "STORAGE_DIR" in _refused(f, ws, "file")

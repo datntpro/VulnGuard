@@ -111,10 +111,11 @@ async def create_session(
                 )
             try:
                 real = resolve_under_roots(file_info.path, roots, "file")
-            except PathNotAllowed:
+            except PathNotAllowed as e:
                 raise HTTPException(
                     status_code=400,
-                    detail=f"Đường dẫn phải nằm trong: {', '.join(roots)}")
+                    detail=f"Đường dẫn bị từ chối: {e}" if e.public
+                    else f"Đường dẫn phải nằm trong: {', '.join(roots)}")
             size = os.path.getsize(real)
             if size > MAX_FILE_BYTES:
                 raise HTTPException(status_code=413, detail="File quá lớn (tối đa 20MB)")
@@ -413,8 +414,10 @@ async def get_file_chunk(
             PathNotAllowed, file_assistant_roots, resolve_under_roots)
         try:
             resolve_under_roots(file_path, file_assistant_roots(), "file")
-        except PathNotAllowed:
-            raise HTTPException(status_code=400, detail="Đường dẫn file nằm ngoài thư mục cho phép")
+        except PathNotAllowed as e:
+            raise HTTPException(status_code=400,
+                                detail=f"Đường dẫn file bị từ chối: {e}" if e.public
+                                else "Đường dẫn file nằm ngoài thư mục cho phép")
 
         engine = ChatEngine(db=db)
         result = await engine.get_file_chunk(

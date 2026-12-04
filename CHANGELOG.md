@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+### Security — path policy follow-ups (#192)
+- Path scans and File Assistant also refuse the app storage when it or one of its subfolders is reachable under another path (for example a Docker `SCAN_WORKSPACE` that contains the app folder, or points into `storage`); a warning is logged at start-up. Leftover SCM clones in `storage/scm_work` older than 10 minutes are removed at start-up (leftovers in the old location are only reported). For a path under an allowed folder, the refusal now says why.
+
 ### Fixed — uvicorn access log (#189)
 - The log redaction filter keeps the arguments of a log record when masking them one by one gives the same line, so uvicorn's access log prints again instead of "--- Logging error ---"; secrets in the query string and long tokens in the path stay masked.
 

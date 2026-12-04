@@ -154,3 +154,77 @@ def test_clone_disables_redirects(monkeypatch):
     assert "http.followRedirects=false" in cmd and "protocol.allow=never" in cmd and "protocol.https.allow=always" in cmd
     assert "core.symlinks=false" in cmd
     assert cmd.index("clone") > cmd.index("http.followRedirects=false")
+
+
+# ── #192: leftover clone sweep ──
+def test_sweep_leftover_clones(tmp_path, monkeypatch, caplog):
+    import os
+    import time
+    from api.config import settings
+    from api.services import scm_service
+    from api.services.path_policy import scm_workspace_base
+
+    monkeypatch.setattr(settings, "database_url", f"sqlite:///{tmp_path}/storage/db/x.db")
+    legacy = tmp_path / "legacy"
+    monkeypatch.setenv("SCAN_WORKSPACE", str(legacy))
+    base = scm_workspace_base()
+    assert base.startswith(str(tmp_path))
+    old, fresh, unrelated = (os.path.join(base, n) for n in ("vgscm_old", "vgscm_fresh", "keep"))
+    legacy_old = str(legacy / "vgscm_legacy")
+    outside = tmp_path / "outside"
+    for d in (os.path.join(old, "repo"), fresh, unrelated, legacy_old, str(outside)):
+        os.makedirs(d)
+    (outside / "precious").write_text("x")
+    link = os.path.join(base, "vgscm_link")
+    os.symlink(str(outside), link)
+    inner = os.path.join(old, "repo", "inner_link")
+    os.symlink(str(outside), inner)
+    past = time.time() - scm_service.LEFTOVER_CLONE_AGE_S - 60
+    for d in (old, unrelated, legacy_old, str(outside)):
+        os.utime(d, (past, past))
+
+    assert scm_service.sweep_leftover_clones() == 1
+    assert not os.path.exists(old)
+    assert os.path.isdir(fresh) and os.path.isdir(unrelated)
+    assert os.path.islink(link) and (outside / "precious").read_text() == "x"
+    assert os.path.isdir(legacy_old)   # legacy location: warn only
+    assert any(legacy_old in r.getMessage() for r in caplog.records)
+
+
+def test_sweep_without_clone_directory(tmp_path, monkeypatch):
+    from api.config import settings
+    from api.services import scm_service
+
+    monkeypatch.setattr(settings, "database_url", f"sqlite:///{tmp_path}/storage/db/x.db")
+    monkeypatch.setenv("SCAN_WORKSPACE", str(tmp_path / "none"))
+    assert scm_service.sweep_leftover_clones() == 0
+
+
+def test_startup_runs_path_checks(monkeypatch):
+    import asyncio
+    from api import main
+    from api.services import scm_service
+
+    called = []
+    monkeypatch.setattr(scm_service, "startup_path_checks", lambda: called.append(True))
+    monkeypatch.setattr("api.bind_policy.check_startup", lambda *a, **k: None)
+    assert main._check_bind in main.app.router.on_startup
+    asyncio.run(main._check_bind())
+    assert called == [True]
+
+
+def test_sweep_does_not_follow_symlinked_clone_directory(tmp_path, monkeypatch):
+    import os
+    from api.config import settings
+    from api.services import scm_service
+    from api.services.path_policy import scm_workspace_base
+
+    monkeypatch.setattr(settings, "database_url", f"sqlite:///{tmp_path}/storage/db/x.db")
+    monkeypatch.setenv("SCAN_WORKSPACE", str(tmp_path / "none"))
+    victim = tmp_path / "outside" / "vgscm_x"
+    victim.mkdir(parents=True)
+    os.utime(victim, (0, 0))
+    (tmp_path / "storage").mkdir()
+    os.symlink(str(tmp_path / "outside"), scm_workspace_base())
+    assert scm_service.sweep_leftover_clones() == 0
+    assert victim.is_dir()

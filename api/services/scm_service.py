@@ -10,6 +10,7 @@ import os
 import shutil
 import subprocess  # nosec B404 — git clone có kiểm soát tham số
 import tempfile
+import time
 from datetime import datetime
 from typing import Optional
 
@@ -19,7 +20,8 @@ from api.config import settings
 from api.database import SessionLocal
 from api.models import Project, Scan, ScanStatus
 from api.security import decrypt_secret
-from api.services.path_policy import SCM_WORKDIR_PREFIX, scm_workspace_base
+from api.services.path_policy import (SCM_WORKDIR_PREFIX, legacy_scm_base, scm_workspace_base,
+                                      storage_aliases)
 from api.scm_models import ScmConnection, ScmRepo
 from scanner.scm import providers
 from scanner.scanners.base import scrubbed_env
@@ -27,6 +29,61 @@ from scanner.scanners.base import scrubbed_env
 logger = logging.getLogger(__name__)
 
 DEFAULT_SCAN_TYPES = ["SAST", "SCA", "SECRETS", "IAC"]
+# A clone directory this old at start-up was left by an interrupted run.
+LEFTOVER_CLONE_AGE_S = 600
+
+
+def _clone_dirs(base: str) -> list[os.DirEntry]:
+    """The real (not symlinked) `vgscm_*` directories directly below `base`."""
+    try:
+        with os.scandir(base) as entries:
+            return [e for e in entries
+                    if e.name.startswith(SCM_WORKDIR_PREFIX) and e.is_dir(follow_symlinks=False)]
+    except OSError:
+        return []
+
+
+def sweep_leftover_clones() -> int:
+    """Remove old clone directories from the app storage; returns how many were removed.
+
+    The legacy base (SCAN_WORKSPACE / system temp) may hold user data: warn only, never delete."""
+    base = scm_workspace_base()
+    removed, cutoff = 0, time.time() - LEFTOVER_CLONE_AGE_S
+    if os.path.islink(base):
+        logger.warning("[scm] %r is a symlink: leftover clones are not removed", base)
+    for e in ([] if os.path.islink(base) else _clone_dirs(base)):
+        try:
+            if e.stat(follow_symlinks=False).st_mtime > cutoff:
+                continue
+        except OSError:
+            continue
+        shutil.rmtree(e.path, ignore_errors=True)
+        if os.path.lexists(e.path):
+            logger.warning("[scm] could not remove leftover clone directory %r", e.path)
+        else:
+            removed += 1
+    if removed:
+        logger.info("[scm] removed %d leftover clone directories", removed)
+    legacy = legacy_scm_base()
+    if os.path.realpath(legacy) != os.path.realpath(base):
+        for e in _clone_dirs(legacy):
+            logger.warning("[scm] leftover clone directory, remove it manually: %r", e.path)
+    return removed
+
+
+def startup_path_checks() -> None:
+    """Start-up: warn when a scan root exposes the app storage, then sweep leftover clones.
+    Neither stops the app: path scans refuse the aliases."""
+    try:
+        for alias in storage_aliases():
+            logger.warning("[path-policy] %r is the app storage (STORAGE_DIR) under another path; "
+                           "scanning it or its parents is refused", alias)
+    except Exception as e:
+        logger.warning("[path-policy] storage alias check failed (%s)", type(e).__name__)
+    try:
+        sweep_leftover_clones()
+    except Exception as e:
+        logger.warning("[scm] leftover clone sweep failed (%s)", type(e).__name__)
 
 
 def _check_repo_size(dest: str) -> None:

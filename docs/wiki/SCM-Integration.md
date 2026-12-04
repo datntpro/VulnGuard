@@ -6,7 +6,7 @@ Kết nối **GitHub** và **GitLab** (cloud hoặc self-managed / GitHub Enterp
 
 1. **Thêm kết nối**: chọn GitHub/GitLab, nhập Base URL (để trống = cloud) và Personal Access Token. Nút **Test** kiểm tra token.
 2. **Duyệt repo**: nút "Repo" liệt kê repo token đọc được, "+ Thêm" để chọn quét. Mỗi repo có `default_branch` (mặc định `main`), `owner_email`, `scan_types` (để trống = `SAST`, `SCA`, `SECRETS`, `IAC`) và `run_ai`.
-3. **Quét ngay**: `git clone --depth 1 --single-branch --branch <branch>` (lỗi thì thử lại nhánh mặc định) vào thư mục tạm `vgscm_*` trong `SCAN_WORKSPACE` (không đặt thì thư mục temp của hệ thống), tạo Project/Scan rồi chạy orchestrator. Thư mục tạm bị xoá sau khi quét. Token được redact khỏi log và thông báo lỗi. "Quét ngay" **không** gửi email.
+3. **Quét ngay**: `git clone --depth 1 --single-branch --branch <branch>` (lỗi thì thử lại nhánh mặc định) vào thư mục tạm `vgscm_*` trong `storage/scm_work` (thư mục dữ liệu của ứng dụng), tạo Project/Scan rồi chạy orchestrator. Thư mục tạm bị xoá sau khi quét; nếu app bị ngắt giữa chừng, lần khởi động sau xoá các thư mục `vgscm_*` trong `storage/scm_work` đã cũ hơn 10 phút. Thư mục `vgscm_*` do bản cũ để lại trong `SCAN_WORKSPACE` (hoặc thư mục temp của hệ thống) chỉ được cảnh báo trong log, không tự xoá: kiểm tra rồi xoá tay. Token được redact khỏi log và thông báo lỗi. "Quét ngay" **không** gửi email.
 4. **Lịch quét**: `interval_minutes` (mặc định 1440, tối thiểu 5), `email_report` (mặc định bật), `enabled`.
 
 ## Scheduler
