@@ -25,6 +25,8 @@ import re
 from dataclasses import dataclass, replace
 from typing import Any, Dict, Literal, Optional, Tuple, Union
 
+from api.services import ai_providers
+
 logger = logging.getLogger(__name__)
 
 Feature = Literal["triage", "reanalyze", "pentest", "pentest_summarizer", "docreview",
@@ -32,9 +34,6 @@ Feature = Literal["triage", "reanalyze", "pentest", "pentest_summarizer", "docre
 
 # Feature luôn chạy Ollama (theo thiết kế hiện tại: không bao giờ cloud)
 _LOCAL_ONLY_FEATURES = frozenset({"docreview", "coworker", "file_assistant"})
-_CLOUD_PROVIDERS = ("anthropic", "bedrock", "openai", "openrouter", "azure_openai", "gemini", "vertex", "openai_compatible")
-# [AI PR-6] provider đi qua SDK openai (Chat Completions) — dùng chung driver/probe family "openai"
-_OPENAI_FAMILY = ("openai", "openrouter", "azure_openai", "gemini", "vertex", "openai_compatible")
 
 # Mã refuse (message_key do UI dịch ở PR-5)
 AI_NO_CREDENTIAL = "AI_NO_CREDENTIAL"
@@ -209,30 +208,14 @@ def _local_route() -> LocalOllama:
 
 
 def _model_family(provider: str, sec: Dict[str, Any]) -> Tuple[str, str]:
-    if provider == "openrouter":
-        from api.services.ai_config import DEFAULT_OPENROUTER_MODEL
-        return sec.get("model") or DEFAULT_OPENROUTER_MODEL, "openai"
-    if provider == "openai":
-        return sec.get("model") or "gpt-4o", "openai"
-    if provider == "azure_openai":     # [PR-6] "model" của lời gọi = tên deployment
-        return sec.get("deployment") or sec.get("model") or "", "openai"
-    if provider == "gemini":
-        from api.services.ai_provider_params import DEFAULT_GEMINI_MODEL
-        return sec.get("model") or DEFAULT_GEMINI_MODEL, "openai"
-    if provider == "vertex":
-        from api.services.ai_provider_params import DEFAULT_VERTEX_MODEL
-        return sec.get("model") or DEFAULT_VERTEX_MODEL, "openai"
-    if provider == "openai_compatible":
-        return sec.get("model") or "", "openai"
-    if provider == "bedrock":
-        return sec.get("model") or "anthropic.claude-opus-5-5", "bedrock"
-    return sec.get("model") or "claude-opus-5-5", "anthropic_first"
+    entry = ai_providers.get(provider)
+    return (entry.family_fn if entry else ai_providers.anthropic_family)(sec)
 
 
 def _cloud_route(cfg: Dict[str, Any], ctx: Optional[LLMContext] = None) -> Route:
     """Route org (cấu hình ai_config). `cid` = hàng ai_credentials(scope='org') tương ứng nếu đã migrate."""
     provider = cfg.get("provider")
-    if provider not in _CLOUD_PROVIDERS or not isinstance(cfg.get(provider), dict):
+    if ai_providers.get(provider) is None or not isinstance(cfg.get(provider), dict):
         return Refuse(AI_BAD_PROVIDER, "ai.error.bad_provider")
     sec = cfg[provider]
     model, family = _model_family(provider, sec)
@@ -460,7 +443,7 @@ def ephemeral_route(provider: str, auth_mode: str, params: Dict[str, Any], secre
                     user_id: Optional[str]) -> Route:
     """Route cho key CHƯA LƯU (kiểm tra trước khi lưu). Secret chỉ ở RAM, được bọc ngay (Fernet hộp chung)."""
     from api.security import encrypt_secret
-    if provider not in _CLOUD_PROVIDERS:
+    if ai_providers.get(provider) is None:
         return Refuse(AI_BAD_PROVIDER, "ai.error.bad_provider")
     section = dict(params or {})
     section["auth_mode"] = auth_mode
@@ -568,7 +551,7 @@ def _sdk_http_client(cfg: Dict[str, Any], timeout: float):
     Anthropic/Bedrock (SDK 2.x) dùng httpx2; OpenAI-compatible dùng httpx."""
     from api.services import url_guard
     provider = cfg.get("provider")
-    lib = "httpx" if provider in _OPENAI_FAMILY else "httpx2"
+    lib = "httpx" if _model_family(provider, cfg.get(provider) or {})[1] == "openai" else "httpx2"
     if provider == "openai" and (cfg["openai"].get("base_url") or "").strip():
         return url_guard.guarded_async_client("cloud", timeout=timeout, lib=lib)
     if provider in ("azure_openai", "vertex", "openai_compatible"):    # [PR-6] host dựng từ tham số do người dùng/ADMIN đặt → kiểm IP + ghim ở MỖI request
@@ -577,64 +560,72 @@ def _sdk_http_client(cfg: Dict[str, Any], timeout: float):
 
 
 def _build_cloud_client(cfg: Dict[str, Any], probe: bool = False) -> Tuple[Any, str, str]:
-    """Dựng client cloud từ cfg một-provider. Secret chỉ được giải mã ở đây, vào thẳng client."""
-    provider = cfg["provider"]
+    """Dựng client cloud từ cfg một-provider, theo registry. Secret chỉ được giải mã trong builder, vào thẳng client."""
+    entry = ai_providers.get(cfg.get("provider"))
+    if entry is None:
+        raise RouteRefused(AI_BAD_PROVIDER, "ai.error.bad_provider")
     http_client = _sdk_http_client(cfg, 10.0 if probe else 180.0)
+    return entry.client_builder(cfg, http_client)
 
-    # ── OpenAI (ChatGPT) & OpenRouter — SDK openai, API tương thích ──
-    if provider in ("openai", "openrouter"):
-        from openai import AsyncOpenAI
-        from api.services.ai_config import get_api_key, OPENROUTER_BASE_URL
-        sec = cfg[provider]
-        key = get_api_key(provider, cfg)
-        if not key:
-            raise RuntimeError(f"Chưa cấu hình API key cho {provider} (Settings → AI Provider)")
-        if provider == "openrouter":
-            base_url = OPENROUTER_BASE_URL
-            default_headers = {"HTTP-Referer": "https://github.com/datntpro/VulnGuard",
-                               "X-Title": "VulnGuard"}
-            model = sec.get("model") or "anthropic/claude-3.5-sonnet"
-        else:
-            base_url = (sec.get("base_url") or "").strip() or None
-            default_headers = None
-            if base_url:    # [PR-4] URL do ADMIN đặt: kiểm SSRF lúc lưu VÀ lúc gọi (IP ghim, không redirect)
-                from api.services import url_guard
-                base_url = url_guard.check_url(base_url, "cloud")
-            model = sec.get("model") or "gpt-4o"
-        client = AsyncOpenAI(api_key=key, base_url=base_url, timeout=180.0,
-                             default_headers=default_headers, http_client=http_client)
-        return client, model, "openai"
 
-    if provider in ("azure_openai", "gemini", "vertex", "openai_compatible"):
-        return _build_extended_openai_client(cfg, http_client)
+def _build_openai_client(cfg: Dict[str, Any], http_client) -> Tuple[Any, str, str]:
+    """OpenAI (ChatGPT) & OpenRouter — SDK openai, API tương thích."""
+    from openai import AsyncOpenAI
+    from api.services.ai_config import get_api_key, OPENROUTER_BASE_URL
+    provider = cfg["provider"]
+    sec = cfg[provider]
+    key = get_api_key(provider, cfg)
+    if not key:
+        raise RuntimeError(f"Chưa cấu hình API key cho {provider} (Settings → AI Provider)")
+    if provider == "openrouter":
+        base_url = OPENROUTER_BASE_URL
+        default_headers = {"HTTP-Referer": "https://github.com/datntpro/VulnGuard",
+                           "X-Title": "VulnGuard"}
+        model = sec.get("model") or "anthropic/claude-3.5-sonnet"
+    else:
+        base_url = (sec.get("base_url") or "").strip() or None
+        default_headers = None
+        if base_url:    # [PR-4] URL do ADMIN đặt: kiểm SSRF lúc lưu VÀ lúc gọi (IP ghim, không redirect)
+            from api.services import url_guard
+            base_url = url_guard.check_url(base_url, "cloud")
+        model = sec.get("model") or "gpt-4o"
+    client = AsyncOpenAI(api_key=key, base_url=base_url, timeout=180.0,
+                         default_headers=default_headers, http_client=http_client)
+    return client, model, "openai"
 
+
+def _build_bedrock_client(cfg: Dict[str, Any], http_client) -> Tuple[Any, str, str]:
     import anthropic
 
     timeout = anthropic.Timeout(180.0, connect=10.0)
-    if provider == "bedrock":
-        b = cfg["bedrock"]
-        if b.get("region") and not valid_region(b["region"]):
-            from api.services import url_guard
-            raise url_guard.UrlRejected("region AWS không hợp lệ")   # region đi vào hostname → chặn injection
-        auth_mode = b.get("auth_mode", "aws_chain")
-        bedrock_tok = None
-        if auth_mode == "bedrock_api_key":
-            from api.services.ai_config import get_api_key
-            tok = get_api_key("bedrock", cfg)
-            if not tok:
-                raise RuntimeError("Chưa cấu hình Bedrock API key (Settings → AI Provider)")
-            # Truyền token theo TỪNG client — KHÔNG ghi os.environ (tiến trình con sẽ thừa hưởng)
-            bedrock_tok = tok
-        client = anthropic.AsyncAnthropicBedrockMantle(
-            api_key=bedrock_tok,
-            aws_region=b.get("region") or None,
-            aws_profile=(b.get("aws_profile") or None) if auth_mode == "profile" else None,
-            timeout=timeout, http_client=http_client,
-            # Bedrock không có server-side `fallbacks` → dùng middleware phía client
-            middleware=[anthropic.BetaRefusalFallbackMiddleware([{"model": "anthropic.claude-opus-4-8"}])],
-        )
-        return client, b.get("model") or "anthropic.claude-opus-5-5", "bedrock"
+    b = cfg["bedrock"]
+    if b.get("region") and not valid_region(b["region"]):
+        from api.services import url_guard
+        raise url_guard.UrlRejected("region AWS không hợp lệ")   # region đi vào hostname → chặn injection
+    auth_mode = b.get("auth_mode", "aws_chain")
+    bedrock_tok = None
+    if auth_mode == "bedrock_api_key":
+        from api.services.ai_config import get_api_key
+        tok = get_api_key("bedrock", cfg)
+        if not tok:
+            raise RuntimeError("Chưa cấu hình Bedrock API key (Settings → AI Provider)")
+        # Truyền token theo TỪNG client — KHÔNG ghi os.environ (tiến trình con sẽ thừa hưởng)
+        bedrock_tok = tok
+    client = anthropic.AsyncAnthropicBedrockMantle(
+        api_key=bedrock_tok,
+        aws_region=b.get("region") or None,
+        aws_profile=(b.get("aws_profile") or None) if auth_mode == "profile" else None,
+        timeout=timeout, http_client=http_client,
+        # Bedrock không có server-side `fallbacks` → dùng middleware phía client
+        middleware=[anthropic.BetaRefusalFallbackMiddleware([{"model": "anthropic.claude-opus-4-8"}])],
+    )
+    return client, b.get("model") or "anthropic.claude-opus-5-5", "bedrock"
 
+
+def _build_anthropic_client(cfg: Dict[str, Any], http_client) -> Tuple[Any, str, str]:
+    import anthropic
+
+    timeout = anthropic.Timeout(180.0, connect=10.0)
     a = cfg["anthropic"]
     mode = a.get("auth_mode", "api_key")
     if mode == "api_key":

@@ -3,12 +3,17 @@
 Mỗi test tái hiện PoC của reverify: ``:ro`` docker.sock vẫn cho tạo container privileged,
 ``curl | sh`` không pin, dependency ``>=`` trôi phiên bản, v.v.
 """
+import ast
 import hashlib
+import importlib.util
+import io
 import os
 import re
 import shutil
 import stat
 import subprocess
+import tarfile
+import zipfile
 from pathlib import Path
 
 import pytest
@@ -297,3 +302,217 @@ def test_native_installer_fetch_verified(tmp_path):
                             src.as_uri(), sha, str(out)], capture_output=True, text=True)
         assert (r.returncode == 0) is ok, r.stderr
         assert out.exists() is ok
+
+
+# ── W4-2 (#178.1): scripts/setup.py chỉ cài bản tải đã pin + đúng sha256 ─────
+def _dockerfile_arg(name):
+    return re.search(rf"^ARG {name}=(\S+)$", _read("api/Dockerfile"), re.M).group(1)
+
+
+@pytest.fixture()
+def installer(monkeypatch, tmp_path):
+    """Nạp riêng scripts/setup.py (module chdir lúc import) với bin_dir tạm."""
+    monkeypatch.chdir(ROOT)
+    spec = importlib.util.spec_from_file_location("_vg_setup_under_test", ROOT / "scripts" / "setup.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    bins = tmp_path / "prefix" / "bin"
+    bins.mkdir(parents=True)
+    monkeypatch.setattr(mod, "bin_dir", lambda: bins)
+    mod.test_bin = bins
+    return mod
+
+
+def _pin(mod, monkeypatch, tool, archive: Path, sha=None):
+    sha = sha or hashlib.sha256(archive.read_bytes()).hexdigest()
+    monkeypatch.setitem(mod._PINNED, (tool, mod.OSKEY, mod.ARCH), (archive.as_uri(), sha))
+
+
+def _tar_gz(path: Path, members):
+    """members: [(tên, bytes | None)] — None = symlink."""
+    with tarfile.open(path, "w:gz") as t:
+        for name, data in members:
+            info = tarfile.TarInfo(name)
+            if data is None:
+                info.type, info.linkname = tarfile.SYMTYPE, "elsewhere"
+                t.addfile(info)
+            else:
+                info.size = len(data)
+                t.addfile(info, io.BytesIO(data))
+    return path
+
+
+def _zip(path: Path, members):
+    with zipfile.ZipFile(path, "w") as z:
+        for name, data in members:
+            info = zipfile.ZipInfo(name)
+            info.external_attr = 0o100755 << 16
+            z.writestr(info, data)
+    return path
+
+
+def test_setup_py_runs_no_remote_scripts():
+    src = _read("scripts/setup.py")
+    assert not re.search(r"\|\s*(sh|bash)\b", src)
+    assert "install.sh" not in src
+    strings = [n.value for n in ast.walk(ast.parse(src)) if isinstance(n, ast.Constant) and isinstance(n.value, str)]
+    assert not [s for s in strings if re.search(r"\b(curl|wget)\b", s)]
+
+
+def test_setup_py_downloads_only_through_fetch_verified():
+    tree = ast.parse(_read("scripts/setup.py"))
+    fetchers = ("urlopen", "urlretrieve")
+
+    def calls(node):
+        return [n for n in ast.walk(node) if isinstance(n, ast.Call)
+                and getattr(n.func, "attr", getattr(n.func, "id", None)) in fetchers]
+
+    guarded = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "fetch_verified")
+    assert calls(guarded) and len(calls(tree)) == len(calls(guarded))
+
+
+def test_setup_py_pin_table_is_well_formed(installer):
+    tools = {t for t, _, _ in installer._PINNED}
+    assert tools == {"trivy", "grype", "katana", "nuclei", "ffuf", "sonar-scanner"}
+    for tool in tools:
+        for os_name in ("linux", "darwin"):
+            for arch in ("amd64", "arm64"):
+                assert (tool, os_name, arch) in installer._PINNED
+        assert tool in installer._MANUAL
+    for url, sha in installer._PINNED.values():
+        assert url.startswith("https://") and re.fullmatch(r"[0-9a-f]{64}", sha), url
+    assert len({sha for _, sha in installer._PINNED.values()}) == len(installer._PINNED)
+
+
+@pytest.mark.parametrize("tool,prefix,version_arg", [
+    ("trivy", "TRIVY", "TRIVY_VERSION"), ("grype", "GRYPE", "GRYPE_VERSION"),
+    ("katana", "KATANA", "KATANA_VERSION"), ("nuclei", "NUCLEI", "NUCLEI_VERSION"),
+    ("ffuf", "FFUF", "FFUF_VERSION"), ("sonar-scanner", "SONAR", "SONAR_SCANNER_VERSION"),
+])
+def test_setup_py_linux_pins_match_dockerfile(installer, tool, prefix, version_arg):
+    block = next(b for b in _dockerfile_run_blocks() if f"{prefix}_SHA256_AMD64" in b)
+    template = re.search(r'curl -fsSL "(https://[^"]+)"', block).group(1)
+    arch_names = re.search(r"then \w+=(\w+); SUM=.*?else \w+=(\w+); SUM=", block)
+    for arch, arch_name in (("arm64", arch_names.group(1)), ("amd64", arch_names.group(2))):
+        url, sha = installer._PINNED[(tool, "linux", arch)]
+        assert sha == _dockerfile_arg(f"{prefix}_SHA256_{arch.upper()}")
+        expected = template.replace("${%s}" % version_arg, _dockerfile_arg(version_arg))
+        assert url == re.sub(r"\$\{(A|SC_ARCH)\}", arch_name, expected)
+
+
+def test_setup_py_seclists_matches_dockerfile_tag(installer):
+    assert installer.SECLISTS_TAG == _dockerfile_arg("SECLISTS_TAG")
+    assert re.fullmatch(r"[0-9a-f]{40}", installer.SECLISTS_COMMIT)
+
+
+@pytest.mark.parametrize("pack,suffix", [(_tar_gz, ".tar.gz"), (_zip, ".zip")])
+def test_setup_py_installs_when_sha_matches(installer, monkeypatch, tmp_path, pack, suffix):
+    name = "grype" + installer.EXE
+    arc = pack(tmp_path / f"a{suffix}", [(name, b"binary")])
+    _pin(installer, monkeypatch, "grype", arc)
+    assert installer.download_bin("grype") is True
+    dest = installer.test_bin / name
+    assert dest.read_bytes() == b"binary"
+    assert installer.IS_WIN or os.access(dest, os.X_OK)
+
+
+def test_setup_py_refuses_wrong_sha(installer, monkeypatch, tmp_path, capsys):
+    arc = _tar_gz(tmp_path / "a.tar.gz", [("grype", b"binary")])
+    _pin(installer, monkeypatch, "grype", arc, sha="0" * 64)
+    out = tmp_path / "fetched"
+    assert installer.fetch_verified(arc.as_uri(), "0" * 64, out) is False
+    assert not out.exists()
+    assert installer.download_bin("grype") is False
+    assert not list(installer.test_bin.iterdir())
+    assert "sha256" in capsys.readouterr().out
+
+
+def test_setup_py_failed_download_leaves_nothing(installer, tmp_path):
+    out = tmp_path / "fetched"
+    assert installer.fetch_verified((tmp_path / "missing").as_uri(), "0" * 64, out) is False
+    assert not out.exists()
+
+
+@pytest.mark.parametrize("pack,suffix", [(_tar_gz, ".tar.gz"), (_zip, ".zip")])
+@pytest.mark.parametrize("bad", ["../x", "/abs/x"])
+def test_setup_py_refuses_unsafe_archive_paths(installer, monkeypatch, tmp_path, pack, suffix, bad):
+    arc = pack(tmp_path / f"a{suffix}", [("grype" + installer.EXE, b"binary"), (bad, b"extra")])
+    _pin(installer, monkeypatch, "grype", arc)
+    assert installer.download_bin("grype") is False
+    assert not list(installer.test_bin.iterdir())
+
+
+def test_setup_py_refuses_non_regular_tar_member(installer, monkeypatch, tmp_path):
+    arc = _tar_gz(tmp_path / "a.tar.gz", [("grype", None)])
+    _pin(installer, monkeypatch, "grype", arc)
+    assert installer.download_bin("grype") is False
+    assert not list(installer.test_bin.iterdir())
+
+
+def test_setup_py_unpinned_platform_installs_nothing(installer, monkeypatch, capsys):
+    monkeypatch.setattr(installer, "ARCH", "riscv64")
+    monkeypatch.setattr(installer.urllib.request, "urlopen",
+                        lambda *a, **k: pytest.fail("không được tải khi không có bản pin"))
+    for tool in ("trivy", "grype", "katana", "nuclei", "ffuf"):
+        assert installer.download_bin(tool) is False
+    assert installer._install_sonar_scanner() is False
+    out = capsys.readouterr().out
+    assert "riscv64" in out and installer._MANUAL["trivy"] in out
+    assert not list(installer.test_bin.iterdir())
+
+
+@pytest.mark.parametrize("group,tool", [("sca", "trivy"), ("container", "grype")])
+@pytest.mark.parametrize("packaged", [True, False])
+def test_setup_py_package_manager_first_then_pinned(installer, monkeypatch, group, tool, packaged):
+    seen = []
+    monkeypatch.setattr(installer, "pip_install", lambda *p: True)
+    monkeypatch.setattr(installer, "has", lambda t: False)
+    monkeypatch.setattr(installer, "sys_install", lambda t: seen.append(("pkg", t)) or packaged)
+    monkeypatch.setattr(installer, "download_bin", lambda t: seen.append(("pinned", t)) or True)
+    installer.install_group(group)
+    assert seen == [("pkg", tool)] + ([] if packaged else [("pinned", tool)])
+
+
+def test_setup_py_ollama_is_manual(installer, monkeypatch, capsys):
+    monkeypatch.setattr(installer, "IS_WIN", False)
+    monkeypatch.setattr(installer, "IS_MAC", False)
+    monkeypatch.setattr(installer, "has", lambda t: False)
+    monkeypatch.setattr(installer.subprocess, "run", lambda *a, **k: pytest.fail("không chạy lệnh nào"))
+    installer.install_group("ai")
+    assert "ollama.com/download" in capsys.readouterr().out
+
+
+@pytest.mark.skipif(os.name == "nt", reason="symlink + quyền thực thi kiểu POSIX")
+@pytest.mark.parametrize("good_sha", [True, False])
+def test_setup_py_sonar_scanner_is_verified(installer, monkeypatch, tmp_path, good_sha):
+    platform_tag = "linux-x64"
+    inner = f"sonar-scanner-{installer._SONAR_V}-{platform_tag}"
+    arc = _zip(tmp_path / "s.zip", [(f"{inner}/bin/sonar-scanner", b"#!/bin/sh\n"), (f"{inner}/jre/bin/java", b"j")])
+    # tên thư mục trong archive suy ra từ URL đã pin → giữ đúng dạng URL
+    monkeypatch.setattr(installer, "_SONAR", (tmp_path / "sonar-scanner-cli-").as_uri())
+    url = f"{installer._SONAR}{platform_tag}.zip"
+    arc.rename(tmp_path / url.rsplit("/", 1)[1])
+    real = hashlib.sha256((tmp_path / url.rsplit("/", 1)[1]).read_bytes()).hexdigest()
+    monkeypatch.setitem(installer._PINNED, ("sonar-scanner", installer.OSKEY, installer.ARCH),
+                        (url, real if good_sha else "0" * 64))
+    assert installer._install_sonar_scanner() is good_sha
+    root = installer.test_bin.parent / "sonar-scanner"
+    if good_sha:
+        assert (installer.test_bin / "sonar-scanner").is_symlink()
+        assert os.access(root / inner / "jre" / "bin" / "java", os.X_OK)
+    else:
+        assert not root.exists() and not list(installer.test_bin.iterdir())
+
+
+@pytest.mark.skipif(not hasattr(os, "geteuid"), reason="chỉ Linux/macOS")
+@pytest.mark.parametrize("match", [True, False])
+def test_setup_py_seclists_checks_commit_before_copy(installer, monkeypatch, tmp_path, match):
+    commands = []
+    monkeypatch.setattr(installer.Path, "home", classmethod(lambda cls: tmp_path))
+    monkeypatch.setattr(installer, "run", lambda cmd, **k: commands.append(cmd) or True)
+    head = installer.SECLISTS_COMMIT if match else "0" * 40
+    monkeypatch.setattr(installer.subprocess, "run",
+                        lambda cmd, **k: subprocess.CompletedProcess(cmd, 0, stdout=head + "\n"))
+    assert installer._install_seclists() is match
+    assert commands[0][:2] == ["git", "clone"] and "sudo" not in commands[0]
+    assert any("cp" in c for c in commands) is match

@@ -10,6 +10,8 @@ hoặc trực tiếp:  python3 scripts/setup.py
   python3 scripts/setup.py --docker             # dùng Docker Compose (mọi OS)
 """
 import argparse
+import hashlib
+import hmac
 import os
 import platform
 import shutil
@@ -26,10 +28,10 @@ os.chdir(ROOT)
 
 IS_WIN = platform.system() == "Windows"
 IS_MAC = platform.system() == "Darwin"
-OSID = "windows" if IS_WIN else ("macOS" if IS_MAC else "linux")      # token ProjectDiscovery
-FFUF_OS = "windows" if IS_WIN else ("macos" if IS_MAC else "linux")
+OSKEY = {"Linux": "linux", "Darwin": "darwin", "Windows": "windows"}.get(platform.system(), platform.system().lower())
 m = platform.machine().lower()
-ARCH = "arm64" if m in ("arm64", "aarch64") else "amd64"
+# Kiến trúc lạ giữ nguyên tên → không khớp bản pin nào → không tải gì.
+ARCH = "arm64" if m in ("arm64", "aarch64") else ("amd64" if m in ("amd64", "x86_64") else m)
 EXE = ".exe" if IS_WIN else ""
 
 # ── màu (tắt trên Windows cổ) ──
@@ -42,7 +44,72 @@ def y(s): print(_c("33", s))
 def r(s): print(_c("31", s))
 def hr(): print("─" * 60)
 
-PY_V = {"katana": "1.5.0", "nuclei": "3.4.7", "ffuf": "2.1.0"}
+# ── Bản tải đã pin ────────────────────────────────────────────
+# Mọi file script này tự tải đều pin phiên bản + sha256 lấy từ file checksum CHÍNH THỨC của
+# nhà phát hành (không bao giờ tính từ file vừa tải). Giá trị Linux trùng ARG trong api/Dockerfile.
+# Đổi phiên bản: cập nhật bảng này cùng api/Dockerfile và trình cài trong install/.
+_TRIVY = "https://github.com/aquasecurity/trivy/releases/download/v0.76.2/trivy_0.76.2_"
+_GRYPE = "https://github.com/anchore/grype/releases/download/v0.122.1/grype_0.122.1_"
+_KATANA = "https://github.com/projectdiscovery/katana/releases/download/v1.5.0/katana_1.5.0_"
+_NUCLEI = "https://github.com/projectdiscovery/nuclei/releases/download/v3.4.7/nuclei_3.4.7_"
+_FFUF = "https://github.com/ffuf/ffuf/releases/download/v2.1.0/ffuf_2.1.0_"
+_SONAR_V = "6.2.1.4610"
+_SONAR = f"https://binaries.sonarsource.com/Distribution/sonar-scanner-cli/sonar-scanner-cli-{_SONAR_V}-"
+
+_PINNED = {  # (tool, os, arch): (url, sha256)
+    # sha256: https://github.com/aquasecurity/trivy/releases/download/v0.76.2/trivy_0.76.2_checksums.txt
+    ("trivy", "linux", "amd64"): (_TRIVY + "Linux-64bit.tar.gz", "bc0fc726e017b8927a62b2d3531d7a84ee01769daf5c99ed866dced54089fdbf"),
+    ("trivy", "linux", "arm64"): (_TRIVY + "Linux-ARM64.tar.gz", "ab9d51f86e6a5fb936f605faff6b593ac51bc378fff4d3e8b9d58358b9c367c3"),
+    ("trivy", "darwin", "amd64"): (_TRIVY + "macOS-64bit.tar.gz", "e08bb9ea449ecf66c6bfb03cbb8697c503ff33d35fc585c9747e3eaeb7ed4c7b"),
+    ("trivy", "darwin", "arm64"): (_TRIVY + "macOS-ARM64.tar.gz", "ae7ea358326960406b703c77b2ac490190797d80b306b5b50c2a27221da0a5b8"),
+    ("trivy", "windows", "amd64"): (_TRIVY + "windows-64bit.zip", "691f737a7e5566a673c3a74dab9160552ec32101e953b659e5c77443d16dddb6"),
+    # sha256: https://github.com/anchore/grype/releases/download/v0.122.1/grype_0.122.1_checksums.txt
+    ("grype", "linux", "amd64"): (_GRYPE + "linux_amd64.tar.gz", "f1ba7e2917ee1395618de20a98da0aa7c0fb1788927797651047c50502a37538"),
+    ("grype", "linux", "arm64"): (_GRYPE + "linux_arm64.tar.gz", "819e5be3d9516432fedb7b6b56df7306c3a16607606dfc05826eefbb00e471da"),
+    ("grype", "darwin", "amd64"): (_GRYPE + "darwin_amd64.tar.gz", "8063aef11b52e6da342068aa6980e92f40b28849eff990c8375a0a8e6b6dfbc5"),
+    ("grype", "darwin", "arm64"): (_GRYPE + "darwin_arm64.tar.gz", "8bbb3c01695d1e954875cf9f7403c5d3cdb652caf763867955fad520e3cd6c00"),
+    ("grype", "windows", "amd64"): (_GRYPE + "windows_amd64.zip", "24e19d6378782d2da343b80c632e342bcdd3bd1bf44e415a0ff81cf85ce1043a"),
+    # sha256: https://github.com/projectdiscovery/katana/releases/download/v1.5.0/katana-{linux,mac,windows}-checksums.txt
+    ("katana", "linux", "amd64"): (_KATANA + "linux_amd64.zip", "592890e5febaf5706d0a962d96299512418d6eccce6388cf1600e1f078ed359d"),
+    ("katana", "linux", "arm64"): (_KATANA + "linux_arm64.zip", "ca03709887bbf23b2110d48bbf8aeacc5cb0915c8dda0f035dc79a53bcfd68e4"),
+    ("katana", "darwin", "amd64"): (_KATANA + "macOS_amd64.zip", "9d8b0ada4bd0dba817df2bb8a39689b96d1f79d23ea11451a59ab2227de93f29"),
+    ("katana", "darwin", "arm64"): (_KATANA + "macOS_arm64.zip", "6f4c437a06e383257554190f8bfecc5d42ae0a11b4912c94fa5e94a53655a43e"),
+    ("katana", "windows", "amd64"): (_KATANA + "windows_amd64.zip", "fa2bb07fdfc4173fd5db16627b4ff5d573190e8ffef4de6d580c6660ff6bae17"),
+    ("katana", "windows", "arm64"): (_KATANA + "windows_arm64.zip", "2c9f33a511225bf806e1c0ee034cb80a4ab00b8240a93e14da499011474c42bc"),
+    # sha256: https://github.com/projectdiscovery/nuclei/releases/download/v3.4.7/nuclei_3.4.7_checksums.txt
+    ("nuclei", "linux", "amd64"): (_NUCLEI + "linux_amd64.zip", "1eb0c78ab15c1a271ae4cc86c5d08cb386cda89e69ecb0cd1a4356da8abdf0dd"),
+    ("nuclei", "linux", "arm64"): (_NUCLEI + "linux_arm64.zip", "5b46e7bde6b79a5bf0697d002139630e9f7f34dcb3ab95fc7cb980983d9cdb89"),
+    ("nuclei", "darwin", "amd64"): (_NUCLEI + "macOS_amd64.zip", "68d8426cd2a32fc889e915f8527287a86af051f14648782a0d50fed7417ca402"),
+    ("nuclei", "darwin", "arm64"): (_NUCLEI + "macOS_arm64.zip", "4cdb84f46251f529be8b09ebc52e8001bec0836712e878658230926fa7805883"),
+    ("nuclei", "windows", "amd64"): (_NUCLEI + "windows_amd64.zip", "3461ee9f48e68095be0498f42cb4537f2cfbcb9fb3b8cb52bc3ec08cdc15824e"),
+    # sha256: https://github.com/ffuf/ffuf/releases/download/v2.1.0/ffuf_2.1.0_checksums.txt
+    ("ffuf", "linux", "amd64"): (_FFUF + "linux_amd64.tar.gz", "fc2c82736c14dcbea4daf3d3cf3878c1c4773008ba45c2bc0fceba7d17b40bb5"),
+    ("ffuf", "linux", "arm64"): (_FFUF + "linux_arm64.tar.gz", "6ae920d09d5202762fca21967a460c6fb88135bdfa806bee4d3d2c430dcedeea"),
+    ("ffuf", "darwin", "amd64"): (_FFUF + "macOS_amd64.tar.gz", "d2d8a561f166d34d60d90f2f9b0a7ebe1414c0836549a1292e8da3206ac8781d"),
+    ("ffuf", "darwin", "arm64"): (_FFUF + "macOS_arm64.tar.gz", "df1fdfbdc7ab6abb54cdf212452d585121bf291512649cf36c43a18d849f960e"),
+    ("ffuf", "windows", "amd64"): (_FFUF + "windows_amd64.zip", "c0aec0289f1963cfc38a204f9ebe97712441c670fa7d7aad145cf87b15f038d4"),
+    ("ffuf", "windows", "arm64"): (_FFUF + "windows_arm64.zip", "b2038093c9cf888ceb7a8733650ae2441b1374ca750504b9b4e6c36372b947db"),
+    # sha256: file <url>.sha256 cạnh mỗi bản trên binaries.sonarsource.com
+    ("sonar-scanner", "linux", "amd64"): (_SONAR + "linux-x64.zip", "0b8a3049f0bd5de7abc1582c78c233960d3d4ed7cc983a1d1635e8552f8bb439"),
+    ("sonar-scanner", "linux", "arm64"): (_SONAR + "linux-aarch64.zip", "f67819e7a52ed4c28b541baa5bca0621446314de148f889d7d2d7ff239808f0c"),
+    ("sonar-scanner", "darwin", "amd64"): (_SONAR + "macosx-x64.zip", "471348fcb912584f093cebf28114322455979d2cceb1654e0a7990da50add94f"),
+    ("sonar-scanner", "darwin", "arm64"): (_SONAR + "macosx-aarch64.zip", "583b1ed386b6f61ddfbb39c0ae169355e96a8e1852b0210a5a5ca4f7487347c1"),
+    ("sonar-scanner", "windows", "amd64"): (_SONAR + "windows-x64.zip", "b7de8d75c43093e0353e6a3147c3720cafac1c38da96bc61123657197086a1c9"),
+}
+
+_MANUAL = {  # trang tải thủ công khi không có bản pin
+    "trivy": "github.com/aquasecurity/trivy/releases",
+    "grype": "github.com/anchore/grype/releases",
+    "katana": "github.com/projectdiscovery/katana/releases",
+    "nuclei": "github.com/projectdiscovery/nuclei/releases",
+    "ffuf": "github.com/ffuf/ffuf/releases",
+    "sonar-scanner": "docs.sonarsource.com/sonarqube/latest/analyzing-source-code/scanners/sonarscanner",
+}
+
+# Wordlist (dữ liệu): cùng tag với api/Dockerfile, kiểm đúng commit trước khi chép vào /usr/share.
+SECLISTS_TAG = "2026.2"
+SECLISTS_COMMIT = "145f1f45ba7bc5fd6b3966d3a79bf95654deb20e"
+SECLISTS_DIR = "/usr/share/seclists"
 
 GROUPS = [
     ("sast", "SAST — quét source code (semgrep*, bandit)"),
@@ -68,7 +135,7 @@ def bin_dir() -> Path:
     if IS_WIN:
         d = Path(os.environ.get("LOCALAPPDATA", ROOT)) / "VulnGuard" / "bin"
     else:
-        # 1.6: các lệnh cài (curl ... | sh -b <dir>) KHÔNG dùng sudo → nếu
+        # 1.6: bản tải đã pin được đặt vào đây, ưu tiên không dùng sudo → nếu
         # /usr/local/bin không ghi trực tiếp được thì dùng ~/.local/bin cho chắc.
         d = Path("/usr/local/bin")
         if not os.access(d, os.W_OK):
@@ -118,37 +185,85 @@ def pip_install(*pkgs):
     return ok
 
 
-def download_bin(url, member, out_name):
-    """Tải archive, rút 1 binary vào bin_dir. member có thể kèm .exe."""
+def fetch_verified(url: str, sha256: str, dest: Path) -> bool:
+    """Tải url vào dest và so sha256. Tải lỗi hoặc sai checksum → xoá dest, trả False."""
+    digest = hashlib.sha256()
+    try:
+        with urllib.request.urlopen(url, timeout=60) as resp, open(dest, "wb") as out:
+            for chunk in iter(lambda: resp.read(1 << 20), b""):
+                digest.update(chunk)
+                out.write(chunk)
+    except Exception as e:
+        dest.unlink(missing_ok=True)
+        y(f"  ⚠ Tải thất bại: {url} ({type(e).__name__}: {e})")
+        return False
+    if not hmac.compare_digest(digest.hexdigest(), sha256.lower()):
+        dest.unlink(missing_ok=True)
+        y(f"  ⚠ Sai sha256 — đã xoá file, không cài: {url}\n"
+          f"      mong đợi {sha256}\n      nhận     {digest.hexdigest()}")
+        return False
+    return True
+
+
+def pinned(tool):
+    """(url, sha256) cho máy này, hoặc None kèm cảnh báo cài thủ công."""
+    entry = _PINNED.get((tool, OSKEY, ARCH))
+    if entry is None:
+        y(f"  ⚠ {tool}: không có bản pin cho {OSKEY}/{ARCH} — cài thủ công từ {_MANUAL[tool]}")
+    return entry
+
+
+def _unsafe_member(name: str) -> bool:
+    n = name.replace("\\", "/")
+    return n.startswith("/") or ".." in n.split("/") or n[1:2] == ":"
+
+
+def _extract_member(arc: Path, url: str, member: str, target: Path) -> bool:
+    """Rút đúng một file thường tên `member`[.exe] ra `target`. Archive có đường dẫn lạ → lỗi."""
+    wanted = (member, member + ".exe")
+    if url.endswith(".zip"):
+        with zipfile.ZipFile(arc) as z:
+            if any(_unsafe_member(n) for n in z.namelist()):
+                raise ValueError("Archive chứa đường dẫn không an toàn")
+            name = next((n for n in z.namelist() if Path(n).name in wanted), None)
+            if not name:
+                return False
+            with z.open(name) as src, open(target, "wb") as dst:
+                shutil.copyfileobj(src, dst)
+        return True
+    with tarfile.open(arc) as t:
+        members = t.getmembers()
+        if any(_unsafe_member(i.name) for i in members):
+            raise ValueError("Archive chứa đường dẫn không an toàn")
+        info = next((i for i in members if i.isfile() and Path(i.name).name in wanted), None)
+        if not info:
+            return False
+        with t.extractfile(info) as src, open(target, "wb") as dst:
+            shutil.copyfileobj(src, dst)
+    return True
+
+
+def download_bin(tool) -> bool:
+    """Tải archive đã pin, kiểm sha256 rồi mới rút binary `tool` vào bin_dir."""
+    entry = pinned(tool)
+    if entry is None:
+        return False
+    url, sha256 = entry
     try:
         with tempfile.TemporaryDirectory() as td:
-            tdp = Path(td)
-            arc = tdp / "arc"
-            urllib.request.urlretrieve(url, arc)
-            target = tdp / (out_name + EXE)
-            if url.endswith(".zip"):
-                with zipfile.ZipFile(arc) as z:
-                    name = next((n for n in z.namelist() if Path(n).name in (member, member + ".exe")), None)
-                    if not name:
-                        return False
-                    with z.open(name) as src, open(target, "wb") as dst:
-                        shutil.copyfileobj(src, dst)
-            elif url.endswith((".tar.gz", ".tgz")):
-                with tarfile.open(arc) as t:
-                    name = next((n for n in t.getnames() if Path(n).name in (member, member + ".exe")), None)
-                    if not name:
-                        return False
-                    f = t.extractfile(name)
-                    with open(target, "wb") as dst:
-                        shutil.copyfileobj(f, dst)
-            else:
-                shutil.move(str(arc), str(target))
-            dest = bin_dir() / (out_name + EXE)
-            _place(target, dest)
+            arc = Path(td) / "arc"
+            if not fetch_verified(url, sha256, arc):
+                return False
+            target = Path(td) / (tool + EXE)
+            if not _extract_member(arc, url, tool, target):
+                y(f"  ⚠ {tool}: không thấy binary trong archive")
+                return False
             if not IS_WIN:
-                os.chmod(dest, 0o755)
-            return True
-    except Exception:
+                os.chmod(target, 0o755)
+            _place(target, bin_dir() / (tool + EXE))
+        return True
+    except Exception as e:
+        y(f"  ⚠ {tool}: cài thất bại ({type(e).__name__}: {e})")
         return False
 
 
@@ -159,23 +274,20 @@ def _place(src: Path, dest: Path):
         subprocess.run(["sudo", "mv", str(src), str(dest)], check=True)
 
 
-def pd_url(tool):  # ProjectDiscovery (katana/nuclei) + ffuf
-    v = PY_V[tool]
-    if tool == "ffuf":
-        ext = "zip" if IS_WIN else "tar.gz"
-        return f"https://github.com/ffuf/ffuf/releases/download/v{v}/ffuf_{v}_{FFUF_OS}_{ARCH}.{ext}"
-    return f"https://github.com/projectdiscovery/{tool}/releases/download/v{v}/{tool}_{v}_{OSID}_{ARCH}.zip"
-
-
-def _install_sonar_scanner(url, version, platform_tag):
-    """Giải nén toàn bộ SonarScanner CLI (kèm JRE) vào bin_dir/.. rồi link bin."""
+def _install_sonar_scanner() -> bool:
+    """Giải nén toàn bộ SonarScanner CLI (kèm JRE) đã kiểm sha256 vào bin_dir/.. rồi link bin."""
+    entry = pinned("sonar-scanner")
+    if entry is None:
+        return False
+    url, sha256 = entry
+    inner_name = f"sonar-scanner-{_SONAR_V}-{url[len(_SONAR):-len('.zip')]}"
     try:
-        import tempfile as _t
-        dest_root = bin_dir().parent / "sonar-scanner"
-        dest_root.mkdir(parents=True, exist_ok=True)
-        with _t.TemporaryDirectory() as td:
+        with tempfile.TemporaryDirectory() as td:
             arc = Path(td) / "s.zip"
-            urllib.request.urlretrieve(url, arc)  # noqa
+            if not fetch_verified(url, sha256, arc):
+                return False
+            dest_root = bin_dir().parent / "sonar-scanner"
+            dest_root.mkdir(parents=True, exist_ok=True)
             with zipfile.ZipFile(arc) as z:
                 root_abs = str(dest_root.resolve())
                 for member in z.infolist():
@@ -183,8 +295,12 @@ def _install_sonar_scanner(url, version, platform_tag):
                     # chống zip-slip: member phải nằm trong dest_root
                     if str(target) != root_abs and not str(target).startswith(root_abs + os.sep):
                         raise ValueError(f"Archive member thoát thư mục: {member.filename}")
-                    z.extract(member, dest_root)
-        inner = dest_root / f"sonar-scanner-{version}-{platform_tag}"
+                for member in z.infolist():
+                    path = z.extract(member, dest_root)
+                    # zipfile bỏ quyền thực thi → JRE đi kèm (jre/bin/java) sẽ không chạy được
+                    if not IS_WIN and not member.is_dir() and (member.external_attr >> 16) & 0o111:
+                        os.chmod(path, 0o755)
+        inner = dest_root / inner_name
         launcher = inner / "bin" / ("sonar-scanner.bat" if IS_WIN else "sonar-scanner")
         if not launcher.exists():
             return False
@@ -198,7 +314,29 @@ def _install_sonar_scanner(url, version, platform_tag):
             # Windows: thêm thư mục bin vào PATH người dùng là trách nhiệm user; báo đường dẫn
             print(f"    (Windows: thêm vào PATH: {inner / 'bin'})")
         return True
-    except Exception:
+    except Exception as e:
+        y(f"  ⚠ sonar-scanner: cài thất bại ({type(e).__name__}: {e})")
+        return False
+
+
+def _install_seclists() -> bool:
+    """Clone SecLists đúng tag bằng user thường, kiểm commit, rồi mới chép vào /usr/share (sudo)."""
+    sudo = [] if os.geteuid() == 0 else ["sudo"]
+    quiet = {"stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL}
+    try:
+        # Tạm trong HOME: /tmp có thể là tmpfs quá nhỏ cho bộ wordlist.
+        with tempfile.TemporaryDirectory(dir=Path.home()) as td:
+            src = Path(td) / "seclists"
+            if not run(["git", "clone", "--depth", "1", "--branch", SECLISTS_TAG,
+                        "https://github.com/danielmiessler/SecLists.git", str(src)], **quiet):
+                return False
+            head = subprocess.run(["git", "-C", str(src), "rev-parse", "HEAD"],
+                                  capture_output=True, text=True).stdout.strip()
+            if head != SECLISTS_COMMIT:
+                y(f"  ⚠ SecLists: tag {SECLISTS_TAG} không trỏ đúng commit đã pin — không cài")
+                return False
+            return run([*sudo, "cp", "-R", str(src), SECLISTS_DIR], **quiet)
+    except OSError:
         return False
 
 
@@ -212,11 +350,7 @@ def install_group(key):
     elif key == "sca":
         pip_install("pip-audit")
         if not has("trivy"):
-            if sys_install("trivy"):
-                g("  ✓ trivy")
-            elif not IS_WIN and run(["bash", "-c",
-                 f"curl -sfL https://raw.githubusercontent.com/aquasecurity/trivy/main/contrib/install.sh | sh -s -- -b {bin_dir()}"],
-                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL):
+            if sys_install("trivy") or download_bin("trivy"):
                 g("  ✓ trivy")
             else:
                 y("  ⚠ trivy — cài thủ công (github.com/aquasecurity/trivy)")
@@ -230,11 +364,7 @@ def install_group(key):
             g("  ✓ hadolint") if sys_install("hadolint") else y("  ⚠ hadolint — github.com/hadolint/hadolint/releases")
     elif key == "container":
         if not has("grype"):
-            if sys_install("grype"):
-                g("  ✓ grype")
-            elif not IS_WIN and run(["bash", "-c",
-                 f"curl -sSfL https://raw.githubusercontent.com/anchore/grype/main/install.sh | sh -s -- -b {bin_dir()}"],
-                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL):
+            if sys_install("grype") or download_bin("grype"):
                 g("  ✓ grype")
             else:
                 y("  ⚠ grype — github.com/anchore/grype/releases")
@@ -242,7 +372,7 @@ def install_group(key):
         for t in ("katana", "nuclei"):
             if has(t):
                 continue
-            g(f"  ✓ {t}") if download_bin(pd_url(t), t, t) else y(f"  ⚠ {t} — github.com/projectdiscovery/{t}/releases")
+            g(f"  ✓ {t}") if download_bin(t) else y(f"  ⚠ {t} — github.com/projectdiscovery/{t}/releases")
         if has("nuclei"):
             subprocess.run([shutil.which("nuclei") or "nuclei", "-update-templates", "-silent"],
                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -251,32 +381,23 @@ def install_group(key):
             if not has(t):
                 g(f"  ✓ {t}") if sys_install(t) else y(f"  ⚠ {t} — cài qua {pkg_mgr() or 'trình quản lý gói'}" + (" / nmap.org" if t == "nmap" else ""))
         if not has("ffuf"):
-            g("  ✓ ffuf") if (sys_install("ffuf") or download_bin(pd_url("ffuf"), "ffuf", "ffuf")) else y("  ⚠ ffuf — github.com/ffuf/ffuf/releases")
-        if not IS_WIN and not IS_MAC and not Path("/usr/share/seclists").exists():
-            run(["bash", "-c", "sudo git clone --depth 1 https://github.com/danielmiessler/SecLists.git /usr/share/seclists"],
-                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            g("  ✓ ffuf") if (sys_install("ffuf") or download_bin("ffuf")) else y("  ⚠ ffuf — github.com/ffuf/ffuf/releases")
+        if not IS_WIN and not IS_MAC and not Path(SECLISTS_DIR).exists():
+            if not _install_seclists():
+                y("  ⚠ SecLists — cài thủ công (github.com/danielmiessler/SecLists) vào " + SECLISTS_DIR)
     elif key == "sonar":
         if has("sonar-scanner"):
             return
         if IS_MAC and pkg_mgr() == "brew":
             g("  ✓ sonar-scanner") if sys_install("sonar-scanner") else y("  ⚠ sonar-scanner — brew install sonar-scanner")
+        elif _install_sonar_scanner():
+            g("  ✓ sonar-scanner")
         else:
-            v = "6.2.1.4610"
-            sc_os = "windows" if IS_WIN else ("macosx" if IS_MAC else "linux")
-            sc_arch = "aarch64" if ARCH == "arm64" else "x64"
-            url = f"https://binaries.sonarsource.com/Distribution/sonar-scanner-cli/sonar-scanner-cli-{v}-{sc_os}-{sc_arch}.zip"
-            if _install_sonar_scanner(url, v, f"{sc_os}-{sc_arch}"):
-                g("  ✓ sonar-scanner")
-            else:
-                y("  ⚠ sonar-scanner — tải tại docs.sonarsource.com/sonarqube/latest/analyzing-source-code/scanners/sonarscanner")
+            y("  ⚠ sonar-scanner — tải tại " + _MANUAL["sonar-scanner"])
     elif key == "ai":
         if not has("ollama"):
-            if IS_WIN or IS_MAC:
-                y("  ⚠ Tải Ollama tại ollama.com/download (rồi: ollama pull llama3.2)")
-            else:
-                run(["bash", "-c", "curl -fsSL https://ollama.com/install.sh | sh"],
-                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-                g("  ✓ ollama (nhớ: ollama pull llama3.2)") if has("ollama") else y("  ⚠ ollama — ollama.com")
+            # Không chạy script cài của upstream: không có checksum theo phiên bản để kiểm.
+            y("  ⚠ Tải Ollama tại ollama.com/download (rồi: ollama pull llama3.2)")
 
 
 def check_tools():

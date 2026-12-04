@@ -11,13 +11,14 @@ import os
 import re
 import shutil
 import tempfile
-from typing import List, Dict, Any
+import time
+from typing import List, Dict, Any, Tuple
 
 import yaml
 
 from scanner.scanners.sca import _trivy_err, trivy_env
 from scanner.scanners.base import (find_files, ScannerRunError, BaseScanner, run_command, normalize_severity,
-                                   make_fingerprint, classify_failed_run)
+                                   make_fingerprint, classify_failed_run, _setting)
 
 logger = logging.getLogger(__name__)
 
@@ -47,6 +48,16 @@ _K8S_POD_PATH = {
     "CronJob": ("spec", "jobTemplate", "spec", "template", "spec"),
 }
 _PROBE_MAX_BYTES = 256 * 1024
+# Bounds for the whole probe (all frameworks together), on top of the per-file and file-count caps.
+_PROBE_TOTAL_BYTES = 8 * 1024 * 1024
+_PROBE_MAX_S = 10
+
+# Inputs that scale the checkov time budget.
+_IAC_FILE_PATTERNS = ("*.tf", "*.yaml", "*.yml", "*.json", "Dockerfile*")
+_IAC_COUNT_CAP = 5000
+_KUSTOMIZE_FILES = ("kustomization.yaml", "kustomization.yml", "Kustomization")
+
+_clock = time.monotonic
 
 
 def _is_k8s_workload(text: str) -> bool:
@@ -72,26 +83,39 @@ def _is_k8s_workload(text: str) -> bool:
     return False
 
 
+# (framework, filename patterns, file cap, content probe); cheap probes first, YAML parsing last.
 _FRAMEWORK_PROBES = (
-    ("terraform", ("*.tf",),
+    ("terraform", ("*.tf",), 200,
      lambda t: bool(_TF_CHECKED_RESOURCE.search(re.sub(r"/\*.*?\*/", "", t, flags=re.S)))),
-    ("kubernetes", ("*.yaml", "*.yml"), _is_k8s_workload),
-    ("dockerfile", ("Dockerfile",), lambda t: bool(_DOCKER_FROM.search(t))),
+    ("dockerfile", ("Dockerfile",), 200, lambda t: bool(_DOCKER_FROM.search(t))),
+    ("kubernetes", ("*.yaml", "*.yml"), 100, _is_k8s_workload),
 )
 
 
 def _expected_frameworks(root: str) -> set:
-    """Frameworks that must show up in checkov's output for this target. Blocking."""
+    """Frameworks that must show up in checkov's output for this target. Blocking.
+
+    Stops once the byte or time budget is spent; what was not probed is not expected. The time budget
+    is checked between files, so the last parse can run past it by a few seconds."""
     expected = set()
-    for framework, patterns, probe in _FRAMEWORK_PROBES:
-        files, _ = find_files(root, patterns, 200)
+    deadline = time.monotonic() + _PROBE_MAX_S
+    bytes_left = _PROBE_TOTAL_BYTES
+    for framework, patterns, max_files, probe in _FRAMEWORK_PROBES:
+        files, _ = find_files(root, patterns, max_files)
         for path in files:
             # checkov ignores hidden files and directories.
             if any(part.startswith(".") for part in os.path.relpath(path, root).split(os.sep)):
                 continue
             try:
-                if not os.path.isfile(path) or os.path.getsize(path) > _PROBE_MAX_BYTES:
+                if not os.path.isfile(path):
                     continue
+                size = os.path.getsize(path)
+                if size > _PROBE_MAX_BYTES:
+                    continue
+                if size > bytes_left or time.monotonic() >= deadline:
+                    logger.debug("checkov: framework probe stopped early at its byte/time budget")
+                    return expected
+                bytes_left -= size
                 with open(path, encoding="utf-8") as fh:
                     text = fh.read()
             except (OSError, UnicodeDecodeError):
@@ -102,19 +126,46 @@ def _expected_frameworks(root: str) -> set:
     return expected
 
 
+def _checkov_inputs(root: str) -> Tuple[int, int, bool]:
+    """(terraform files, IaC files, kustomization present). Counts are capped. Blocking."""
+    n_tf = len(find_files(root, ("*.tf",), _IAC_COUNT_CAP)[0])
+    n_iac = max(len(find_files(root, _IAC_FILE_PATTERNS, _IAC_COUNT_CAP)[0]), n_tf)
+    return n_tf, n_iac, bool(find_files(root, _KUSTOMIZE_FILES, 1)[0])
+
+
+def _checkov_budget(n_iac: int) -> Tuple[int, int, int]:
+    """(total, floor, upper) seconds for the checkov invocations of one scan.
+
+    total = base + per_file * n_iac within [base, upper]. upper is iac_timeout_max_s, and 60 s under
+    the per-scanner budget so checkov times out before the orchestrator cancels the scanner. floor is
+    what each of two passes is guaranteed: the base (one pass never gets less than a whole scan's
+    base), or half of upper when upper cannot hold two."""
+    base = float(_setting("iac_timeout_s", 300))
+    per_file = float(_setting("iac_timeout_per_file_s", 0.5))
+    upper = max(2, int(min(float(_setting("iac_timeout_max_s", 1080)),
+                           float(_setting("scanner_tool_budget_s", 1200)) - 60)))
+    total = max(1, int(min(max(base + per_file * n_iac, base), upper)))
+    floor = max(1, int(min(base, upper // 2)))
+    return total, floor, upper
+
+
+def _first_pass_timeout(total: int, floor: int, upper: int) -> int:
+    """The non-terraform pass may use the whole total, as long as terraform's floor still fits."""
+    return max(1, min(total, upper - floor))
+
+
+def _terraform_pass_timeout(total: int, floor: int, upper: int, elapsed: float) -> int:
+    """What the first pass left of the total, at least the floor, never past upper."""
+    return max(1, int(min(max(total - elapsed, floor), upper - elapsed)))
+
+
 class CheckovScanner(BaseScanner):
     """Checkov — comprehensive IaC scanner."""
     scan_type = "IAC"
     tool_name = "checkov"
 
-    async def scan(self) -> List[Dict[str, Any]]:
-        findings = []
-        # Invariant: target files never configure the tool. The tool reads default config files
-        # relative to the scanned directory (matched on the exact `--directory=` token) and cwd, so
-        # pass the directory as ONE token and run from an empty private cwd.
-        # keep: see test_checkov_ignores_target_config
-        if any(os.path.lexists(os.path.join(self.scan_path, n)) for n in (".checkov.yaml", ".checkov.yml")):
-            logger.info("checkov: target config file present and ignored")
+    async def _run_pass(self, framework_args: List[str], timeout: int):
+        """One checkov invocation. Returns the list of report dicts, or "missing" / "timeout"."""
         with tempfile.TemporaryDirectory(prefix="vg-checkov-") as td:
             cmd = [
                 "checkov",
@@ -123,8 +174,12 @@ class CheckovScanner(BaseScanner):
                 "--quiet",
                 "--compact",
                 "--skip-check", "CKV_DOCKER_2,CKV_DOCKER_3",  # Skip quá nhiều false positive
+                # Kustomize overlays are not rendered: that needs an external binary which may
+                # fetch remote bases. Plain manifests are still scanned as kubernetes.
+                "--skip-framework", "kustomize",
+                *framework_args,
             ]
-            rc, stdout, stderr = await run_command(cmd, cwd=td, timeout=300, env={
+            rc, stdout, stderr = await run_command(cmd, cwd=td, timeout=timeout, env={
                 "CKV_EXTERNAL_CHECKS_PUBLIC_KEY": os.path.abspath(
                     os.path.join(_CFG_DIR, "checkov-external-checks.pub")),
                 # Run framework runners sequentially: with fork workers (Linux default) a runner
@@ -133,10 +188,9 @@ class CheckovScanner(BaseScanner):
             })
 
         kind = classify_failed_run(rc, stderr)
-        if kind == "missing":
-            logger.info("checkov chưa cài — bỏ qua")
-            return []
-        if kind in ("timeout", "limit"):
+        if kind in ("missing", "timeout"):
+            return kind
+        if kind == "limit":
             raise ScannerRunError(f"checkov {kind}: {stderr[-300:]}")
         # checkov: exit 0 = sạch, 1 = có failed checks; mọi mã khác = tool hỏng.
         if rc not in (0, 1):
@@ -172,11 +226,66 @@ class CheckovScanner(BaseScanner):
                     f"checkov output không phải JSON (exit {rc}): {stderr[-500:]}") from None
 
         # Checkov có thể trả về dict hoặc list
-        results_list = data if isinstance(data, list) else [data]
+        return data if isinstance(data, list) else [data]
+
+    async def scan(self) -> List[Dict[str, Any]]:
+        findings = []
+        # Invariant: target files never configure the tool. The tool reads default config files
+        # relative to the scanned directory (matched on the exact `--directory=` token) and cwd, so
+        # pass the directory as ONE token and run from an empty private cwd.
+        # keep: see test_checkov_ignores_target_config
+        if any(os.path.lexists(os.path.join(self.scan_path, n)) for n in (".checkov.yaml", ".checkov.yml")):
+            logger.info("checkov: target config file present and ignored")
+
+        n_tf, n_iac, has_kustomize = await asyncio.to_thread(_checkov_inputs, self.scan_path)
+        total, floor, upper = _checkov_budget(n_iac)
+        # With terraform files, scan them in their own invocation so that one slow half does not
+        # discard the findings of the other. Without, one invocation covers everything.
+        # Terraform runs last so that it inherits the time the other pass did not use.
+        if n_tf:
+            passes = [("other", ["--skip-framework", "terraform"]),
+                      ("terraform", ["--framework", "terraform"])]
+        else:
+            passes = [("other", [])]
+
+        results_list: list = []
+        timed_out: dict = {}
+        started = _clock()
+        for label, framework_args in passes:
+            if label == "terraform":
+                timeout = _terraform_pass_timeout(total, floor, upper, _clock() - started)
+            else:
+                timeout = _first_pass_timeout(total, floor, upper) if n_tf else total
+            outcome = await self._run_pass(framework_args, timeout)
+            if outcome == "missing":
+                if label != passes[0][0]:
+                    raise ScannerRunError("checkov disappeared between passes")
+                logger.info("checkov chưa cài — bỏ qua")
+                return []
+            if outcome == "timeout":
+                timed_out[label] = timeout
+                continue
+            results_list += outcome
+
+        if len(timed_out) == len(passes):
+            raise ScannerRunError("checkov timeout: " + ", ".join(
+                f"{label} pass after {t}s" for label, t in timed_out.items()))
+        for label, t in timed_out.items():
+            self.warnings.append(
+                f"checkov: {label} pass timed out after {t}s; findings from the other pass kept")
+        if has_kustomize:
+            self.warnings.append(
+                "checkov: kustomize overlays are not rendered; manifests were scanned as plain Kubernetes")
 
         reported = {r.get("check_type") for r in results_list
                     if isinstance(r, dict) and isinstance(r.get("check_type"), str)}
-        missing = sorted(await asyncio.to_thread(_expected_frameworks, self.scan_path) - reported)
+        expected = await asyncio.to_thread(_expected_frameworks, self.scan_path)
+        # A timed-out pass already has its own warning; don't expect its frameworks as well.
+        if "terraform" in timed_out:
+            expected -= {"terraform"}
+        if "other" in timed_out:
+            expected &= {"terraform"}
+        missing = sorted(expected - reported)
         if missing:
             self.warnings.append(f"checkov: no results for expected framework(s): {', '.join(missing)}")
 

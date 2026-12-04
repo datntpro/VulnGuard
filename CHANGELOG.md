@@ -5,6 +5,29 @@
 ### Fixed — admin-only navigation and server logs (#178)
 - The Co-work and File Assistant menu items show only to a signed-in ADMIN (and when the module is enabled); File Assistant server logs record a redacted, single-line error summary.
 
+### Security — scanner follow-ups (#172)
+- Setting `owner_email` on an SCM repo now requires sign-in; SCM repos are now cloned under the app storage directory (`storage/scm_work`), and path scans reject any directory that is inside or contains the storage directory or SCM clones; the gitleaks result is `partial` when files over its size limit are skipped.
+
+### Security — OOB collector write key (#179)
+- **Operator action** if `PENTEST_OOB_WRITE_KEY` was set on a build older than #177: upgrade the API and collector, set a new key on both, then remove the old one from stored data with `python -m scripts.scrub_legacy_oob_key` (dry-run, then `--apply`) and clean up old reports and logs. Runbook: `docs/PENTEST_AGENT.md`, "Rotating the collector write key".
+- The API checks the collector at start-up and before each SSRF validation; a mismatch is reported as `pentest OOB self-check: <code>` and the validator returns `inconclusive` without target traffic.
+- Callback tags are masked in the injection-signal and tool-error log lines and in the HTTP client request log lines.
+
+### Fixed — IaC scan limits (checkov, #185)
+- Projects with kustomize files are scanned (overlays are not rendered; the scan is `partial`), the checkov time budget grows with the number of IaC files (`IAC_TIMEOUT_*`) with Terraform scanned in its own pass (second, with the time the first left unused) so a timeout keeps the other pass's findings, and the framework probe is bounded.
+
+### Changed — scanner registry (OC-2)
+- Scanners and their display labels are now registered in `scanner/registry.py`; the built-in set, order and behaviour are unchanged.
+
+### Changed — AI provider registry (OC-3)
+- Cloud AI providers are now listed in one registry (`api/services/ai_providers.py`); provider tuples and client dispatch derive from it. No behaviour change.
+
+### Added — contributor agreement and open-core note (OC-0a)
+- Added `CLA-INDIVIDUAL.md`, `CLA-ENTITY.md` and `CONTRIBUTING.md`; `COMMERCIAL-LICENSE.md` and the README now describe the CLA and the planned open-core/plugin model (documentation only).
+
+### Security — native installer downloads (Refs #178)
+- `scripts/setup.py` installs only pinned releases whose sha256 matches the publisher's checksum, no longer runs remote install scripts, and asks you to install Ollama manually.
+
 ### Fixed — IaC scan completeness (checkov)
 - checkov framework runners now run sequentially, so a runner that stops unexpectedly makes the scan report an error instead of completing without its results.
 - The scan is marked `partial` when a framework expected from the target files (Terraform, Kubernetes, Dockerfile) has no results.
