@@ -1,0 +1,9 @@
+{
+  "allowlist": [
+    {"login": "datntpro", "id": 12200750, "role": "owner"},
+    {"login": "dependabot[bot]", "id": 49699333, "role": "bot"},
+    {"login": "github-actions[bot]", "id": 41898282, "role": "bot"},
+    {"login": "web-flow", "id": 19864447, "role": "committer"}
+  ],
+  "signatories": []
+}

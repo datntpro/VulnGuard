@@ -45,7 +45,7 @@ Any change to an agreement text gets a new version number and a new hash.
 ### Individual
 
 1. Open a **separate pull request** that changes only `.github/cla/signatories.json` and
-   adds exactly one entry for yourself:
+   adds exactly one entry for yourself to the `"signatories"` list:
 
    ```json
    {
@@ -80,9 +80,26 @@ authored by an AI assistant) count as yours: the CLA you signed covers them.
 
 ### The automated check
 
-The signatories file and the automated `CLA` check are added in a follow-up change. Until
-`.github/cla/signatories.json` exists, the maintainer will tell you how to sign before
-merging.
+The `CLA` check runs on every pull request. It reads the check script and
+[`.github/cla/signatories.json`](.github/cla/signatories.json) from the **base branch**, so
+an entry counts only after it has been merged. A signing pull request (above) is the one
+exception: its new entry counts for that pull request. A pull request that changes only the
+signatories file must be a valid signing pull request, unless the maintainer opens it.
+
+To pass:
+
+- The pull request author, and every commit's author and committer, have signed the current
+  CLA version or are on the allowlist in that file. Login and numeric id must both match.
+- Every commit's author and committer email is linked to a GitHub account. The exception is
+  `noreply@anthropic.com`, whose commits are treated as the submitter's. Any other AI tool or
+  bot account must be signed or allowlisted. `Co-authored-by` trailers are not checked.
+- Commits made on github.com have the committer `web-flow`, which is accepted as committer
+  only.
+
+The check also fails if the pull request has more than 250 commits (the GitHub API lists no
+more), or if its head changes during a run (the newer run decides). The reason is shown in
+the job summary. After signing in a separate pull request, re-run the check on your other
+pull request once the signing one is merged.
 
 Known limitation: the check runs on the `pull_request` event with a read-only token, so a
 pull request can edit the check's own workflow. Only the maintainer merges, and changes

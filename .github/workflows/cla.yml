@@ -1,0 +1,33 @@
+# Contributor License Agreement check. Signatories are read from the base ref (see CONTRIBUTING.md).
+# `pull_request` only (never `pull_request_target`): code from a fork never runs with a write token.
+name: CLA
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, edited]
+
+permissions:
+  contents: read
+  pull-requests: read
+
+jobs:
+  cla:
+    name: CLA
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          fetch-depth: 0  # needs origin/<base>, the head commit and their merge base
+          persist-credentials: false
+      - name: Check CLA signatures
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          BASE_REF: ${{ github.event.pull_request.base.ref }}
+        # The script is taken from the base ref too, so a pull request cannot change the rules it is checked by.
+        run: |
+          if ! git show "origin/$BASE_REF:.github/scripts/cla_check.py" > "$RUNNER_TEMP/cla_check.py"; then
+            echo "CLA check failed: the base branch has no CLA check script" | tee -a "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
+          python3 -I "$RUNNER_TEMP/cla_check.py"
