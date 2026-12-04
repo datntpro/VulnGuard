@@ -2,6 +2,10 @@
 
 VulnGuard can load **first-party plugins signed by VulnGuard**. There is no unsigned or developer mode.
 
+> **Signed plugins run in-process with full rights.** The signature is the only security boundary. The
+> manifest and registry checks described below catch mistakes and mismatched declarations; **they are not
+> a sandbox**.
+
 Status: the application runs the loader (`api/plugins/host.py`) once at start-up, but no publisher key
 is configured, so nothing is loaded today. The start-up log says so (`plugins: ...`).
 
@@ -80,10 +84,20 @@ Limits: manifest 64 KiB, signature 1 KiB, 2000 files, 16 MiB per file, 64 MiB pe
    still starts.
 
 `ctx` provides `id`, `version`, `root` (the verified copy) and `permissions`. Registrations are applied
-after `entry` returns, and core checks each one against the manifest, the `/api/p/<id>/` namespace and the
-verified copy; `ctx.root` is read-only. Once all plugins are loaded the scanner, AI provider, report kind,
-route and navigation registries are frozen. A `VG_PLUGINS_DIR` (or plugin directory) that is a symlink or
-world-writable is logged as a warning.
+after `entry` returns. Core compares its registries (scanners, tool labels, AI providers, report kinds,
+route mounts, navigation) before and after `entry` and before and after each registration:
+
+- `entry` itself must change none of them;
+- each registration must add exactly the one declared entry to its own registry (a scanner adds one class
+  and its label) and nothing to the others;
+- no existing entry may be removed, replaced or reordered;
+- a router must stay under `/api/p/<id>/` and a report template inside the verified copy.
+
+Otherwise the registries are restored and the plugin is disabled. This compares those registries only: it
+does not see anything else the code does, and it does not see changes made later, for example by a thread the
+plugin started, until the registries are frozen. Once all plugins are loaded the scanner, AI provider, report
+kind, route and navigation registries are frozen. A `VG_PLUGINS_DIR` (or plugin directory) that is a
+symlink or world-writable is logged as a warning.
 
 ## Plugin API
 
@@ -109,7 +123,7 @@ def register(ctx):
 | `register_scanner(ctx, scan_type, cls, *, tool_name, label)` | `scanners`: `tool_name` |
 | `register_router(ctx, router, *, name=ctx.id, min_role=ANALYST, prefix=None)` | `routes`: `name` |
 | `register_nav(ctx, nav_id, *, page, label, admin_only=False)` | `nav`: `nav_id` |
-| `register_ai_provider(ctx, name, *, family_fn, client_builder, user_allowed=False)` | `ai_providers`: `name` |
+| `register_ai_provider(ctx, name, *, family_fn, client_builder, user_allowed=False, secret_fields=())` | `ai_providers`: `name` |
 | `register_report_kind(ctx, kind, prepare_fn, template_dir=None)` | `report_kinds`: `kind` |
 
 **Routers.** A router is mounted under `/api/p/<id>/` only (`prefix` may name a path below it), behind the
@@ -124,8 +138,21 @@ The web UI does not show plugin entries yet.
 **Report templates.** `template_dir` must be inside `ctx.root`, contain `report.typ`, hold no symlinks or
 hardlinks and, outside `fonts/`, only file types the renderer accepts.
 
-**AI providers.** A provider added by a plugin is routed by the resolver, but the paths that save AI
-configuration and credentials do not accept it yet.
+**AI providers.** `name` matches `[a-z][a-z0-9_-]{0,29}` and must not be a top-level key of the AI
+configuration (`mode`, `policy`, `privacy`, ...) or end in `_enc`, `_set` or `_hint`. A plugin provider can be selected and configured through
+`PUT /api/ai/config` and `PUT /api/ai/settings` (its section is named after it) and, with
+`user_allowed=True`, users can store their own key for it under `/api/me/ai-credentials` (`model` only;
+auth mode `api_key`). Core does not validate other section fields or restrict the hosts a plugin provider
+connects to. If the plugin is removed, its saved configuration and credentials stay (credentials can still be
+deleted) but cannot be used, and an administrator can switch to another provider. The web UI and
+`/api/ai/models` do not list plugin providers.
+
+**Secrets in provider sections.** A field is a secret if it is `api_key`, is listed in `secret_fields`, or has a
+name that looks like one (`...key`, `...token`, `...secret...`, `password`, `credential`, `authorization`, ...),
+at any depth of any provider section, built-in ones included. Secrets are stored encrypted as `<field>_enc` and
+are never returned: the configuration APIs show `<field>_set: true`. Sending an empty value keeps the stored one;
+`clear_<field>: true` removes it. Read one inside `client_builder` with
+`plugin_api.get_secret(cfg[name], "<field>")`. List every secret in `secret_fields`; do not rely on the name match.
 
 ## `/api/features`
 
@@ -148,4 +175,5 @@ release index is planned to close this. Anyone who can write to `storage/` can r
 ## Trust model
 
 A signature means the code comes from VulnGuard; plugin code then runs with the same rights as the
-application. There is no sandbox, and `provides` and `permissions` are not a security boundary.
+application. There is no sandbox: `provides`, `permissions` and the registry checks are not a security
+boundary.

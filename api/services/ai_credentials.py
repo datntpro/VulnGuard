@@ -153,8 +153,8 @@ def create(db, *, scope: str, provider: str, label: str, auth_mode: str = "api_k
            created_by: Optional[str] = None, status: str = "unknown",
            admin_path: bool = False) -> Dict[str, Any]:
     """`admin_path=True` chỉ dành cho migration / đường ADMIN (PR-3): hàng scope='org' không tạo được từ đường user."""
-    from api.ai_cred_models import AiCredential, PROVIDERS, SCOPES
-    if scope not in SCOPES or provider not in PROVIDERS:
+    from api.ai_cred_models import AiCredential, SCOPES, provider_names
+    if scope not in SCOPES or provider not in provider_names():
         raise CredentialError("AI_CRED_BAD_ARGUMENT")
     if (scope == "org") != (owner_user_id is None):
         raise CredentialError("AI_CRED_BAD_ARGUMENT")      # org ⇒ không chủ; user ⇒ bắt buộc có chủ
@@ -323,11 +323,12 @@ def open_for_call(db, cred_id: str, ctx):
 
 # ── Migration cấu hình org (§4.10) ───────────────────────
 def _org_params(provider: str, sec: Dict[str, Any]) -> Dict[str, Any]:
+    # provider của plugin: chỉ các tham số không bí mật đã biết (không chép nguyên section)
     keys = {"anthropic": ("model", "wif"), "bedrock": ("model", "region", "aws_profile"),
             "openai": ("model", "base_url"), "openrouter": ("model",),
             "azure_openai": ("endpoint", "deployment", "api_version", "tenant_id", "client_id"),
             "gemini": ("model",), "vertex": ("model", "project", "location"),
-            "openai_compatible": ("model", "base_url")}[provider]
+            "openai_compatible": ("model", "base_url")}.get(provider, ("model",) + _BOUND_PARAMS)
     return {k: sec[k] for k in keys if k in sec and sec[k] not in (None, "")}
 
 
@@ -372,11 +373,11 @@ class _Skip(Exception):
 
 
 def _sync(db, cfg: Dict[str, Any]) -> Dict[str, str]:
-    from api.services import ai_config
+    from api.services import ai_providers
     selected = cfg.get("provider")
     ids: Dict[str, str] = {}
     skipped = []
-    for provider in ai_config.PROVIDERS:
+    for provider in ai_providers.names():
         sec = cfg.get(provider)
         if not isinstance(sec, dict):
             continue
@@ -469,6 +470,11 @@ def startup() -> None:
             conn.commit()
     except Exception:
         logger.error("[ai-cred] không tạo được unique index org/provider (có hàng org trùng?)")
+    try:
+        from api.services import ai_config
+        ai_config.encrypt_stored_secrets()
+    except Exception:
+        logger.error("[ai-cred] không mã hoá lại được bí mật thô trong cấu hình AI")
     try:
         migrate_org_config()
     except Exception:

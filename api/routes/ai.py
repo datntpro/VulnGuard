@@ -99,17 +99,20 @@ async def test_ai(request: Request, payload: Optional[Dict[str, Any]] = Body(Non
     aws_profile); trường vắng lấy từ cấu hình đã lưu. Không bao giờ trả văn bản của provider."""
     import copy
     from api.security import encrypt_secret
-    from api.services.ai_config import PROVIDERS
+    from api.services import ai_providers
+    from api.services.ai_config import drop_secrets
     from api.services.ai_probe import probe_cloud
     from api.services.llm_resolver import cloud_route_for
     _throttled(request)
     cfg = copy.deepcopy(load_config())
     body = payload if isinstance(payload, dict) else {}
     provider = body.get("provider") or cfg.get("provider")
-    if provider not in PROVIDERS:
+    if provider not in ai_providers.names():
         raise HTTPException(status_code=422, detail="provider không hợp lệ")
     cfg["provider"] = provider
-    sec = cfg[provider]
+    sec = cfg.get(provider)
+    if not isinstance(sec, dict):          # provider của plugin chưa lưu cấu hình
+        sec = cfg[provider] = {}
     # Khoá đã LƯU là write-only: chỉ dùng lại khi request KHÔNG đổi nơi gửi khoá (provider/base_url/region/auth_mode/profile).
     # Nếu đổi bất kỳ trường nào trong số đó thì phải gửi kèm api_key trong chính request này.
     saved = load_config()
@@ -117,12 +120,14 @@ async def test_ai(request: Request, payload: Optional[Dict[str, Any]] = Body(Non
     for k in _TEST_FIELDS:
         v = body.get(k)
         if isinstance(v, str):
-            if k != "model" and v.strip() != str(saved.get(provider, {}).get(k) or "").strip():
+            if k != "model" and v.strip() != str((saved.get(provider) or {}).get(k) or "").strip():
                 moved = True
             sec[k] = v
     for k in body:                       # trường lạ (deployment/project/endpoint/…) cũng được coi là đổi nơi gửi
         if k not in _TEST_FIELDS and k not in ("provider", "api_key"):
             moved = True
+    if moved:                          # đổi nơi gửi: không mang theo bí mật nào đã lưu
+        drop_secrets(sec, ai_providers.secret_fields(provider))
     key = body.get("api_key")
     if isinstance(key, str) and key.strip():
         sec["api_key_enc"] = encrypt_secret(key.strip())
