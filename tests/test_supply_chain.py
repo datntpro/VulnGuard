@@ -516,3 +516,188 @@ def test_setup_py_seclists_checks_commit_before_copy(installer, monkeypatch, tmp
     assert installer._install_seclists() is match
     assert commands[0][:2] == ["git", "clone"] and "sudo" not in commands[0]
     assert any("cp" in c for c in commands) is match
+
+
+# ── #191: hint/tài liệu, pip có hash, nuclei-templates pin ─────────────────
+_SCANNER_TOOLS = ["semgrep", "bandit", "checkov", "pip-audit"]
+_INSTALLERS = ["scripts/setup.py", "install/install.sh", "api/Dockerfile", "docker/pentest-runner/Dockerfile",
+               "docker/pentest-egress/Dockerfile", "services/pentest_runner/Dockerfile"]
+
+
+def _tracked_files():
+    r = subprocess.run(["git", "ls-files", "-z"], cwd=ROOT, capture_output=True)
+    if r.returncode != 0:
+        pytest.skip("cần git checkout")
+    return [p for p in r.stdout.decode().split("\0") if p]
+
+
+def _logical_lines(rel):
+    """Dòng lệnh đã nối phần tiếp nối `\\`, bỏ comment và dòng chỉ in thông báo."""
+    text = "\n".join(_code_lines(rel)).replace("\\\n", " ")
+    return [ln for ln in text.splitlines() if not ln.strip().startswith(("echo ", "run:  #"))]
+
+
+def test_no_download_piped_to_shell_anywhere():
+    pattern = re.compile(r"\b(curl|wget)\b[^\n|]*\|\s*(sudo\s+)?(ba)?sh\b")
+    hits = []
+    for rel in _tracked_files():
+        # Chuỗi tấn công trong test/eval và lịch sử trong CHANGELOG không phải hướng dẫn cài đặt.
+        if rel == "CHANGELOG.md" or rel.startswith(("tests/", "eval/", "web/vendor/")):
+            continue
+        try:
+            text = (ROOT / rel).read_text(encoding="utf-8")
+        except (UnicodeDecodeError, OSError):
+            continue
+        hits += [f"{rel}:{i}: {ln.strip()[:120]}" for i, ln in enumerate(text.splitlines(), 1) if pattern.search(ln)]
+    assert not hits, "\n".join(hits)
+
+
+_PIP_INSTALL = re.compile(r"\bpip3?\"?\s+install\b([^|&;]*)")
+
+
+def _pip_args_are_pinned(args):
+    if "--require-hashes" in args:
+        return True
+    packages = [a.strip("\"'") for a in args.split() if not a.startswith(("-", ">", "2>"))]
+    return bool(packages) and all("==" in p for p in packages)
+
+
+@pytest.mark.parametrize("rel", _INSTALLERS + [".github/workflows/security.yml"])
+def test_every_pip_install_is_hashed_or_pinned(rel):
+    if rel == "scripts/setup.py":   # argv dạng list, và chuỗi hướng dẫn trong thông báo
+        calls = [ast.unparse(n) for n in ast.walk(ast.parse(_read(rel))) if isinstance(n, ast.List)
+                 and {"pip", "install"} <= {e.value for e in n.elts if isinstance(e, ast.Constant)}]
+        assert calls and all("--require-hashes" in c for c in calls), calls
+        return
+    pips = [args for ln in _logical_lines(rel) for args in _PIP_INSTALL.findall(ln)]
+    assert not [args for args in pips if not _pip_args_are_pinned(args)], pips
+
+
+@pytest.mark.parametrize("rel", _INSTALLERS + ["run.sh", "setup.sh", "setup.ps1", "run.ps1"])
+def test_no_template_auto_update_in_installers(rel):
+    assert "-update-templates" not in "\n".join(_code_lines(rel))
+
+
+def test_runtime_nuclei_never_self_updates():
+    from scanner.crawler.nuclei_runner import build_command
+    assert "-duc" in build_command("t.txt", ["high"], [], False, 10)
+
+
+def test_nuclei_templates_pin_is_the_same_everywhere(installer):
+    for name in ("VERSION", "COMMIT", "SHA256"):
+        assert getattr(installer, f"NUCLEI_TEMPLATES_{name}") == _dockerfile_arg(f"NUCLEI_TEMPLATES_{name}")
+    assert re.fullmatch(r"[0-9a-f]{40}", installer.NUCLEI_TEMPLATES_COMMIT)
+    assert re.fullmatch(r"[0-9a-f]{64}", installer.NUCLEI_TEMPLATES_SHA256)
+    assert installer.NUCLEI_TEMPLATES_COMMIT == re.search(
+        r"^ARG NUCLEI_TEMPLATES_COMMIT=(\S+)$", _read("docker/pentest-runner/Dockerfile"), re.M).group(1)
+    assert installer.NUCLEI_TEMPLATES_URL.endswith(f"/archive/{installer.NUCLEI_TEMPLATES_COMMIT}.tar.gz")
+    assert "scripts/setup.py\" --nuclei-templates" in _read("install/install.sh")
+
+
+def _templates_archive(installer, monkeypatch, tmp_path, extra=(), sha=None):
+    root = f"nuclei-templates-{installer.NUCLEI_TEMPLATES_COMMIT}"
+    arc = _tar_gz(tmp_path / "t.tgz", [(f"{root}/.nuclei-ignore", b"tags: [dos]\n"),
+                                       (f"{root}/.github/x.yml", b"ci"),
+                                       (f"{root}/http/a.yaml", b"id: a"), *extra])
+    monkeypatch.setattr(installer, "NUCLEI_TEMPLATES_URL", arc.as_uri())
+    monkeypatch.setattr(installer, "NUCLEI_TEMPLATES_SHA256", sha or hashlib.sha256(arc.read_bytes()).hexdigest())
+    monkeypatch.setenv("NUCLEI_CONFIG_DIR", str(tmp_path / "config"))
+    return tmp_path / "home" / "nuclei-templates"
+
+
+def test_nuclei_templates_installed_with_ignore_list(installer, monkeypatch, tmp_path):
+    dest = _templates_archive(installer, monkeypatch, tmp_path)
+    assert installer.install_nuclei_templates(dest) is True
+    assert (dest / "http" / "a.yaml").read_bytes() == b"id: a"
+    assert not (dest / ".github").exists()
+    # nuclei đọc danh sách loại trừ (dos, fuzz…) từ thư mục cấu hình
+    assert (tmp_path / "config" / ".nuclei-ignore").read_bytes() == b"tags: [dos]\n"
+    assert (dest / ".vulnguard-pin").read_text().strip() == installer.NUCLEI_TEMPLATES_COMMIT
+    assert [p.name for p in dest.parent.iterdir()] == ["nuclei-templates"]
+    monkeypatch.setattr(installer, "fetch_verified", lambda *a: pytest.fail("đã đúng bản pin thì không tải lại"))
+    assert installer.install_nuclei_templates(dest) is True
+
+
+def test_nuclei_templates_wrong_sha_installs_nothing(installer, monkeypatch, tmp_path):
+    dest = _templates_archive(installer, monkeypatch, tmp_path, sha="0" * 64)
+    assert installer.install_nuclei_templates(dest) is False
+    assert not dest.exists() and not (tmp_path / "config").exists()
+
+
+@pytest.mark.parametrize("bad", [("root/../../escape", b"x"), ("root/link", None)])
+def test_nuclei_templates_unsafe_member_installs_nothing(installer, monkeypatch, tmp_path, bad):
+    dest = _templates_archive(installer, monkeypatch, tmp_path, extra=[bad])
+    assert installer.install_nuclei_templates(dest) is False
+    assert not dest.exists()
+
+
+def test_nuclei_templates_keeps_user_directory_and_upgrades_own(installer, monkeypatch, tmp_path, capsys):
+    dest = _templates_archive(installer, monkeypatch, tmp_path)
+    dest.mkdir(parents=True)
+    (dest / "mine.yaml").write_text("x")
+    assert installer.install_nuclei_templates(dest) is False
+    assert [p.name for p in dest.iterdir()] == ["mine.yaml"]
+    (dest / ".vulnguard-pin").write_text("older-commit\n")
+    assert installer.install_nuclei_templates(dest) is True
+    assert not (dest / "mine.yaml").exists() and (dest / "http" / "a.yaml").is_file()
+
+
+@pytest.mark.parametrize("tool", _SCANNER_TOOLS)
+def test_native_tool_lock_is_hashed_and_matches_image_lock(tool):
+    native = {n: (v, h) for n, v, h in _lock_entries(f"scripts/tool-requirements-{tool}.txt")}
+    image = {n: v for n, v, _ in _lock_entries(f"docker/scanners/{tool}.txt")}
+    assert all(h for _, h in native.values())
+    assert native[tool][0] == image[tool]
+    extra = set(native) - set(image)   # chỉ được thêm gói theo nền tảng (lock universal)
+    assert extra <= {"colorama", "pywin32"}, extra
+
+
+def test_sqlmap_and_ci_tool_locks_are_hashed():
+    for rel in ("scripts/tool-requirements-sqlmap.txt", "requirements-security.txt"):
+        entries = _lock_entries(rel)
+        assert entries and all(h for _, _, h in entries), rel
+    assert {"bandit", "semgrep", "pip-audit"} <= {n for n, _, _ in _lock_entries("requirements-security.txt")}
+
+
+@pytest.mark.skipif(os.name == "nt", reason="symlink kiểu POSIX")
+@pytest.mark.parametrize("tool", _SCANNER_TOOLS)
+def test_setup_py_pip_install_uses_hashed_lock_in_own_venv(installer, monkeypatch, tmp_path, tool):
+    seen = []
+
+    def fake_run(cmd, **kw):
+        seen.append(cmd)
+        if cmd[1:3] == ["-m", "venv"]:
+            bindir = Path(cmd[3]) / "bin"
+            bindir.mkdir(parents=True)
+            (bindir / "python").write_text("")
+            (bindir / tool).write_text("")
+        return True
+
+    (tmp_path / ".venv" / "bin").mkdir(parents=True)
+    (tmp_path / ".venv" / "bin" / tool).write_text("bản pip cũ")
+    monkeypatch.setattr(installer, "ROOT", tmp_path)
+    monkeypatch.setattr(installer, "IS_WIN", False)
+    monkeypatch.setattr(installer, "run", fake_run)
+    assert installer.pip_install(tool) is True
+    pip = seen[-1]
+    assert pip[0] == str(tmp_path / ".venv" / "tools" / tool / "bin" / "python")
+    assert "--require-hashes" in pip and pip[-1] == str(tmp_path / "scripts" / f"tool-requirements-{tool}.txt")
+    assert (tmp_path / ".venv" / "bin" / tool).resolve() == (tmp_path / ".venv" / "tools" / tool / "bin" / tool).resolve()
+
+
+def test_settings_install_hints_have_no_remote_script():
+    src = _read("api/routes/settings.py")
+    assert "install.sh" not in src
+    assert "ollama.com/install.sh" not in _read("install/install.sh")
+    assert "ollama.com/install.sh" not in _read("docs/wiki/Installation.md")
+
+
+def test_security_workflow_tools_are_verified():
+    wf = _read(".github/workflows/security.yml")
+    assert "name: SAST / SCA / Secrets self-scan" in wf   # required check
+    assert "--require-hashes -r requirements-security.txt" in wf
+    assert f'TRIVY_VERSION: "{_dockerfile_arg("TRIVY_VERSION")}"' in wf
+    assert f"TRIVY_SHA256: {_dockerfile_arg('TRIVY_SHA256_AMD64')}" in wf
+    assert re.search(r"GITLEAKS_SHA256: [0-9a-f]{64}$", wf, re.M)
+    assert wf.count("sha256sum -c") == 2
+    assert wf.index("sha256sum -c") < wf.index("sudo install")

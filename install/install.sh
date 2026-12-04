@@ -226,7 +226,14 @@ if ! command -v sqlmap >/dev/null 2>&1; then
     log "Cài sqlmap..."
     if command -v apt-get >/dev/null 2>&1; then sudo apt-get install -y sqlmap || warn "sqlmap install thất bại";
     elif command -v dnf >/dev/null 2>&1; then sudo dnf install -y sqlmap || warn "sqlmap install thất bại";
-    else pip install sqlmap 2>/dev/null || warn "Cài sqlmap thủ công cho Pentest Agent"; fi
+    else
+        # Không có apt/dnf: bản PyPI pin theo hash, trong venv riêng.
+        python3 -m venv "$PROJECT_DIR/venv-tools/sqlmap" \
+        && "$PROJECT_DIR/venv-tools/sqlmap/bin/pip" install --no-cache-dir -q --require-hashes \
+            -r "$PROJECT_DIR/scripts/tool-requirements-sqlmap.txt" \
+        && ln -sf "$PROJECT_DIR/venv-tools/sqlmap/bin/sqlmap" /usr/local/bin/sqlmap \
+        || warn "Cài sqlmap thủ công cho Pentest Agent"
+    fi
 else
     log "sqlmap đã có — bỏ qua"
 fi
@@ -237,8 +244,6 @@ fi
 log "Tạo Python virtualenv tại $PROJECT_DIR/venv..."
 python3 -m venv "$PROJECT_DIR/venv"
 VENV_PIP="$PROJECT_DIR/venv/bin/pip"
-
-"$VENV_PIP" install --no-cache-dir --upgrade pip -q
 
 log "Cài API dependencies (lockfile có hash; gồm detect-secrets)..."
 "$VENV_PIP" install --no-cache-dir --require-hashes -r "$PROJECT_DIR/api/requirements.txt" -q
@@ -253,6 +258,16 @@ for tool in semgrep bandit checkov pip-audit; do
         -r "$PROJECT_DIR/docker/scanners/$tool.txt"
     ln -sf "$PROJECT_DIR/venv-tools/$tool/bin/$tool" "$PROJECT_DIR/venv/bin/$tool"
 done
+
+# nuclei-templates bản pin + sha256 (nguồn pin duy nhất: scripts/setup.py), cài bằng chính user chạy
+# service vào ~/nuclei-templates của user đó. Web scan chạy với -duc nên không tự tải lúc chạy.
+if command -v nuclei >/dev/null 2>&1; then
+    log "Cài nuclei-templates (bản pin)..."
+    SERVICE_HOME="$(getent passwd "$SERVICE_USER" | cut -d: -f6)"
+    runuser -u "$SERVICE_USER" -- env HOME="$SERVICE_HOME" \
+        "$PROJECT_DIR/venv/bin/python" "$PROJECT_DIR/scripts/setup.py" --nuclei-templates \
+        || warn "Không cài được nuclei-templates — Web Scan cần template (xem docs/wiki/Installation.md)"
+fi
 
 # Pre-cache Semgrep rules (tránh tải lại mỗi lần scan)
 log "Pre-cache Semgrep rules..."
@@ -344,7 +359,7 @@ echo "  ⚠ Nhớ sửa SCAN_WORKSPACE trong .env, rồi:"
 echo "    systemctl restart vulnguard"
 echo ""
 echo "  AI Analysis cần Ollama chạy trên host:"
-echo "    curl -fsSL https://ollama.com/install.sh | sh"
+echo "    Tải Ollama tại https://ollama.com/download"
 echo "    ollama pull llama3.2"
 echo ""
 echo "  Tính năng Co-work (AI sửa code) cần coworker_host chạy riêng:"

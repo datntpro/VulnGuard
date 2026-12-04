@@ -27,7 +27,8 @@ jobs:
           python-version: "3.12"
 
       - name: Install scanners
-        run: pip install -q bandit semgrep pip-audit || true
+        # Pin có hash (nguồn: requirements-security.in). Sai hash → job lỗi, không cài bản chưa xác minh.
+        run: pip install -q --require-hashes -r requirements-security.txt
 
       - name: Bandit (SAST, full report)
         run: bandit -r api scanner mcp_server scripts -f txt -o bandit-report.txt || true
@@ -39,14 +40,22 @@ jobs:
         run: pip-audit -r api/requirements.txt -f columns -o pip-audit.txt || true
 
       - name: Install gitleaks + trivy
+        env:
+          GITLEAKS_VERSION: "8.21.2"
+          GITLEAKS_SHA256: 5bc41815076e6ed6ef8fbecc9d9b75bcae31f39029ceb55da08086315316e3ba
+          # Cùng phiên bản + sha256 với api/Dockerfile (tests/test_supply_chain.py giữ đồng bộ).
+          TRIVY_VERSION: "0.76.2"
+          TRIVY_SHA256: bc0fc726e017b8927a62b2d3531d7a84ee01769daf5c99ed866dced54089fdbf
         run: |
-          # gitleaks
-          GL=8.21.2
-          curl -sSL "https://github.com/gitleaks/gitleaks/releases/download/v${GL}/gitleaks_${GL}_linux_x64.tar.gz" -o /tmp/gl.tgz || true
-          tar -xzf /tmp/gl.tgz -C /tmp gitleaks 2>/dev/null || true
-          sudo mv /tmp/gitleaks /usr/local/bin/ 2>/dev/null || true
-          # trivy (script chính thức)
-          curl -sfL https://raw.githubusercontent.com/aquasecurity/trivy/main/contrib/install.sh | sudo sh -s -- -b /usr/local/bin || true
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          curl -fsSL "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz" -o gl.tgz
+          echo "${GITLEAKS_SHA256}  gl.tgz" | sha256sum -c -
+          curl -fsSL "https://github.com/aquasecurity/trivy/releases/download/v${TRIVY_VERSION}/trivy_${TRIVY_VERSION}_Linux-64bit.tar.gz" -o trivy.tgz
+          echo "${TRIVY_SHA256}  trivy.tgz" | sha256sum -c -
+          tar -xzf gl.tgz gitleaks
+          tar -xzf trivy.tgz trivy
+          sudo install -m 0755 gitleaks trivy -t /usr/local/bin
 
       - name: Gitleaks (secrets)
         run: gitleaks detect --source . --no-banner --redact -c .gitleaks.toml --report-format json --report-path gitleaks.json || true

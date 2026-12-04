@@ -51,17 +51,23 @@ powershell -ExecutionPolicy Bypass -File setup.ps1 --mode native --tools sast,sc
 
 | Nhóm | Cài gì | Cách cài |
 |---|---|---|
-| `sast` | semgrep (trừ Windows), bandit | `pip` vào `.venv` |
-| `sca` | pip-audit, trivy | `pip` vào `.venv`; trivy qua trình quản lý gói hoặc script chính thức |
-| `secrets` | detect-secrets, gitleaks | `pip`; gitleaks qua trình quản lý gói |
-| `iac` | checkov, hadolint | `pip`; hadolint qua trình quản lý gói |
-| `container` | grype | trình quản lý gói hoặc script chính thức |
-| `web` | katana 1.5.0, nuclei 3.4.7 | tải binary release, rồi `nuclei -update-templates` |
+| `sast` | semgrep (trừ Windows), bandit | `pip --require-hashes`, venv riêng trong `.venv/tools/` |
+| `sca` | pip-audit, trivy | pip-audit như trên; trivy qua trình quản lý gói, nếu không được thì release 0.76.2 kiểm `sha256` |
+| `secrets` | detect-secrets, gitleaks | detect-secrets đi cùng dependency của app; gitleaks qua trình quản lý gói |
+| `iac` | checkov, hadolint | checkov `pip --require-hashes`, venv riêng; hadolint qua trình quản lý gói |
+| `container` | grype | trình quản lý gói, nếu không được thì release 0.122.1 kiểm `sha256` |
+| `web` | katana 1.5.0, nuclei 3.4.7, nuclei-templates 10.5.2 | release kiểm `sha256`; template là archive theo commit kiểm `sha256` |
 | `pentest` | nmap, sqlmap, ffuf 2.1.0 | trình quản lý gói / binary; trên Linux clone SecLists vào `/usr/share/seclists` (dùng `sudo`) |
-| `ai` | Ollama | script `ollama.com/install.sh` trên Linux; macOS/Windows tự tải |
+| `ai` | Ollama | tự tải tại [ollama.com/download](https://ollama.com/download) (installer không chạy script từ xa) |
 | `sonar` | sonar-scanner CLI 6.2.1.4610 | brew (macOS) hoặc zip chính thức |
 
 Binary được đặt vào `/usr/local/bin` nếu ghi được, nếu không thì `~/.local/bin` (Windows: `%LOCALAPPDATA%\VulnGuard\bin`). Hãy chắc thư mục này có trong `PATH`.
+
+Lockfile của các tool Python nằm ở `scripts/tool-requirements-<tool>.txt` (có hash, `--universal`).
+
+### nuclei-templates
+
+Template được pin theo commit và `sha256` khi cài/build, đặt ở `~/nuclei-templates` của user chạy app. App chạy nuclei với `-duc` nên không tự cập nhật. Thư mục `~/nuclei-templates` có sẵn do bạn tự quản thì được giữ nguyên. Cài lại bản pin: `python3 scripts/setup.py --nuclei-templates`. Bản mới đến cùng bản cập nhật VulnGuard.
 
 ### Tài khoản ADMIN đầu tiên
 
@@ -125,7 +131,7 @@ docker compose -f docker-compose.yml -f docker-compose.local-images.yml up -d
 - Python: `api/requirements.in` là nguồn; `api/requirements.txt` là lockfile **có hash**, sinh bằng
   `uv pip compile --universal --python-version 3.11 --generate-hashes api/requirements.in -o api/requirements.txt`. Dockerfile cài một lần với `--require-hashes`.
 - Scanner CLI (semgrep, bandit, checkov, pip-audit) mỗi cái một venv riêng từ `docker/scanners/<tool>.txt` (không chia sẻ dependency với app). `detect-secrets` ở lại env của app vì được import như thư viện.
-- Binary (trivy, gitleaks, grype, hadolint, katana, nuclei, ffuf, sonar-scanner) tải theo phiên bản cố định và kiểm `sha256` theo kiến trúc (`ARG *_SHA256_AMD64/_ARM64` trong `api/Dockerfile`; lấy từ file checksums chính thức của release). Tool lõi lỗi → build fail; tool tuỳ chọn lỗi → bỏ qua kèm cảnh báo. SecLists pin theo tag.
+- Binary (trivy, gitleaks, grype, hadolint, katana, nuclei, ffuf, sonar-scanner) tải theo phiên bản cố định và kiểm `sha256` theo kiến trúc (`ARG *_SHA256_AMD64/_ARM64` trong `api/Dockerfile`; lấy từ file checksums chính thức của release). Tool lõi lỗi → build fail; tool tuỳ chọn lỗi → bỏ qua kèm cảnh báo. SecLists pin theo tag; nuclei-templates pin theo commit + `sha256`.
 - `.github/dependabot.yml` mở PR hàng tuần cho pip/docker/actions; sau khi merge PR đổi `.txt`, chạy lại lệnh compile để đồng bộ với `.in`.
 - `FORWARDED_ALLOW_IPS` (mặc định `127.0.0.1`): chỉ tin `X-Forwarded-For` từ các IP này. Đặt IP reverse proxy nếu có.
 
@@ -140,7 +146,7 @@ sudo bash install/install.sh
 sudo systemctl status vulnguard
 ```
 
-Script cài system package, các binary scanner, tạo `venv/`, pre-cache Semgrep rules, tạo `.env` từ `.env.native.example`, và đăng ký service. Chạy tay không qua systemd: `bash install/run.sh` (cần `venv/` và `.env`). Gỡ: `sudo bash install/uninstall.sh` (thêm `--purge` để xoá cả venv và storage). Chi tiết: `docs/NATIVE_INSTALL.md` trong repo.
+Script cài system package, các binary scanner, nuclei-templates bản pin (vào home của user chạy service), tạo `venv/`, pre-cache Semgrep rules, tạo `.env` từ `.env.native.example`, và đăng ký service. Chạy tay không qua systemd: `bash install/run.sh` (cần `venv/` và `.env`). Gỡ: `sudo bash install/uninstall.sh` (thêm `--purge` để xoá cả venv và storage). Chi tiết: `docs/NATIVE_INSTALL.md` trong repo.
 
 ## 4. Demo
 
@@ -172,6 +178,7 @@ Swagger: `http://127.0.0.1:8080/docs` (cần đăng nhập cho các API `/api/*`
 Dữ liệu nằm trong `storage/` của thư mục repo. Ngoài thư mục repo, installer còn có thể ghi:
 
 - binary scanner vào `/usr/local/bin` hoặc `~/.local/bin` (Windows: `%LOCALAPPDATA%\VulnGuard\bin`), sonar-scanner vào thư mục `sonar-scanner/` cạnh thư mục bin đó;
+- nuclei-templates vào `~/nuclei-templates`, `.nuclei-ignore` vào thư mục cấu hình nuclei (nhóm `web`);
 - SecLists vào `/usr/share/seclists` (nhóm `pentest` trên Linux);
 - Ollama (nhóm `ai`);
 - dữ liệu Coworker Host vào `~/.vulnguard_coworker` (nếu chạy `coworker_host/run.sh`).
