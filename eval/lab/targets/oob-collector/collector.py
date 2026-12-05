@@ -10,17 +10,65 @@ import os
 import re
 import threading
 import time
+from collections import OrderedDict
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlsplit
 
 TOKEN = re.compile(r"[0-9a-f]{16,64}")
-HITS, LOCK = {}, threading.Lock()
+# Cùng giới hạn với scanner/pentest/oob.py (tests/test_lab_oob_collector.py kiểm parity).
+_MAX_TOKENS = 5000
+_MAX_HITS_PER_TOKEN = 50
+_HIT_TTL_S = 3600
 ADMIN_KEY = os.environ.get("VG_OOB_ADMIN_KEY", "")
 WRITE_KEY = os.environ.get("VG_OOB_WRITE_KEY", "")   # F6: nếu set, callback phải là /<write_tag(token)>/<token>
 
 
 def write_tag(token):   # cùng công thức scanner/pentest/oob.py:write_tag (image lab chỉ có stdlib)
     return "vgw1-" + hmac.new(WRITE_KEY.encode(), token.encode(), hashlib.sha256).hexdigest()[:32]
+
+
+class _Store:
+    """Bản sao scanner/pentest/oob.py:_Store (image lab chỉ có stdlib): token → hit, sắp theo lần ghi cuối.
+    Đầy thì bỏ token lâu nhất không được ghi; `evicted` đếm số token bị bỏ vì đầy (hết TTL không tính)."""
+
+    def __init__(self, clock=time.monotonic):
+        self._lock = threading.Lock()
+        self._clock = clock
+        self._hits = OrderedDict()    # token → (lần ghi cuối, hits)
+        self.evicted = 0
+
+    def _expire(self, now):      # gọi khi đang giữ lock
+        while self._hits:
+            token, (last, _) = next(iter(self._hits.items()))
+            if now - last < _HIT_TTL_S:
+                return
+            del self._hits[token]
+
+    def add(self, token, peer, method, host, ua):
+        with self._lock:
+            now = self._clock()
+            self._expire(now)
+            entry = self._hits.get(token)
+            if entry is None:
+                while len(self._hits) >= _MAX_TOKENS:
+                    self._hits.popitem(last=False)
+                    self.evicted += 1
+                lst = []
+            else:
+                lst = entry[1]
+            if len(lst) < _MAX_HITS_PER_TOKEN:
+                lst.append({"ts": time.time(), "peer": peer, "method": method, "host": host, "ua": ua[:200]})
+            self._hits[token] = (now, lst)
+            self._hits.move_to_end(token)
+
+    def get(self, token):      # đọc không làm mới thứ tự LRU
+        with self._lock:
+            self._expire(self._clock())
+            entry = self._hits.get(token)
+            return list(entry[1]) if entry else []
+
+
+HITS = _Store()
 
 
 def _authorized(header):
@@ -44,8 +92,7 @@ class H(BaseHTTPRequestHandler):
                 self.send_response(404)
             else:
                 t = path[len("/__hits/"):]
-                with LOCK:
-                    body = json.dumps(HITS.get(t, []) if TOKEN.fullmatch(t) else []).encode()
+                body = json.dumps(HITS.get(t) if TOKEN.fullmatch(t) else []).encode()
                 self.send_response(200)
                 self.send_header("Content-Type", "application/json")
         else:
@@ -57,12 +104,9 @@ class H(BaseHTTPRequestHandler):
                     t = segs[1]
             elif segs and TOKEN.fullmatch(segs[0]):
                 t = segs[0]
-            if t:
-                with LOCK:
-                    lst = HITS.setdefault(t, []) if len(HITS) < 5000 else []
-                    if len(lst) < 50:
-                        lst.append({"ts": time.time(), "peer": self.client_address[0], "method": self.command,
-                                    "host": self.headers.get("Host", ""), "ua": (self.headers.get("User-Agent") or "")[:200]})
+            if t:   # chỉ sau khi qua kiểm tag: request sai/thiếu tag không ghi và không đẩy token nào ra
+                HITS.add(t, self.client_address[0], self.command, self.headers.get("Host", ""),
+                         self.headers.get("User-Agent", ""))
             body = b""
             self.send_response(200)
         self.send_header("Content-Length", str(len(body)))
@@ -73,4 +117,5 @@ class H(BaseHTTPRequestHandler):
     do_GET = do_HEAD = do_POST = do_PUT = do_OPTIONS = _h
 
 
-ThreadingHTTPServer(("0.0.0.0", 8081), H).serve_forever()
+if __name__ == "__main__":
+    ThreadingHTTPServer(("0.0.0.0", 8081), H).serve_forever()
