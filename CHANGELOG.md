@@ -4,6 +4,9 @@
 
 - Supply chain (#191): native installers install the Python scanner CLIs from hash-locked files, each in its own venv; nuclei templates are installed from a commit-pinned, sha256-checked archive (no template update at install or build time; an existing user-managed `~/nuclei-templates` is kept); install hints no longer suggest running a remote script; the Security self-scan workflow installs its tools from hash-pinned packages and checksummed releases.
 
+### Security — lab OOB collector limits (#214)
+- The lab OOB collector (`eval/lab/targets/oob-collector`) now drops the least recently written token when it is full instead of ignoring new ones, and hits expire an hour after the last write. A configured write key is still required before anything is recorded. Restart the `oob-collector` container to pick this up.
+
 ### CI — hash-locked installs in KB build and bench (#211)
 - The knowledge-base build job and the `pentest-bench` workflow install Python packages only from hash-locked requirement files and no longer upgrade pip at run time. Job names, triggers and the signing job are unchanged.
 
