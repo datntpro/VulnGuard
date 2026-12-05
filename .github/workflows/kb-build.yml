@@ -26,11 +26,9 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         with:
           python-version: "3.12"
-          cache: pip
       - name: Install deps
         run: |
-          python -m pip install -q --upgrade pip
-          pip install -q httpx
+          python -m pip install -q --only-binary :all: --require-hashes -r .github/kb-build-requirements.txt
 
       - name: Build KB from OSV
         run: |

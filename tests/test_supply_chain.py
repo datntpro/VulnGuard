@@ -701,3 +701,62 @@ def test_security_workflow_tools_are_verified():
     assert re.search(r"GITLEAKS_SHA256: [0-9a-f]{64}$", wf, re.M)
     assert wf.count("sha256sum -c") == 2
     assert wf.index("sha256sum -c") < wf.index("sudo install")
+
+
+# ── W6 PR-A (#211): kb-build / pentest-bench chỉ cài dep đã pin hash ────────
+_KB_WF = ".github/workflows/kb-build.yml"
+_BENCH_WF = ".github/workflows/pentest-bench.yml"
+
+
+def _workflow_pip_installs(rel):
+    return [m.group(1) for ln in _logical_lines(rel) for m in _PIP_INSTALL.finditer(ln)]
+
+
+def test_kb_build_pip_installs_are_hash_locked():
+    pips = _workflow_pip_installs(_KB_WF)
+    assert len(pips) == 2, pips  # build + sign
+    for args in pips:
+        assert "--require-hashes" in args and "--only-binary :all:" in args, args
+        assert re.search(r"-r \.github/kb-[\w-]*requirements\.txt\s*$", args), args
+    assert "--upgrade pip" not in "\n".join(_code_lines(_KB_WF))
+
+
+@pytest.mark.parametrize("rel", [_KB_WF, _BENCH_WF])
+def test_workflow_actions_are_sha_pinned(rel):
+    uses = re.findall(r"^\s*(?:-\s*)?uses:\s*(\S+)", _read(rel), re.M)
+    assert uses
+    assert all(re.fullmatch(r"[\w./-]+@[0-9a-f]{40}", u) for u in uses), uses
+
+
+def test_kb_build_keeps_signing_boundary():
+    yaml = pytest.importorskip("yaml")
+    wf = yaml.safe_load(_read(_KB_WF))
+    on, jobs = wf[True], wf["jobs"]  # YAML 1.1 đọc khóa `on` thành True
+    assert set(on) == {"schedule", "workflow_dispatch"}
+    assert [c["cron"] for c in on["schedule"]] == ["17 14 * * *"]
+    assert wf["permissions"] == {} and set(jobs) == {"build", "sign"}
+    assert jobs["build"]["permissions"] == {"contents": "read"}
+    assert "environment" not in jobs["build"] and jobs["sign"]["environment"] == "kb-signing"
+    holders = [(name, step.get("name")) for name, job in jobs.items() for step in job["steps"]
+               if "KB_SIGNING_KEY" in step.get("env", {})]
+    assert holders == [("sign", "Sign manifest (Ed25519)")]
+    assert yaml.safe_dump(wf).count("secrets.") == 1
+
+
+def test_kb_build_lock_is_hashed_and_matches_repo_httpx_pin():
+    entries = _lock_entries(".github/kb-build-requirements.txt")
+    assert entries and all(h for _, _, h in entries), entries
+    pinned = {n: v for n, v, _ in entries}
+    assert _read(".github/kb-build-requirements.in").split() == [f"httpx=={pinned['httpx']}"]
+    for lock in ("api/requirements.txt", "requirements-dev.txt"):
+        assert {n: v for n, v, _ in _lock_entries(lock)}["httpx"] == pinned["httpx"], lock
+
+
+def test_pentest_bench_pip_installs_require_hashes():
+    pips = _workflow_pip_installs(_BENCH_WF)
+    assert len(pips) == 3 and all("--require-hashes" in a for a in pips), pips
+    assert "--upgrade pip" not in "\n".join(_code_lines(_BENCH_WF))
+    entries = _lock_entries(".github/bench-compare-requirements.txt")
+    assert entries and all(h for _, _, h in entries), entries
+    dev = {n: v for n, v, _ in _lock_entries("requirements-dev.txt")}
+    assert {n: v for n, v, _ in entries} == {"pyyaml": dev["pyyaml"]}

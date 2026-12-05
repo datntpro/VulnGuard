@@ -4,6 +4,9 @@
 
 - Supply chain (#191): native installers install the Python scanner CLIs from hash-locked files, each in its own venv; nuclei templates are installed from a commit-pinned, sha256-checked archive (no template update at install or build time; an existing user-managed `~/nuclei-templates` is kept); install hints no longer suggest running a remote script; the Security self-scan workflow installs its tools from hash-pinned packages and checksummed releases.
 
+### CI — hash-locked installs in KB build and bench (#211)
+- The knowledge-base build job and the `pentest-bench` workflow install Python packages only from hash-locked requirement files and no longer upgrade pip at run time. Job names, triggers and the signing job are unchanged.
+
 ### Security — OOB follow-ups (#197)
 - The egress gateway masks the OOB write tag in its own log lines (the events sent to the API are unchanged). When the in-process OOB collector is full it drops the least recently written token instead of ignoring new ones, and hits expire after an hour. New ADMIN-only `GET /api/pentest/oob/status` returns the code and time of the start-up collector self-check.
 
