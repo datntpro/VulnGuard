@@ -505,9 +505,9 @@ mdurl==0.1.2 \
     # via
     #   -c /private/tmp/claude-501/-Users-datnt-orca-workspaces-VulnGuard-volute/b347165c-f769-4e90-8036-14f23141672c/scratchpad/c-semgrep.txt
     #   markdown-it-py
-opentelemetry-api==1.37.0 \
-    --hash=sha256:540735b120355bd5112738ea53621f8d5edb35ebcd6fe21ada3ab1c61d1cd9a7 \
-    --hash=sha256:accf2024d3e89faec14302213bc39550ec0f4095d1cf5ca688e1bfb1c8612f47
+opentelemetry-api==1.45.3 \
+    --hash=sha256:3b8b2769fffe5118a310c93639da9c02cbbcfde488866c721b0e7bc0d67a4ab5 \
+    --hash=sha256:7b9fcabfdfda5167446caa86641f085915fc1eb7ea9cbd23038c861f6a3c02bf
     # via
     #   -c /private/tmp/claude-501/-Users-datnt-orca-workspaces-VulnGuard-volute/b347165c-f769-4e90-8036-14f23141672c/scratchpad/c-semgrep.txt
     #   opentelemetry-exporter-otlp-proto-http
