@@ -468,9 +468,9 @@ idna==3.20 \
     #   anyio
     #   httpx
     #   requests
-importlib-metadata==7.1.0 \
-    --hash=sha256:30962b96c0c223483ed6cc7280e7f0199feb01a0e40cfae4d4450fc6fab1f570 \
-    --hash=sha256:b78938b926ee8d5f020fc4772d487045805a55ddbad2ecf21c6d60938dc7fcd2
+importlib-metadata==10.2.0 \
+    --hash=sha256:9413a2029fd9ca5669d27f1386071bbfe3c7ebca0545692ec975088241fe1d79 \
+    --hash=sha256:c7a4bf1c7479601f6b8e437cfc14f4f77028ba62a8f34ae95cd93d9774dfba51
     # via
     #   -c /private/tmp/claude-501/-Users-datnt-orca-workspaces-VulnGuard-volute/b347165c-f769-4e90-8036-14f23141672c/scratchpad/c-semgrep.txt
     #   opentelemetry-api
