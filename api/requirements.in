@@ -10,7 +10,7 @@ uvicorn[standard]>=0.29.0
 sqlalchemy>=2.1.9,<2.2
 # Pydantic — dùng >= để pip tự resolve khi scanner tools upgrade
 pydantic>=2.7.1
-pydantic-settings>=2.2.1
+pydantic-settings>=2.16.4
 # Utilities
 httpx>=0.29.0,<0.30  # scanner/pentest/netpin.py dùng thuộc tính private _pool (xem test_pinned_client_private_attrs)
 python-multipart>=0.0.9
