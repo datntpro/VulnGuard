@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+### Supply chain — scheduled relock
+- A new `Relock` workflow (weekly and manual) recompiles every hash-locked requirement file with `--upgrade`, adds a pip-audit report and keeps one pull request open from `deps/relock`. Nothing is merged automatically.
+- Dependabot no longer opens pip pull requests for `api/` and `coworker_host/`: it cannot write universal locks.
+- Repository setup: enable "Allow GitHub Actions to create and approve pull requests". Pull requests opened by the workflow get the CI run only; close and reopen one to run the other checks.
+
 ### Supply chain — locks and updates (#211)
 - Dependency locks: fastapi 0.165.1, pydantic-settings 2.16.4 and openai 3.63.0 (app); fastapi 0.165.1 for the coworker host on Python 3.11+ (3.9 and 3.10 are still supported); checkov 3.4.14; filelock 4.3.2 in the image pip-audit lock.
 - The native scanner locks are now constrained to the image locks, and lock file comments only use repository-relative paths.

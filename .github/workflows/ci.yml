@@ -6,6 +6,8 @@ on:
   push:
     branches: [main]
   pull_request:
+  # relock.yml starts CI on its own branch: GITHUB_TOKEN pushes do not fire `pull_request`.
+  workflow_dispatch:
 
 permissions:
   contents: read
