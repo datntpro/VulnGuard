@@ -3,11 +3,14 @@
 `install()` bọc LogRecordFactory: MỌI record (mọi logger/handler, kể cả uvicorn) được che message + traceback
 NGAY khi tạo, nên key lỡ lọt vào `logger.exception(request)` hay SDK debug-log không ra file/console.
 Mẫu: sk-ant-, sk-, sk-or-, ABSK, ksk_, AIza, ghp_/github_pat_, `Bearer …`, `x-api-key: …`, query ?key=…
+(kể cả khi TÊN tham số bị percent-encode, vd `%6Bey=` — #208).
 """
 import logging
 import os
 import re
 import traceback
+from typing import Optional
+from urllib.parse import unquote
 
 _installed = False
 _BEARER = re.compile(r"(?i)\b(bearer|x-api-key:?|api-key:?|authorization:?)\s+[A-Za-z0-9._~+/=\-]{8,}")
@@ -16,6 +19,9 @@ _QS = re.compile(r"(?i)([?&](?:key|api[_-]?key|token|access_token|sig|signature)
 _KEYISH = re.compile(
     r"""(?i)((?<![A-Za-z0-9])(?:x-api-key|api[_-]?key|authorization|access[_-]?key|secret[_-]?key|client[_-]?secret|secret|token|password|passwd)"""
     r"""['"]?\s*[:=]\s*['"]?)([^'"\s,}&)]{6,})""")
+# "tên=" có %XX trong tên (query/form). Lookbehind: mỗi cụm chỉ có một điểm bắt đầu → quét tuyến tính
+_ENC_NAME = re.compile(r"(?<![\w.\-+%\[\]])([\w.\-+\[\]]*%[0-9A-Fa-f]{2}[\w.\-+%\[\]]*)=")
+_ENC_VALUE = re.compile(r"[^&\s'\"]+")
 # token dài ≥40 ký tự: chỉ QUÉT bằng regex tuyến tính, kiểm tra thường+HOA+số trong callback (tránh lookahead bậc hai)
 _LONG_TOKEN = re.compile(r"[A-Za-z0-9_\-]{40,}")
 MAX_SCAN = 32 * 1024     # trần ký tự quét mỗi record (regex khoá cũ có thể chậm trên chuỗi dài) — phần dư bị cắt
@@ -28,6 +34,26 @@ def _entropy_cb(m) -> str:
                                  and any(c.isupper() for c in t)) else t
 
 
+def _is_secret_name(name: str) -> bool:
+    """Giải mã tên (tối đa 3 lớp) rồi hỏi đúng các mẫu dùng cho tên viết thường."""
+    for _ in range(3):
+        name = unquote(name)
+    probe = f"?{name.rstrip(']')}=xxxxxxxx"
+    return bool(_QS.search(probe) or _KEYISH.search(probe))
+
+
+def _mask_encoded_names(text: str) -> str:
+    out, pos = [], 0
+    for m in _ENC_NAME.finditer(text):
+        if m.start() < pos or not _is_secret_name(m.group(1)):
+            continue
+        value = _ENC_VALUE.match(text, m.end())
+        if value:
+            out += [text[pos:m.end()], "[REDACTED]"]
+            pos = value.end()
+    return "".join(out) + text[pos:]
+
+
 def mask(text: str) -> str:
     """Che secret trong một chuỗi log (giữ URL/PII — chỉ che khoá)."""
     if not text or not isinstance(text, str):
@@ -37,6 +63,7 @@ def mask(text: str) -> str:
         return mask(text[:MAX_SCAN]) + f"…[truncated {len(text) - MAX_SCAN} chars]"
     for pat in cloud_ai._SECRET_PATTERNS:
         text = pat.sub("[REDACTED-KEY]", text)
+    text = _mask_encoded_names(text)
     text = _BEARER.sub(lambda m: m.group(1) + " [REDACTED]", text)
     text = _KEYISH.sub(lambda m: m.group(1) + "[REDACTED]", text)
     text = _LONG_TOKEN.sub(_entropy_cb, text)
@@ -71,6 +98,61 @@ def _mask_parts(record: logging.LogRecord, full: str):
         return None
 
 
+_ACCESS_FMT = '%s - "%s %s HTTP/%s" %d'     # đúng chuỗi uvicorn dùng
+_routes = None
+
+
+def set_routes(routes) -> None:
+    """`app.router.routes` (giữ tham chiếu sống, router thêm sau vẫn thấy) để access log còn route template."""
+    global _routes
+    _routes = routes
+
+
+def _route_template(path: str) -> Optional[str]:
+    """"/api/x/abc?q=1" → "/api/x/{id}"; None nếu không route nào khớp."""
+    if _routes is None:
+        return None
+    try:
+        from fastapi.routing import iter_route_contexts
+        plain = unquote(path.partition("?")[0])
+        for route in iter_route_contexts(_routes):
+            regex = getattr(route, "path_regex", None)
+            if regex is not None and regex.match(plain):
+                return route.path_format
+    except Exception:      # logging không được hỏng vì bảng route
+        return None
+    return None
+
+
+def _is_access(record: logging.LogRecord) -> bool:
+    return (record.name == "uvicorn.access" and isinstance(record.args, tuple) and len(record.args) == 5
+            and isinstance(record.args[2], str))
+
+
+def _keep_template(path: str, args: tuple) -> tuple:
+    """Phần path (không tính query) bị che → thay bằng route template, giữ query đã che."""
+    masked_path, sep, query = args[2].partition("?")
+    if masked_path == path.partition("?")[0]:
+        return args
+    template = _route_template(path)
+    return args if template is None else (*args[:2], template + sep + query, *args[3:])
+
+
+def _drop_access_path(record: logging.LogRecord) -> None:
+    """Không gộp được (AccessFormatter cần đủ 5 phần tử) mà che từng phần chưa đủ → bỏ hẳn path."""
+    client, method, path, version, status = record.args
+    args = (mask(str(client)), mask(str(method)), _route_template(path) or "[REDACTED]",
+            mask(str(version)), status)
+    msg = mask(str(record.msg))
+    try:      # che msg có thể nuốt mất %s, hoặc secret nằm sẵn trong msg vẫn lộ → dùng chuỗi chuẩn
+        line = msg % args
+        if mask(line) != line:
+            msg = _ACCESS_FMT
+    except Exception:
+        msg = _ACCESS_FMT
+    record.msg, record.args = msg, args
+
+
 def _scrub(record: logging.LogRecord) -> None:
     try:
         full = mask(record.getMessage())
@@ -78,11 +160,12 @@ def _scrub(record: logging.LogRecord) -> None:
         full = mask(str(record.msg))
     parts = _mask_parts(record, full)
     if parts:
-        record.msg, record.args = parts
-    elif record.name == "uvicorn.access" and isinstance(record.args, tuple) and len(record.args) == 5:
-        # không gộp được (AccessFormatter cần đủ 5 phần tử) mà che từng phần chưa đủ → bỏ hẳn path
-        client, method, _path, version, status = record.args
-        record.args = (mask(str(client)), mask(str(method)), "[REDACTED]", mask(str(version)), status)
+        msg, args = parts
+        if _is_access(record):
+            args = _keep_template(record.args[2], args)
+        record.msg, record.args = msg, args
+    elif _is_access(record):
+        _drop_access_path(record)
     else:
         record.msg, record.args = full, None
     if record.exc_info and not getattr(record, "_vg_scrubbed", False):

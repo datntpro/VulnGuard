@@ -17,6 +17,9 @@
 - Dependabot ignores packages that checkov and semgrep pin upstream.
 - With fastapi 0.165.1 the OpenAPI schema of file upload fields also carries `format: binary`.
 
+### Security — log redaction follow-ups (#208)
+- Secret query and form parameters are also masked when their name is percent-encoded (up to three layers, any case). When part of a request path is masked, the access log shows the route template (for example `/api/scans/{scan_id}/report`) instead, and the fallback that drops a path now masks the log message as well.
+
 - Supply chain (#191): native installers install the Python scanner CLIs from hash-locked files, each in its own venv; nuclei templates are installed from a commit-pinned, sha256-checked archive (no template update at install or build time; an existing user-managed `~/nuclei-templates` is kept); install hints no longer suggest running a remote script; the Security self-scan workflow installs its tools from hash-pinned packages and checksummed releases.
 
 ### Security — AI settings follow-ups (#215)

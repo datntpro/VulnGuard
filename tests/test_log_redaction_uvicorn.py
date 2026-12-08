@@ -5,6 +5,7 @@ import logging
 import logging.config
 
 import pytest
+from fastapi import APIRouter, FastAPI
 from uvicorn.config import LOGGING_CONFIG
 
 from api import log_redaction
@@ -100,3 +101,79 @@ def test_uvicorn_error_logger_with_args(uvicorn_logs):
     text = uvicorn_logs()
     assert "Logging error" not in text and SECRET not in text
     assert 'WebSocket /ws?token=[REDACTED]' in text
+
+
+# ── #208: tên tham số percent-encode, nhánh fallback, route template ────
+
+@pytest.mark.parametrize("name", [
+    "%6Bey", "%6bEy", "%256Bey", "%25256Bey", "access%5Ftoken", "ACCESS%5fTOKEN", "access%255Ftoken",
+    "%61pi%2Dkey", "client%5Fsecret", "%70assword", "user%5Bpassword%5D", "si%67nature",
+])
+@pytest.mark.parametrize("template", ["/x?{}={}", "/x?a=1&{}={}", "{}={}&a=1", "/x?a%20=/y?{}={}"])
+def test_encoded_secret_names_masked(uvicorn_logs, name, template):
+    line = template.format(name, "opaque-value-1")
+    assert "opaque-value-1" not in log_redaction.mask(line)
+    assert f"{name}=[REDACTED]" in log_redaction.mask(line)
+    _access(line)
+    text = uvicorn_logs()
+    assert "Logging error" not in text and "opaque-value-1" not in text
+
+
+@pytest.mark.parametrize("text", [
+    "/x?%71=hello", "/x?sort%5Forder=name&page=2", "/x?mon%6Bey=banana", "100%25=full", "/x?a%3D=1",
+])
+def test_encoded_harmless_names_kept(text):
+    assert log_redaction.mask(text) == text
+
+
+@pytest.mark.parametrize("msg", [ACCESS_FMT, "%s Authorization: opaque-in-msg-1 %s %s %s %d",
+                                 "%s ?key=%s %s %s %d"])
+def test_access_fallback_masks_msg(uvicorn_logs, msg):
+    rec = logging.getLogger("uvicorn.access").makeRecord(
+        "uvicorn.access", logging.INFO, __file__, 1, msg,
+        ("c", "Bearer", "/opaquevalue123", "1.1", 200), None)
+    line = rec.msg % rec.args
+    assert "opaquevalue123" not in line and "opaque-in-msg-1" not in line
+    assert len(rec.args) == 5 and rec.args[4] == 200
+
+
+@pytest.fixture
+def routes(monkeypatch):
+    app = FastAPI()
+    sub = APIRouter(prefix="/api/x")
+
+    @sub.get("/{item_id}")
+    def item(item_id: str):
+        return {}
+
+    app.include_router(sub)
+    monkeypatch.setattr(log_redaction, "_routes", app.router.routes)
+
+
+@pytest.mark.parametrize("query,shown", [("", ""), ("?a=1&%6Bey=opaque-value-1", "?a=1&%6Bey=[REDACTED]")])
+def test_redacted_path_keeps_route_template(uvicorn_logs, routes, query, shown):
+    secret = "Cd2Ef3Gh4" * 6
+    _access(f"/api/x/{secret}{query}")
+    text = uvicorn_logs()
+    assert secret not in text and "opaque-value-1" not in text
+    assert f'"GET /api/x/{{item_id}}{shown} HTTP/1.1" 200' in text
+
+
+def test_fallback_keeps_route_template(uvicorn_logs, routes):
+    _access("/api/x/opaquevalue123", method="Bearer")
+    text = uvicorn_logs()
+    assert "opaquevalue123" not in text and "/api/x/{item_id}" in text
+
+
+def test_clean_path_and_unknown_path_unchanged(uvicorn_logs, routes):
+    _access("/api/x/42?token=opaque-value-1")
+    _access("/nowhere/" + "Cd2Ef3Gh4" * 6)
+    text = uvicorn_logs()
+    assert "/api/x/42?token=[REDACTED]" in text and "/nowhere/[REDACTED-KEY]" in text
+
+
+def test_app_registers_its_routes():
+    from api.main import app
+
+    assert log_redaction._routes is app.router.routes
+    assert log_redaction._route_template("/api/scans/abc/report") == "/api/scans/{scan_id}/report"
