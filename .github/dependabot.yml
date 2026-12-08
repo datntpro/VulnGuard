@@ -1,19 +1,13 @@
 # B-6/L-5: cập nhật dependency có kiểm soát (PR hàng tuần) thay vì ">=" tự trôi phiên bản.
 # Lưu ý: api/requirements.txt là lockfile sinh từ requirements.in (uv pip compile) — khi merge PR
 # dependabot cho .txt, chạy lại lệnh compile ở đầu file để giữ nhất quán với .in.
-# Dependabot cannot write universal locks (platform markers are lost): close its api/ and
-# coworker_host/ PRs and relock by hand with the command at the top of each lock file.
+# Dependabot cannot write universal locks (platform markers are lost), so api/ and coworker_host/ have no
+# pip entry here: .github/workflows/relock.yml recompiles every lock file weekly.
 # The `ignore` entries for importlib-metadata, opentelemetry-*, boto3 and botocore are packages that
-# checkov/semgrep pin upstream: a bump gives a lock that cannot be installed.
+# checkov/semgrep pin upstream: a bump gives a lock that cannot be installed. relock.yml resolves them
+# within those pins and reports them.
 version: 2
 updates:
-  - package-ecosystem: pip
-    directory: "/api"
-    schedule: { interval: weekly }
-    ignore:
-      # scanner/pentest/netpin.py uses private httpx internals: minor/major bumps are done by hand.
-      - dependency-name: httpx
-        update-types: ["version-update:semver-minor", "version-update:semver-major"]
   - package-ecosystem: pip
     directory: "/docker/scanners"
     # Re-check docker/scanners/audit-ignores.toml (and scripts/scanner_reachability) on every
@@ -35,9 +29,6 @@ updates:
       - dependency-name: "opentelemetry-*"
       - dependency-name: "boto3"
       - dependency-name: "botocore"
-  - package-ecosystem: pip
-    directory: "/coworker_host"
-    schedule: { interval: weekly }
   - package-ecosystem: docker
     directory: "/api"
     schedule: { interval: weekly }

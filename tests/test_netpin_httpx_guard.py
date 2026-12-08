@@ -28,6 +28,6 @@ def test_installed_httpx_is_within_verified_range():
 def test_dependabot_does_not_propose_httpx_minor_or_major():
     cfg = yaml.safe_load((ROOT / ".github/dependabot.yml").read_text())
     pip = {u["directory"]: u for u in cfg["updates"] if u["package-ecosystem"] == "pip"}
-    for d in ("/api", "/"):
-        rule = next(i for i in pip[d]["ignore"] if i["dependency-name"] == "httpx")
-        assert set(rule["update-types"]) == {"version-update:semver-minor", "version-update:semver-major"}
+    # /api không còn trong dependabot: relock.yml bị chặn bởi cận trên trong api/requirements.in (test trên).
+    rule = next(i for i in pip["/"]["ignore"] if i["dependency-name"] == "httpx")
+    assert set(rule["update-types"]) == {"version-update:semver-minor", "version-update:semver-major"}
