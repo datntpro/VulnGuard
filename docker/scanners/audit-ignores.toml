@@ -113,7 +113,7 @@ expires = 2027-02-26
 tracking = "#101"
 
 # ---------------------------------------------------------------- checkov: asteval 1.0.6
-# Upstream checkov 3.4.11 (latest) pins asteval==1.0.6 (fix: 1.0.9).
+# Upstream checkov 3.4.14 (latest) pins asteval==1.0.6 (fix: 1.0.9).
 [[ignore]]
 id = "GHSA-9w56-46f6-3qhx"
 aliases = []

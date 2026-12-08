@@ -69,6 +69,8 @@ Lockfile của các tool Python nằm ở `scripts/tool-requirements-<tool>.txt`
 
 Template được pin theo commit và `sha256` khi cài/build, đặt ở `~/nuclei-templates` của user chạy app. App chạy nuclei với `-duc` nên không tự cập nhật. Thư mục `~/nuclei-templates` có sẵn do bạn tự quản thì được giữ nguyên. Cài lại bản pin: `python3 scripts/setup.py --nuclei-templates`. Bản mới đến cùng bản cập nhật VulnGuard.
 
+Đổi pin (làm mới template): sửa `NUCLEI_TEMPLATES_VERSION`/`_COMMIT`/`_SHA256` trong `scripts/setup.py` và `api/Dockerfile`, `NUCLEI_TEMPLATES_COMMIT` trong `docker/pentest-runner/Dockerfile` (`SHA256` là của file `archive/<commit>.tar.gz` trên GitHub), rồi chạy lại installer ở trên hoặc build lại image.
+
 ### Tài khoản ADMIN đầu tiên
 
 `scripts/bootstrap_admin.py` chạy sau khi cài:
@@ -132,7 +134,10 @@ docker compose -f docker-compose.yml -f docker-compose.local-images.yml up -d
   `uv pip compile --universal --python-version 3.11 --generate-hashes api/requirements.in -o api/requirements.txt`. Dockerfile cài một lần với `--require-hashes`.
 - Scanner CLI (semgrep, bandit, checkov, pip-audit) mỗi cái một venv riêng từ `docker/scanners/<tool>.txt` (không chia sẻ dependency với app). `detect-secrets` ở lại env của app vì được import như thư viện.
 - Binary (trivy, gitleaks, grype, hadolint, katana, nuclei, ffuf, sonar-scanner) tải theo phiên bản cố định và kiểm `sha256` theo kiến trúc (`ARG *_SHA256_AMD64/_ARM64` trong `api/Dockerfile`; lấy từ file checksums chính thức của release). Tool lõi lỗi → build fail; tool tuỳ chọn lỗi → bỏ qua kèm cảnh báo. SecLists pin theo tag; nuclei-templates pin theo commit + `sha256`.
-- `.github/dependabot.yml` mở PR hàng tuần cho pip/docker/actions; sau khi merge PR đổi `.txt`, chạy lại lệnh compile để đồng bộ với `.in`.
+- Lock native `scripts/tool-requirements-<tool>.txt` bám theo lock của image. Sau khi đổi `docker/scanners/<tool>.txt`, chạy từ thư mục gốc repo:
+  `uv pip compile --universal --python-version 3.11 --generate-hashes -c docker/scanners/<tool>.txt docker/scanners/<tool>.in -o scripts/tool-requirements-<tool>.txt`.
+- Chỉ truyền cho `uv pip compile` đường dẫn **tương đối** trong repo (`.in`, `-c`, `-o`): uv ghi nguyên đường dẫn vào comment của lockfile, nên file tạm bên ngoài repo sẽ lộ đường dẫn máy bạn.
+- `.github/dependabot.yml` mở PR hàng tuần cho pip/docker/actions. Dependabot không sinh được lock `--universal`: đóng PR của nó cho `api/` và `coworker_host/` rồi relock bằng tay (lệnh ở đầu file, thêm `-P <gói>==<bản>`). Với PR đổi `.txt` khác, chạy lại lệnh compile để đồng bộ với `.in`.
 - `FORWARDED_ALLOW_IPS` (mặc định `127.0.0.1`): chỉ tin `X-Forwarded-For` từ các IP này. Đặt IP reverse proxy nếu có.
 
 Khi tạo scan trong Docker, `scan_path` là đường dẫn **trong container** (ví dụ `/workspace/my-app`).
