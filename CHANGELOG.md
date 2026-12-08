@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Security — path policy: depth and symlinks (#209)
+- A directory chosen for a path scan is now walked (without following symlinks) and refused when, at any depth, it holds a symlink into the app storage or shows the storage under another path; before, installs without `/proc` looked 3 levels down only. The walk stops after 100,000 directories or 5 seconds and logs a warning.
+- Where a symlinked storage subfolder points is now treated as storage too. A manual Windows/WSL2 test checklist is in `docs/wiki/Installation.md`.
+
 ### Security — OOB collector hardening (#214)
 - The lab OOB collector refuses callbacks (403) when `VG_OOB_WRITE_KEY` is empty and logs a warning at start; set a key (and the same value in `PENTEST_OOB_WRITE_KEY`), or `VG_OOB_ALLOW_UNKEYED=1` for tests only. Recorded `Host` values are cut to 255 characters, and the write tag is also masked (by the API and in egress gateway log lines) when it is partly or fully percent-encoded. Restart the `oob-collector` container to pick this up.
 

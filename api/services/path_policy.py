@@ -9,6 +9,10 @@
   `/app/storage`, hoặc trỏ thẳng vào `storage/db`):
   Linux/Docker so danh tính mount (/proc/self/mountinfo) — đúng ở mọi độ sâu;
   thêm (st_dev, st_ino) của storage và thư mục con của nó cho hệ không có /proc.
+- Thư mục con của storage là symlink (vd `storage/reports` → ổ đĩa khác): đích của nó cũng là storage.
+- Thư mục được chọn (kind="dir") được duyệt có giới hạn (số thư mục, thời gian), KHÔNG đi theo symlink:
+  từ chối nếu bên dưới, ở mọi độ sâu, có bí danh storage hoặc symlink trỏ vào storage.
+  Hết giới hạn thì ghi cảnh báo và cho qua phần chưa duyệt.
 - `storage/scan_uploads` KHÔNG phải root client chọn được (upload do server tự sinh).
 TOCTOU còn lại (thư mục bị thay bằng symlink sau khi validate) được chấp nhận.
 """
@@ -44,6 +48,9 @@ _STORAGE_TREE_MAX = 2_000
 _ALIAS_MAX_DEPTH = 3
 _ALIAS_MAX_DIRS = 20_000
 _ALIAS_MAX_SECONDS = 5.0
+# Bounds of the walk below a selected directory (_storage_reached_from).
+_TREE_MAX_DIRS = 100_000
+_TREE_MAX_SECONDS = 5.0
 
 
 class PathNotAllowed(ValueError):
@@ -182,16 +189,20 @@ def _inode(p) -> tuple | None:
     return (st.st_dev, st.st_ino) if st.st_ino else None   # 0: filesystem without inode numbers
 
 
-def _storage_inodes() -> frozenset:
-    """Inodes of the storage directory and its subdirectories (db, scm_work, reports, …):
-    any of them may be mounted somewhere on its own."""
-    found, level, count = set(), [settings.storage_dir], 0
+def _storage_tree() -> tuple[frozenset, tuple[str, ...]]:
+    """(inodes, linked directories) of the storage.
+
+    Inodes: the storage directory and its subdirectories (db, scm_work, reports, …): any of them
+    may be mounted somewhere on its own. Linked directories: where a symlinked subdirectory
+    points, outside the storage; what is there is storage too."""
+    storage = os.path.realpath(settings.storage_dir)
+    found, linked, level, count = set(), [], [settings.storage_dir], 0
     for depth in range(_STORAGE_TREE_DEPTH + 1):
         below = []
         for d in level:
             count += 1
             if count > _STORAGE_TREE_MAX:
-                return frozenset(found)
+                break
             inode = _inode(d)
             if inode is not None:
                 found.add(inode)
@@ -199,11 +210,23 @@ def _storage_inodes() -> frozenset:
                 continue
             try:
                 with os.scandir(d) as entries:
-                    below += [e.path for e in entries if e.is_dir(follow_symlinks=False)]
+                    for e in entries:
+                        if e.is_dir(follow_symlinks=False):
+                            below.append(e.path)
+                        elif e.is_symlink() and os.path.isdir(e.path):
+                            dest = os.path.realpath(e.path)
+                            # a link to a parent of the storage would make everything storage
+                            if not _under_ci(dest, storage) and not _under_ci(storage, dest):
+                                linked.append(dest)
             except OSError:
                 continue
         level = below
-    return frozenset(found)
+    found.update(i for d in linked if (i := _inode(d)) is not None)
+    return frozenset(found), tuple(dict.fromkeys(linked))
+
+
+def _storage_forms(linked: tuple[str, ...]) -> list[str]:
+    return [f for d in (settings.storage_dir, *linked) for f in _forms(d)]
 
 
 def _unescape(field: str) -> str:
@@ -236,14 +259,15 @@ def _mounts_below(path: str, table: list) -> list[str]:
     return [point for point, _, _ in table if point != path and _under(point, path)]
 
 
-def _mounted_storage(path: str, kind: str, table: list) -> list[str]:
+def _mounted_storage(path: str, kind: str, table: list, linked: tuple[str, ...]) -> list[str]:
     """Where mounts make (part of) the storage visible at `path` or, for a directory, below it.
 
     Returns `path` itself when it is inside the storage, deeper paths when it contains it."""
     if not table:
         return []
-    path, storage = os.path.realpath(path), os.path.realpath(settings.storage_dir)
-    targets = [t for p in (storage, *_mounts_below(storage, table)) if (t := _location(p, table))]
+    path = os.path.realpath(path)
+    targets = [t for s in (os.path.realpath(settings.storage_dir), *linked)
+               for p in (s, *_mounts_below(s, table)) if (t := _location(p, table))]
     hits = []
     for point in (path, *(_mounts_below(path, table) if kind == "dir" else ())):
         here = _location(point, table)
@@ -316,12 +340,12 @@ def storage_aliases() -> tuple[str, ...]:
            settings.deploy_mode, str(Path.home()), _MOUNTINFO)
     found = _alias_cache.get(key)
     if found is None:
-        targets = _storage_inodes()
+        targets, linked = _storage_tree()
         if not targets:
             return ()   # storage not created yet: look again next time
         roots = list(dict.fromkeys(allowed_scan_roots() + file_assistant_roots()))
-        storage, table = _forms(settings.storage_dir), _mount_table()
-        mounted = [h for r in roots for h in _mounted_storage(r, "dir", table)
+        storage, table = _storage_forms(linked), _mount_table()
+        mounted = [h for r in roots for h in _mounted_storage(r, "dir", table, linked)
                    if not any(_under_ci(h, s) for s in storage)]
         found = tuple(dict.fromkeys([*mounted, *_find_aliases(roots, storage, targets)]))
         _alias_cache[key] = found
@@ -334,10 +358,48 @@ def _is_storage_inode(p, targets: frozenset) -> bool:
     return bool(targets) and any(_inode(x) in targets for x in (path, *path.parents))
 
 
-def _deny_reason(candidates: list[str], kind: str) -> str | None:
-    storage = _forms(settings.storage_dir)
+def _storage_reached_from(top: str) -> str | None:
+    """First entry at any depth below the directory `top` that leads to the storage: a directory
+    that is the storage (or part of it) under another name, or a symlink pointing into it.
+
+    Breadth-first, no symlink following, bounded by directory count and time. None when nothing
+    is found, including when a bound stops the walk."""
+    targets, linked = _storage_tree()
+    storage = _storage_forms(linked)
     storage += [f for a in storage_aliases() for f in _forms(a)]
-    storage_inodes, mounts = _storage_inodes(), _mount_table()
+    level, seen = [top], 0
+    deadline = time.monotonic() + _TREE_MAX_SECONDS
+    while level:
+        below = []
+        for d in level:
+            seen += 1
+            if seen > _TREE_MAX_DIRS or time.monotonic() > deadline:
+                logger.warning("[path-policy] %r is only partly checked for links to the app "
+                               "storage (stopped after %d directories)", top, seen - 1)
+                return None
+            try:
+                with os.scandir(d) as entries:
+                    for e in entries:
+                        if e.is_symlink():
+                            dest = os.path.realpath(e.path)
+                            if any(_under_ci(dest, s) for s in storage) \
+                                    or _is_storage_inode(dest, targets):
+                                return e.path
+                        elif e.is_dir(follow_symlinks=False):
+                            if _inode(e.path) in targets:
+                                return e.path
+                            below.append(e.path)
+            except OSError:
+                continue
+        level = below
+    return None
+
+
+def _deny_reason(candidates: list[str], kind: str) -> str | None:
+    storage_inodes, linked = _storage_tree()
+    storage = _storage_forms(linked)
+    storage += [f for a in storage_aliases() for f in _forms(a)]
+    mounts = _mount_table()
     scm_bases = _forms(legacy_scm_base())
     homes = _forms(Path.home())
     sens_dirs = [f for h in homes for d in _HOME_SENSITIVE for f in _forms(os.path.join(h, d))]
@@ -352,7 +414,7 @@ def _deny_reason(candidates: list[str], kind: str) -> str | None:
                 return "nằm trong dotfile/thư mục cấu hình của home (chứa credential)"
             if kind == "dir" and len(hp) >= len(pp) and hp[:len(pp)] == pp:
                 return "là home (hoặc thư mục cha của home) — hãy chọn thư mục dự án cụ thể"
-        mounted = _mounted_storage(p, kind, mounts)
+        mounted = _mounted_storage(p, kind, mounts, linked)
         if any(_under_ci(p, s) for s in storage) or _is_storage_inode(p, storage_inodes) \
                 or os.path.realpath(p) in mounted:
             return "nằm trong thư mục dữ liệu của ứng dụng (STORAGE_DIR)"
@@ -402,8 +464,15 @@ def resolve_under_roots(path: str, roots: list[str],
     reason = _deny_reason(_forms(path) + ([real] if real not in _forms(path) else []), kind)
     if reason:
         raise PathNotAllowed(reason, public)
-    if kind == "dir" and not os.path.isdir(real):
-        raise PathNotAllowed("không phải thư mục tồn tại", public)
+    if kind == "dir":
+        if not os.path.isdir(real):
+            raise PathNotAllowed("không phải thư mục tồn tại", public)
+        entry = _storage_reached_from(real)
+        if entry:
+            logger.warning("[path-policy] scan of %r refused: %r leads to the app storage",
+                           real, entry)
+            raise PathNotAllowed("chứa liên kết hoặc bản gắn (mount) dẫn tới thư mục dữ liệu của "
+                                 "ứng dụng (STORAGE_DIR)", public)
     if kind == "file" and not os.path.isfile(real):
         raise PathNotAllowed("không phải file tồn tại", public)
     return real

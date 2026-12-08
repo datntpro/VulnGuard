@@ -807,6 +807,8 @@ def test_storage_alias_refused(monkeypatch):
     open(f, "w").close()
     assert "STORAGE_DIR" in _refused(f, root, "file")
     other = os.path.join(root, "other")
+    assert "STORAGE_DIR" in _refused(other, root)   # it holds the link
+    os.remove(link)
     assert resolve_under_roots(other, [root], "dir") == other
 
 
@@ -815,6 +817,20 @@ def test_storage_alias_below_search_depth_refused_by_inode(monkeypatch):
     assert path_policy.storage_aliases() == ()
     for bad in (alias, os.path.join(alias, "db")):
         assert "STORAGE_DIR" in _refused(bad, root), bad
+
+
+@pytest.mark.parametrize("depth", [4, 7])
+def test_parents_of_deep_alias_refused_without_mount_table(monkeypatch, tmp_path, depth):
+    """#209: native installs have no /proc, so the selected directory is walked to any depth."""
+    root, repo, alias = _bind_mounted_storage(monkeypatch, alias_depth=depth)
+    monkeypatch.setattr(path_policy, "_MOUNTINFO", str(tmp_path / "none"))
+    assert path_policy.storage_aliases() == ()
+    parent = repo
+    while parent != os.path.dirname(root):
+        assert "STORAGE_DIR" in _refused(parent, root), parent
+        parent = os.path.dirname(parent)
+    other = os.path.join(root, "other")
+    assert resolve_under_roots(other, [root], "dir") == other
 
 
 def test_storage_itself_is_not_reported_as_alias(monkeypatch):
@@ -995,3 +1011,121 @@ def test_storage_subfolder_recognised_by_inode_without_mount_table(monkeypatch, 
     assert path_policy.storage_aliases() == (ws,)
     assert "STORAGE_DIR" in _refused(ws, ws)
     assert "STORAGE_DIR" in _refused(f, ws, "file")
+
+
+# ── #209: real symlinks (symlinked storage subfolders, links into the storage) ──
+@pytest.fixture
+def links(monkeypatch, tmp_path):
+    """(scan root, app storage) side by side; the storage is not below the root."""
+    lab = os.path.realpath(str(tmp_path))
+    storage, root = os.path.join(lab, "app", "storage"), os.path.join(lab, "ws")
+    for d in (os.path.join(storage, "db"), os.path.join(root, "clean")):
+        os.makedirs(d)
+    open(os.path.join(storage, "db", "x.db"), "w").close()
+    monkeypatch.setattr(settings, "database_url", f"sqlite:///{storage}/db/x.db")
+    monkeypatch.setattr(settings, "scan_allowed_roots", root)
+    monkeypatch.setattr(settings, "file_assistant_allowed_roots", "")
+    return root, storage
+
+
+def _selectable(path, root):
+    assert resolve_under_roots(path, [root], "dir") == path
+
+
+@pytest.mark.parametrize("name", ["reports", os.path.join("intel", "cache")])
+def test_target_of_symlinked_storage_subfolder_is_storage(links, name):
+    root, storage = links
+    target = os.path.join(root, "a", "b", "c", "d", "moved")
+    os.makedirs(os.path.join(target, "inner"))
+    secret = os.path.join(target, "inner", "r.txt")
+    open(secret, "w").close()
+    link = os.path.join(storage, name)
+    os.makedirs(os.path.dirname(link), exist_ok=True)
+    os.symlink(target, link)
+    for bad in (root, os.path.join(root, "a"), os.path.dirname(target), target,
+                os.path.join(target, "inner")):
+        assert "STORAGE_DIR" in _refused(bad, root), bad
+    assert "STORAGE_DIR" in _refused(secret, root, "file")
+    _selectable(os.path.join(root, "clean"), root)
+
+
+def test_storage_link_to_a_parent_of_storage_is_ignored(links):
+    root, storage = links
+    os.symlink(os.path.dirname(os.path.dirname(storage)), os.path.join(storage, "up"))
+    _selectable(os.path.join(root, "clean"), root)
+
+
+@pytest.mark.parametrize("target", [(), ("db",), ("db", "x.db"), ("db", "missing")])
+def test_directory_holding_a_link_into_storage_refused(links, target):
+    root, storage = links
+    deep = os.path.join(root, "proj", "a", "b", "c", "d")
+    os.makedirs(deep)
+    link = os.path.join(deep, "data")
+    os.symlink(os.path.join(storage, *target), link)
+    parent = deep
+    while parent != os.path.dirname(root):
+        assert "STORAGE_DIR" in _refused(parent, root), parent
+        parent = os.path.dirname(parent)
+    _selectable(os.path.join(root, "clean"), root)
+
+
+def test_relative_and_chained_links_into_storage_refused(links, tmp_path):
+    root, storage = links
+    proj = os.path.join(root, "proj")
+    os.makedirs(proj)
+    os.symlink(os.path.relpath(os.path.join(storage, "db"), proj), os.path.join(proj, "rel"))
+    assert "STORAGE_DIR" in _refused(proj, root)
+    os.remove(os.path.join(proj, "rel"))
+    hop = os.path.join(str(tmp_path), "hop")
+    os.symlink(storage, hop)
+    os.symlink(hop, os.path.join(proj, "chain"))
+    assert "STORAGE_DIR" in _refused(proj, root)
+
+
+def test_other_links_stay_selectable_and_are_not_followed(links, tmp_path):
+    root, storage = links
+    outside = os.path.join(str(tmp_path), "outside")
+    os.makedirs(outside)
+    os.symlink(storage, os.path.join(outside, "s"))   # only reachable by following `out`
+    proj = os.path.join(root, "proj")
+    os.makedirs(proj)
+    os.symlink(outside, os.path.join(proj, "out"))
+    os.symlink(proj, os.path.join(proj, "self"))
+    os.symlink(os.path.join(proj, "loop"), os.path.join(proj, "loop"))
+    os.symlink(os.path.join(proj, "nowhere"), os.path.join(proj, "dangling"))
+    _selectable(proj, root)
+
+
+def test_walk_bound_is_logged(links, monkeypatch, caplog):
+    root, storage = links
+    os.makedirs(os.path.join(root, "proj", "a"))
+    os.symlink(storage, os.path.join(root, "proj", "a", "s"))
+    monkeypatch.setattr(path_policy, "_TREE_MAX_DIRS", 1)
+    _selectable(os.path.join(root, "proj"), root)
+    assert any("only partly checked" in r.getMessage() for r in caplog.records)
+
+
+def test_scan_api_refuses_directory_with_link_into_storage(links):
+    root, storage = links
+    proj = os.path.join(root, "proj")
+    os.makedirs(proj)
+    os.symlink(os.path.join(storage, "db"), os.path.join(proj, "data"))
+    c, h = _client()
+    pid = _project(c, h)
+    r = c.post(f"/api/projects/{pid}/scans", headers=h,
+               json={"scan_path": proj, "scan_types": ["SECRETS"]})
+    assert r.status_code == 400 and "STORAGE_DIR" in r.json()["detail"], r.text
+
+
+def test_mounted_copy_of_a_symlinked_storage_subfolder_refused(monkeypatch, tmp_path):
+    # storage/reports is a link to a directory on device 0:60 that is also mounted into the root
+    ws = _mounted_lab(monkeypatch, tmp_path, "/h2", extra=[("copy", "0:60", "/r")])
+    lab = os.path.dirname(ws)
+    target = os.path.join(lab, "elsewhere")
+    os.makedirs(target)
+    os.makedirs(os.path.join(ws, "copy"))
+    os.symlink(target, os.path.join(lab, "app", "storage", "reports"))
+    table = tmp_path / "mountinfo"
+    table.write_text(table.read_text() + f"99 1 0:60 /r {target} rw - fakeowner src rw\n")
+    for bad in (ws, os.path.join(ws, "copy")):
+        assert "STORAGE_DIR" in _refused(bad, ws), bad
