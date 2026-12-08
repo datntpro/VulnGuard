@@ -6,6 +6,7 @@ from fastapi.responses import FileResponse
 from fastapi.middleware.cors import CORSMiddleware
 import os
 
+from api import log_redaction
 from api.config import settings as app_settings
 from api.database import Base, engine
 from api.plugins import routes as core_routes   # imports every core route module
@@ -190,6 +191,7 @@ app = FastAPI(
     redoc_url="/redoc" if app_settings.expose_api_docs else None,
     openapi_url="/openapi.json" if app_settings.expose_api_docs else None,
 )
+log_redaction.set_routes(app.router.routes)   # #208: access log giữ route template khi che path
 
 @app.exception_handler(RequestValidationError)
 async def _validation_error_handler(request, exc: RequestValidationError):
