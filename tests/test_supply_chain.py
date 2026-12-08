@@ -760,3 +760,47 @@ def test_pentest_bench_pip_installs_require_hashes():
     assert entries and all(h for _, _, h in entries), entries
     dev = {n: v for n, v, _ in _lock_entries("requirements-dev.txt")}
     assert {n: v for n, v, _ in entries} == {"pyyaml": dev["pyyaml"]}
+
+
+# ── W7 PR-5: lock không lộ đường dẫn máy, không cập nhật trôi phiên bản ─────
+def _lock_files():
+    return [p for p in _tracked_files()
+            if re.search(r"(^|/|-)requirements[^/]*\.(txt|in)$|^docker/scanners/.*\.(txt|in)$", p)]
+
+
+def test_lock_files_have_no_local_paths():
+    files = _lock_files()
+    assert {"scripts/tool-requirements-semgrep.txt", ".github/kb-sign-requirements.txt"} <= set(files)
+    hits = [f"{rel}: {ln.strip()[:100]}" for rel in files for ln in _read(rel).splitlines()
+            if re.search(r"/(tmp|private|Users|home|var/folders)/|[A-Za-z]:\\|-[cr] +/", ln)]
+    assert not hits, "\n".join(hits[:20])
+
+
+@pytest.mark.parametrize("tool", _SCANNER_TOOLS)
+def test_native_tool_lock_is_constrained_by_image_lock(tool):
+    header = _read(f"scripts/tool-requirements-{tool}.txt").splitlines()[1]
+    assert f"-c docker/scanners/{tool}.txt docker/scanners/{tool}.in" in header, header
+    native = {n: v for n, v, _ in _lock_entries(f"scripts/tool-requirements-{tool}.txt")}
+    image = {n: v for n, v, _ in _lock_entries(f"docker/scanners/{tool}.txt")}
+    assert {n: native.get(n) for n in image} == image
+
+
+@pytest.mark.parametrize("rel", _INSTALLERS + ["run.sh", "setup.sh", "run_demo.sh", "coworker_host/run.sh"])
+def test_installers_do_not_upgrade_pip(rel):
+    assert not re.search(r"install\b[^\n]*(--upgrade|-U)\s+pip\b", "\n".join(_code_lines(rel)))
+
+
+def test_docs_do_not_suggest_template_self_update():
+    docs = [p for p in _tracked_files() if p.endswith(".md") and p != "CHANGELOG.md"]
+    assert {"docs/wiki/Troubleshooting.md", "docs/wiki/Web-Scanning.md"} <= set(docs)
+    assert not [p for p in docs if "-update-templates" in _read(p)]
+
+
+@pytest.mark.parametrize("directory", ["/", "/docker/scanners"])
+def test_dependabot_ignores_upstream_pinned_packages(directory):
+    yaml = pytest.importorskip("yaml")
+    updates = yaml.safe_load(_read(".github/dependabot.yml"))["updates"]
+    entry, = [u for u in updates if u["package-ecosystem"] == "pip" and u["directory"] == directory]
+    # không giới hạn update-types: mọi bản bump các gói này đều có thể không cài được
+    ignored = {i["dependency-name"] for i in entry.get("ignore", []) if "update-types" not in i}
+    assert {"importlib-metadata", "opentelemetry-*", "boto3", "botocore"} <= ignored

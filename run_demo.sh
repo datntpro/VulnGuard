@@ -26,7 +26,6 @@ command -v "$PY" >/dev/null || { echo "❌ Cần Python 3.11+"; exit 1; }
 if [ ! -d "$VENV" ]; then
   echo "📦 Tạo virtualenv + cài dependencies (lần đầu ~1-2 phút)…"
   "$PY" -m venv "$VENV"
-  "$VENV/bin/pip" install -q --upgrade pip
   "$VENV/bin/pip" install -q -r api/requirements.txt
 fi
 PYBIN="$VENV/bin/python"

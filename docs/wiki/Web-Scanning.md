@@ -71,7 +71,7 @@ Mỗi domain giữ tối đa `MAX_CRAWLS_PER_DOMAIN` crawl (mặc định 5).
 
 Điều kiện khác: phải cài `nuclei`, mỗi domain chỉ 1 web scan chạy cùng lúc, giữ tối đa `MAX_WEBSCANS_PER_DOMAIN` (mặc định 5), timeout `NUCLEI_TIMEOUT_MINUTES` (mặc định 60).
 
-Lệnh Nuclei: `nuclei -l <targets> -jsonl -silent -nc -duc -severity ... -rl <rate> -c 10 -timeout 10 -retries 1 [-tags] [-etags] [-dast]`. `-duc` tắt kiểm tra update, nên template phải được cập nhật trước (`nuclei -update-templates`).
+Lệnh Nuclei: `nuclei -l <targets> -jsonl -silent -nc -duc -severity ... -rl <rate> -c 10 -timeout 10 -retries 1 [-tags] [-etags] [-dast]`. `-duc` tắt kiểm tra update, nên template phải được cài trước, theo bản đã pin: `python3 scripts/setup.py --nuclei-templates` (xem [cách đổi pin](Installation.md#nuclei-templates)).
 
 Trước Nuclei, VulnGuard tự kiểm tra **security header** cho từng host: thiếu HSTS (medium), CSP (medium), X-Frame-Options (low), X-Content-Type-Options (low), Referrer-Policy (info).
 
