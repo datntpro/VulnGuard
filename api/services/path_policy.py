@@ -12,7 +12,9 @@
 - Thư mục con của storage là symlink (vd `storage/reports` → ổ đĩa khác): đích của nó cũng là storage.
 - Thư mục được chọn (kind="dir") được duyệt có giới hạn (số thư mục, thời gian), KHÔNG đi theo symlink:
   từ chối nếu bên dưới, ở mọi độ sâu, có bí danh storage hoặc symlink trỏ vào storage.
-  Hết giới hạn thì ghi cảnh báo và cho qua phần chưa duyệt.
+  Hết giới hạn mà chưa duyệt xong thì TỪ CHỐI (fail closed).
+  Symlink trỏ vào thư mục CHA của storage (vd `/`, thư mục cài app) được chấp nhận: symlink kiểu này
+  hay gặp trong cây hợp lệ (rootfs giải nén) và công cụ quét không đi theo symlink thư mục.
 - `storage/scan_uploads` KHÔNG phải root client chọn được (upload do server tự sinh).
 TOCTOU còn lại (thư mục bị thay bằng symlink sau khi validate) được chấp nhận.
 """
@@ -358,28 +360,37 @@ def _is_storage_inode(p, targets: frozenset) -> bool:
     return bool(targets) and any(_inode(x) in targets for x in (path, *path.parents))
 
 
+class _CheckIncomplete(Exception):
+    """A bound stopped the walk before the whole directory was seen."""
+
+
 def _storage_reached_from(top: str) -> str | None:
     """First entry at any depth below the directory `top` that leads to the storage: a directory
     that is the storage (or part of it) under another name, or a symlink pointing into it.
 
-    Breadth-first, no symlink following, bounded by directory count and time. None when nothing
-    is found, including when a bound stops the walk."""
+    Breadth-first, no symlink following. None only when the whole tree was seen; raises
+    _CheckIncomplete when the directory count or time bound is reached first."""
     targets, linked = _storage_tree()
     storage = _storage_forms(linked)
     storage += [f for a in storage_aliases() for f in _forms(a)]
     level, seen = [top], 0
     deadline = time.monotonic() + _TREE_MAX_SECONDS
+
+    def in_time():   # per directory (empty ones too) and per entry (one directory may be huge)
+        if time.monotonic() > deadline:
+            raise _CheckIncomplete(f"over {_TREE_MAX_SECONDS} seconds")
+
     while level:
         below = []
         for d in level:
             seen += 1
-            if seen > _TREE_MAX_DIRS or time.monotonic() > deadline:
-                logger.warning("[path-policy] %r is only partly checked for links to the app "
-                               "storage (stopped after %d directories)", top, seen - 1)
-                return None
+            if seen > _TREE_MAX_DIRS:
+                raise _CheckIncomplete(f"more than {_TREE_MAX_DIRS} directories")
+            in_time()
             try:
                 with os.scandir(d) as entries:
                     for e in entries:
+                        in_time()
                         if e.is_symlink():
                             dest = os.path.realpath(e.path)
                             if any(_under_ci(dest, s) for s in storage) \
@@ -467,7 +478,12 @@ def resolve_under_roots(path: str, roots: list[str],
     if kind == "dir":
         if not os.path.isdir(real):
             raise PathNotAllowed("không phải thư mục tồn tại", public)
-        entry = _storage_reached_from(real)
+        try:
+            entry = _storage_reached_from(real)
+        except _CheckIncomplete as e:
+            logger.warning("[path-policy] scan of %r refused: not checked completely (%s)", real, e)
+            raise PathNotAllowed("thư mục quá lớn để kiểm tra hết — hãy chọn thư mục dự án "
+                                 "hẹp hơn", public) from None
         if entry:
             logger.warning("[path-policy] scan of %r refused: %r leads to the app storage",
                            real, entry)

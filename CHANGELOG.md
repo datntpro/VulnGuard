@@ -3,7 +3,8 @@
 ## Unreleased
 
 ### Security — path policy: depth and symlinks (#209)
-- A directory chosen for a path scan is now walked (without following symlinks) and refused when, at any depth, it holds a symlink into the app storage or shows the storage under another path; before, installs without `/proc` looked 3 levels down only. The walk stops after 100,000 directories or 5 seconds and logs a warning.
+- A directory chosen for a path scan is now walked (without following symlinks) and refused when, at any depth, it holds a symlink into the app storage or shows the storage under another path; before, installs without `/proc` looked 3 levels down only. A directory too large to check completely (more than 100,000 folders, or 5 seconds) is refused too: choose a narrower folder. The check runs outside the request loop, at most two at a time.
+- Bandit, checkov and detect-secrets no longer report from files they reach through a symlink.
 - Where a symlinked storage subfolder points is now treated as storage too. A manual Windows/WSL2 test checklist is in `docs/wiki/Installation.md`.
 
 ### Security — OOB collector hardening (#214)

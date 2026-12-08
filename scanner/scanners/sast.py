@@ -13,7 +13,7 @@ import asyncio
 import urllib.request
 from typing import List, Dict, Any
 
-from scanner.scanners.base import ScannerRunError, BaseScanner, run_command, normalize_severity, make_fingerprint, classify_failed_run
+from scanner.scanners.base import ScannerRunError, BaseScanner, run_command, normalize_severity, make_fingerprint, classify_failed_run, via_symlink, outside_link_warning
 
 logger = logging.getLogger(__name__)
 
@@ -354,8 +354,13 @@ class BanditScanner(BaseScanner):
         if n_nosec > 0:
             logger.info("bandit: %d lines suppressed by inline # nosec", n_nosec)
 
+        linked = []
         for result in data.get("results", []):
             file_path = result.get("filename", "")
+            # bandit has no no-follow option and reads symlinked files: drop what they gave
+            if via_symlink(file_path, self.scan_path):
+                linked.append(file_path)
+                continue
             line = result.get("line_number", 0)
             rule_id = result.get("test_id", "")
             title = result.get("test_name", "").replace("_", " ").title()
@@ -375,5 +380,8 @@ class BanditScanner(BaseScanner):
                 "fingerprint": make_fingerprint("bandit", rule_id, file_path, line, title),
                 "raw": result,
             })
+
+        if warning := outside_link_warning("bandit", linked, self.scan_path):
+            self.warnings.append(warning)
 
         return findings

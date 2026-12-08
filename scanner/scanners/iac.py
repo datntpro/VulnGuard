@@ -18,7 +18,8 @@ import yaml
 
 from scanner.scanners.sca import _trivy_err, trivy_env
 from scanner.scanners.base import (find_files, ScannerRunError, BaseScanner, run_command, normalize_severity,
-                                   make_fingerprint, classify_failed_run, _setting)
+                                   make_fingerprint, classify_failed_run, _setting,
+                                   via_symlink, outside_link_warning)
 
 logger = logging.getLogger(__name__)
 
@@ -298,6 +299,7 @@ class CheckovScanner(BaseScanner):
         if missing:
             self.warnings.append(f"checkov: no results for expected framework(s): {', '.join(missing)}")
 
+        linked = []
         for results in results_list:
             if not isinstance(results, dict):
                 continue
@@ -313,6 +315,12 @@ class CheckovScanner(BaseScanner):
                 check_id = check.get("check_id", "")
                 check_type = check.get("check_type", "terraform")
                 file_path = check.get("repo_file_path", check.get("file_path", ""))
+                # checkov reads symlinked files: drop what they gave
+                on_disk = check.get("file_abs_path") or os.path.join(
+                    self.scan_path, str(check.get("file_path", "")).lstrip("/"))
+                if via_symlink(on_disk, self.scan_path):
+                    linked.append(on_disk)
+                    continue
                 line_range = check.get("file_line_range", [0, 0])
                 resource = check.get("resource", "")
 
@@ -339,6 +347,9 @@ class CheckovScanner(BaseScanner):
                     "fingerprint": make_fingerprint("checkov", check_id, file_path, line_range[0] if line_range else 0, resource),
                     "raw": check,
                 })
+
+        if warning := outside_link_warning("checkov", linked, self.scan_path):
+            self.warnings.append(warning)
 
         return findings
 

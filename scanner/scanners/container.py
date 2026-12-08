@@ -8,7 +8,7 @@ import logging
 import os
 from typing import List, Dict, Any
 
-from scanner.scanners.base import ScannerRunError, BaseScanner, run_command, normalize_severity, make_fingerprint
+from scanner.scanners.base import ScannerRunError, BaseScanner, run_command, normalize_severity, make_fingerprint, via_symlink
 
 logger = logging.getLogger(__name__)
 
@@ -55,6 +55,8 @@ class TrivyContainerScanner(BaseScanner):
         image_pattern = re.compile(r'^\s+image:\s+(.+)$', re.MULTILINE)
 
         for cf in compose_files:
+            if via_symlink(cf, self.scan_path):
+                continue
             try:
                 with open(cf, 'r') as f:
                     content = f.read()

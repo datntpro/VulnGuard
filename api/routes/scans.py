@@ -4,6 +4,7 @@ import io
 import json
 import os
 import shutil
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from typing import List
 
@@ -397,6 +398,20 @@ async def _run_ai_analysis(scan_id: str, scanner_logs: dict):
 _project_scan_locks: dict[str, asyncio.Lock] = {}
 
 
+# The scan_path check walks the chosen tree (seconds for a large one): it runs in its own small
+# pool, off the event loop, and one user holds at most one of the workers.
+_PATH_CHECK_WORKERS = 2
+_path_check_pool = ThreadPoolExecutor(_PATH_CHECK_WORKERS, thread_name_prefix="vg-path-check")
+_path_check_locks: dict[str, asyncio.Lock] = {}
+
+
+async def _check_scan_path(path: str, roots: list[str], user_id) -> str:
+    from api.services.path_policy import resolve_under_roots
+    async with _path_check_locks.setdefault(str(user_id), asyncio.Lock()):
+        return await asyncio.get_running_loop().run_in_executor(
+            _path_check_pool, resolve_under_roots, path, roots, "dir")
+
+
 def _get_project_lock(project_id: str) -> asyncio.Lock:
     lock = _project_scan_locks.get(project_id)
     if lock is None:
@@ -417,10 +432,12 @@ async def trigger_scan(
     if not project:
         raise HTTPException(status_code=404, detail="Project không tồn tại")
 
-    from api.services.path_policy import PathNotAllowed, allowed_scan_roots, resolve_under_roots
+    from api.services.path_policy import PathNotAllowed, allowed_scan_roots
     roots = allowed_scan_roots()
+    user_id = getattr(getattr(request.state, "user", None), "id", None)
+    db.close()   # do not hold a pooled connection while the check waits its turn
     try:
-        real = resolve_under_roots(payload.scan_path, roots, "dir")
+        real = await _check_scan_path(payload.scan_path, roots, user_id)
     except PathNotAllowed as e:
         raise HTTPException(status_code=400,
                             detail=f"scan_path bị từ chối: {e}" if e.public
@@ -429,7 +446,7 @@ async def trigger_scan(
     scan = await _create_and_run_scan(
         db, project_id, real,
         [t.value for t in payload.scan_types], payload.run_ai_analysis, background_tasks,
-        user_id=getattr(getattr(request.state, "user", None), "id", None))
+        user_id=user_id)
     return scan
 
 

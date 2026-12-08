@@ -303,6 +303,8 @@ class DetectSecretsScanner(BaseScanner):
                 _, ext = os.path.splitext(fname)
                 # Include nếu extension match HOẶC filename là Dockerfile/Makefile
                 if ext in self.SCAN_EXTENSIONS or fname in self.SCAN_EXTENSIONS:
-                    files.append(os.path.join(root, fname))
+                    full = os.path.join(root, fname)
+                    if not os.path.islink(full):   # a link target is not part of the tree
+                        files.append(full)
 
         return files
