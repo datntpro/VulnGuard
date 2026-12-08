@@ -92,15 +92,28 @@ jobs:
 
           git switch -C "$branch"
           git apply --index "$patch"
-          # The patch comes from the job that ran package code: accept content edits to lock files only.
+          # The patch comes from the job that ran package code: accept content edits to lock files only, and
+          # only pins, hashes and comments in them (no pip options such as --index-url, no URL requirements).
           if [ -n "$(git diff --cached --no-renames --summary)" ]; then
             echo "::error::patch creates, deletes or changes the mode of a file"
             exit 1
           fi
           locks=$(git grep -l '^#    uv pip compile ' HEAD -- '*.txt' | sed 's/^HEAD://')
+          pin='[A-Za-z0-9][A-Za-z0-9._-]*(\[[A-Za-z0-9._,-]*\])?==[A-Za-z0-9.+!_-]+( ;( [^- \\][^ \\]*)+)?( \\)?'
+          line="^([[:blank:]]*(#[ -~]*)?|    --hash=sha256:[0-9a-f]{64}( \\\\)?|$pin)\$"
           git diff --cached --no-renames --name-only | while IFS= read -r file; do
             if ! grep -qxF -- "$file" <<< "$locks"; then
               echo "::error::patch touches a file that is not a lock: $file"
+              exit 1
+            fi
+            # grep -c prints 0 only when every line is allowed; any error also fails the comparison.
+            if [ "$(LC_ALL=C grep -avcE "$line" -- "$file")" != 0 ]; then
+              echo "::error::patch adds a line that is not a pin, hash or comment: $file"
+              exit 1
+            fi
+            # pip honours an encoding declaration in the first two lines, so the header must not change.
+            if [ "$(head -n 2 -- "$file")" != "$(git show "HEAD:$file" | head -n 2)" ]; then
+              echo "::error::patch changes the header of $file"
               exit 1
             fi
           done
