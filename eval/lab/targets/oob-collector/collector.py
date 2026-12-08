@@ -2,10 +2,11 @@
 
 KHÔNG phải dịch vụ công khai: chỉ nằm trên lab_net (internal). Mọi path /<token> (hex 16–64) → ghi hit, trả 200 rỗng.
 API đọc hit qua GET /__hits/<token> (JSON) — CHỈ khi gửi `Authorization: Bearer $VG_OOB_ADMIN_KEY`, nếu không 404 (key rỗng → luôn 404, fail-closed).
-Ghi hit (F6): ngoài token, nếu đặt $VG_OOB_WRITE_KEY thì callback phải là /<tag>/<token> với tag = HMAC theo token (khoá không nằm trong URL); không đặt → chỉ dựa token (cũ). Một hit chứng minh có request mang token 96-bit tới collector (peer được ghi lại). Cùng giao thức với scanner/pentest/oob.py (LocalCollector/RemoteCollector)."""
+Ghi hit (F6): callback phải là /<tag>/<token> với tag = HMAC theo token bằng $VG_OOB_WRITE_KEY (khoá không nằm trong URL). Key rỗng → từ chối ghi (403), trừ khi đặt VG_OOB_ALLOW_UNKEYED=1 (chế độ test: chỉ dựa token). Một hit chứng minh có request mang token 96-bit tới collector (peer được ghi lại). Cùng giao thức với scanner/pentest/oob.py (LocalCollector/RemoteCollector)."""
 import hashlib
 import hmac
 import json
+import logging
 import os
 import re
 import threading
@@ -19,8 +20,10 @@ TOKEN = re.compile(r"[0-9a-f]{16,64}")
 _MAX_TOKENS = 5000
 _MAX_HITS_PER_TOKEN = 50
 _HIT_TTL_S = 3600
+_MAX_HOST_LEN = 255
 ADMIN_KEY = os.environ.get("VG_OOB_ADMIN_KEY", "")
-WRITE_KEY = os.environ.get("VG_OOB_WRITE_KEY", "")   # F6: nếu set, callback phải là /<write_tag(token)>/<token>
+WRITE_KEY = os.environ.get("VG_OOB_WRITE_KEY", "").strip()   # F6: callback phải là /<write_tag(token)>/<token>
+ALLOW_UNKEYED = os.environ.get("VG_OOB_ALLOW_UNKEYED", "") == "1"   # chỉ cho test; bỏ qua khi đã có WRITE_KEY
 
 
 def write_tag(token):   # cùng công thức scanner/pentest/oob.py:write_tag (image lab chỉ có stdlib)
@@ -57,7 +60,7 @@ class _Store:
             else:
                 lst = entry[1]
             if len(lst) < _MAX_HITS_PER_TOKEN:
-                lst.append({"ts": time.time(), "peer": peer, "method": method, "host": host, "ua": ua[:200]})
+                lst.append({"ts": time.time(), "peer": peer, "method": method, "host": host[:_MAX_HOST_LEN], "ua": ua[:200]})
             self._hits[token] = (now, lst)
             self._hits.move_to_end(token)
 
@@ -95,6 +98,9 @@ class H(BaseHTTPRequestHandler):
                 body = json.dumps(HITS.get(t) if TOKEN.fullmatch(t) else []).encode()
                 self.send_response(200)
                 self.send_header("Content-Type", "application/json")
+        elif not (WRITE_KEY or ALLOW_UNKEYED):   # không có key thì ai cũng ghi được và đẩy token thật ra → từ chối
+            body = b""
+            self.send_response(403)
         else:
             # F6: nếu có WRITE_KEY thì path phải là `/<write_tag(token)>/<token>`; host lab chỉ biết token không giả được hit.
             segs = [s for s in path.strip("/").split("/") if s]
@@ -117,5 +123,15 @@ class H(BaseHTTPRequestHandler):
     do_GET = do_HEAD = do_POST = do_PUT = do_OPTIONS = _h
 
 
+def _warn_if_unkeyed():
+    if WRITE_KEY:
+        return
+    if ALLOW_UNKEYED:
+        logging.warning("VG_OOB_WRITE_KEY is empty and VG_OOB_ALLOW_UNKEYED=1: any client can record hits (test mode only)")
+    else:
+        logging.warning("VG_OOB_WRITE_KEY is empty: callbacks are refused; set a write key (or VG_OOB_ALLOW_UNKEYED=1 for tests)")
+
+
 if __name__ == "__main__":
+    _warn_if_unkeyed()
     ThreadingHTTPServer(("0.0.0.0", 8081), H).serve_forever()

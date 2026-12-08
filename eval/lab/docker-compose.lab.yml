@@ -66,7 +66,8 @@ services:
     # không dùng `:?` để các luồng bench/capability/runner (không cần OOB) vẫn `compose config` được.
     environment:
       VG_OOB_ADMIN_KEY: ${VG_OOB_ADMIN_KEY:-}
-      VG_OOB_WRITE_KEY: ${VG_OOB_WRITE_KEY:-}   # F6: rỗng → collector chỉ dựa token (hành vi cũ)
+      VG_OOB_WRITE_KEY: ${VG_OOB_WRITE_KEY:-}   # F6: rỗng → collector từ chối ghi hit (403)
+      VG_OOB_ALLOW_UNKEYED: ${VG_OOB_ALLOW_UNKEYED:-}   # chỉ cho test: =1 → cho ghi hit khi không có write key
     volumes: ["./targets/oob-collector:/srv:ro"]
     networks:
       lab_net: {ipv4_address: 172.31.250.30}
