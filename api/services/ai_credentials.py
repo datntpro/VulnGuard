@@ -64,6 +64,13 @@ _BOUND_PARAMS = ("base_url", "region", "deployment", "project", "location", "api
                  "tenant_id", "client_id")   # [PR-6] tenant/client quyết định nơi secret Entra được gửi
 
 
+def destination_params(provider: str, section: Dict[str, Any]) -> Dict[str, str]:
+    """Các giá trị quyết định nơi bí mật của một provider dựng sẵn được gửi tới (so sánh khi lưu cấu hình)."""
+    # Azure: auth_mode đổi bí mật đi tới endpoint (api_key) hay tới login Entra (client secret)
+    keys = _BOUND_PARAMS + (("auth_mode",) if provider == "azure_openai" else ())
+    return {k: str(section.get(k) or "").strip() for k in keys}
+
+
 def params_digest(params: Optional[Dict[str, Any]]) -> str:
     sub = {k: (params or {}).get(k) for k in _BOUND_PARAMS if (params or {}).get(k) not in (None, "")}
     return hashlib.sha256(json.dumps(sub, sort_keys=True, separators=(",", ":")).encode()).hexdigest()

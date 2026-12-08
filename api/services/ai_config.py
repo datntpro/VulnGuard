@@ -158,13 +158,15 @@ def _keyed_sections(*configs: Dict[str, Any]) -> tuple:
     return tuple(found)
 
 
-# Mục cấp cao nhất không phải section provider: không quét bí mật (policy/privacy có tên kiểu "…_keys", "redact_secrets")
-_NOT_SECTIONS = frozenset({"hybrid", "privacy", "policy", "probe", "migrations", "org_credential_id"})
+# Mục nội bộ không quét bí mật (policy có tên kiểu "…_keys" và được normalize, chỉ giữ field đã biết)
+_NOT_SECTIONS = frozenset({"policy", "probe", "migrations", "org_credential_id"})
+# Mục cài đặt, không phải provider: key lạ vẫn được mã hoá như section provider, nhưng không có "nơi gửi"
+_SETTINGS_SECTIONS = frozenset({"hybrid", "privacy"})
 
 
 def _is_secret(name: str, siblings: Dict[str, Any], declared: frozenset) -> bool:
     """`<name>_enc` đã có (vd field khai báo bởi plugin nay đã gỡ) cũng tính là bí mật."""
-    if name.endswith(("_enc", "_set", "_hint")):
+    if name == "redact_secrets" or name.endswith(("_enc", "_set", "_hint")):   # redact_secrets: cờ bật/tắt
         return False
     return name in declared or f"{name}_enc" in siblings or ai_providers.is_secret_name(name)
 
@@ -299,6 +301,43 @@ def public_config(cfg: Optional[dict] = None) -> Dict[str, Any]:
     return cfg
 
 
+def _ciphertexts(node: Any) -> set:
+    """Mọi ciphertext (`*_enc`) ở bất kỳ độ sâu nào."""
+    if isinstance(node, list):
+        return set().union(*map(_ciphertexts, node))
+    found: set = set()
+    if isinstance(node, dict):
+        for k, v in node.items():
+            if k.endswith("_enc") and isinstance(v, str) and v:
+                found.add(v)
+            else:
+                found |= _ciphertexts(v)
+    return found
+
+
+def _destination(name: str, section: Any) -> Dict[str, Any]:
+    """Phần của một section provider quyết định bí mật được gửi đi đâu."""
+    section = section if isinstance(section, dict) else {}
+    if name in _KEYED_SECTIONS:
+        from api.services import ai_credentials
+        return ai_credentials.destination_params(name, section)
+    # provider của plugin: core không biết field nào là host → mọi field thường trừ `model` (như /api/ai/test)
+    rest = copy.deepcopy(section)
+    drop_secrets(rest, ai_providers.secret_fields(name))
+    return {k: v for k, v in rest.items() if k != "model" and v not in (None, "")}
+
+
+def _require_reentry_on_move(old: Dict[str, Any], new: Dict[str, Any]) -> None:
+    """Đổi nơi gửi thì không mang theo bí mật đã lưu: mỗi cái phải được nhập lại (ciphertext mới) hoặc xoá."""
+    for name, section in old.items():
+        if name in _NOT_SECTIONS or name in _SETTINGS_SECTIONS or not isinstance(section, dict):
+            continue
+        carried = _ciphertexts(section) & _ciphertexts(new.get(name))
+        if carried and _destination(name, section) != _destination(name, new.get(name)):
+            raise ValueError(f"AI_SECRET_REENTRY: đổi nơi gửi của {name} thì phải nhập lại (hoặc xoá) "
+                             "khoá/bí mật đã lưu")
+
+
 _SEVERITIES = ("CRITICAL", "HIGH", "MEDIUM", "LOW", "INFO")
 
 
@@ -317,6 +356,7 @@ def _validate_and_save(update: Dict[str, Any]) -> Dict[str, Any]:
     with _lock:
         cfg = load_config()
         _encrypt_secrets(cfg)
+        before = copy.deepcopy(cfg)
         old_provider = cfg.get("provider")
         old_base_url = str((cfg.get("openai") or {}).get("base_url") or "").strip()
         old_compat_url = str((cfg.get("openai_compatible") or {}).get("base_url") or "").strip()
@@ -401,6 +441,8 @@ def _validate_and_save(update: Dict[str, Any]) -> Dict[str, Any]:
         for sec, key in new_keys.items():
             if key:
                 cfg[sec]["api_key_enc"] = encrypt_secret(key)
+        _encrypt_secrets(cfg)       # bí mật mới nhập → ciphertext mới, thay ciphertext cũ
+        _require_reentry_on_move(before, cfg)
 
         _write_raw(cfg)
         return cfg

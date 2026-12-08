@@ -5,6 +5,7 @@ import json
 import threading
 import urllib.error
 import urllib.request
+from contextlib import contextmanager
 from pathlib import Path
 
 import pytest
@@ -19,19 +20,31 @@ def _tok(i: int) -> str:
     return f"{i:024x}"
 
 
-@pytest.fixture()
-def col(monkeypatch):
+@contextmanager
+def _collector(monkeypatch, write_key=WRITE, allow_unkeyed=None):
     monkeypatch.setenv("VG_OOB_ADMIN_KEY", ADMIN)
-    monkeypatch.setenv("VG_OOB_WRITE_KEY", WRITE)
+    monkeypatch.setenv("VG_OOB_WRITE_KEY", write_key)
+    if allow_unkeyed is None:
+        monkeypatch.delenv("VG_OOB_ALLOW_UNKEYED", raising=False)
+    else:
+        monkeypatch.setenv("VG_OOB_ALLOW_UNKEYED", allow_unkeyed)
     spec = importlib.util.spec_from_file_location("lab_oob_collector", SCRIPT)
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)      # không được tự mở cổng khi import
     srv = mod.ThreadingHTTPServer(("127.0.0.1", 0), mod.H)
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     mod.base = f"http://127.0.0.1:{srv.server_address[1]}"
-    yield mod
-    srv.shutdown()
-    srv.server_close()
+    try:
+        yield mod
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
+@pytest.fixture()
+def col(monkeypatch):
+    with _collector(monkeypatch) as mod:
+        yield mod
 
 
 _OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
@@ -142,8 +155,48 @@ def test_reading_hits_requires_admin(col):
     assert len(_hits(col, t)) == 1
 
 
+@pytest.mark.parametrize("write_key,flag", [("", None), ("", "0"), ("", "true"), ("  ", None)])
+def test_unkeyed_write_is_refused(monkeypatch, caplog, write_key, flag):
+    with _collector(monkeypatch, write_key, flag) as col:
+        _add(col.HITS, _tok(0))
+        monkeypatch.setattr(col, "_MAX_TOKENS", 1)      # đầy: một lần ghi lọt qua sẽ đẩy token có sẵn ra
+        t = _tok(1)
+        for path in (f"/{t}", f"/vgw1-{'0' * 32}/{t}", f"/{col.write_tag(t)}/{t}"):
+            assert _get(col.base + path)[0] == 403
+        assert _hits(col, t) == [] and len(_hits(col, _tok(0))) == 1 and col.HITS.evicted == 0
+        col._warn_if_unkeyed()
+        assert "callbacks are refused" in caplog.text
+
+
+def test_allow_unkeyed_flag_records_token_only_hits(monkeypatch, caplog):
+    with _collector(monkeypatch, "", "1") as col:
+        t = _tok(1)
+        assert _get(f"{col.base}/{t}")[0] == 200
+        assert len(_hits(col, t)) == 1
+        col._warn_if_unkeyed()
+        assert "test mode only" in caplog.text
+
+
+def test_allow_unkeyed_flag_does_not_weaken_a_write_key(monkeypatch):
+    with _collector(monkeypatch, WRITE, "1") as col:
+        t = _tok(1)
+        _get(f"{col.base}/{t}")
+        assert _hits(col, t) == []
+
+
+def test_long_host_is_truncated(col):
+    t = _tok(1)
+    for store in (col._Store(), oob._Store()):
+        store.add(t, "10.0.0.1", "GET", "h" * 10_000, "ua")
+        assert store.get(t)[0]["host"] == "h" * 255
+    req = urllib.request.Request(f"{col.base}/{col.write_tag(t)}/{t}", headers={"Host": "a" * 1000})
+    with _OPENER.open(req, timeout=5):
+        pass
+    assert _hits(col, t)[0]["host"] == "a" * 255
+
+
 def test_parity_with_scanner_collector(col):
-    for name in ("_MAX_TOKENS", "_MAX_HITS_PER_TOKEN", "_HIT_TTL_S"):
+    for name in ("_MAX_TOKENS", "_MAX_HITS_PER_TOKEN", "_HIT_TTL_S", "_MAX_HOST_LEN"):
         assert getattr(col, name) == getattr(oob, name), name
     assert col.TOKEN.pattern == oob._TOKEN.pattern
     for t in (_tok(1), oob.new_token()):

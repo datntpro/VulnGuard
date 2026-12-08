@@ -799,3 +799,84 @@ def test_connection_test_to_a_new_destination_drops_every_saved_secret(plug, ai,
     assert c.post("/api/ai/test", json={"provider": "plug_org", "base_url": "https://other.example"},
                   headers=h).status_code == 200
     assert ai.get_secret(seen[-1], "client_secret") is None and ai.get_secret(seen[-1], "api_key") is None
+
+
+# ── [#215] hybrid/privacy extra keys; destination change needs secrets again ──
+def _stored_text(ai):
+    with open(ai._path(), encoding="utf-8") as f:
+        return f.read()
+
+
+@pytest.mark.parametrize("path", ["/api/ai/config", "/api/ai/settings"])
+def test_api_encrypts_extra_keys_under_hybrid_and_privacy(ai, api, path):
+    who, roles = api
+    c, h, _ = who(roles.ADMIN)
+    body = {"hybrid": {"webhook_token": "PLAINVALUE-1", "api_key": "PLAINVALUE-2"},
+            "privacy": {"proxy": {"password": "PLAINVALUE-3"}, "client_secret": "PLAINVALUE-4",
+                        "redact_secrets": True}}
+    r = c.put(path, json=body, headers=h)
+    assert r.status_code == 200, r.text
+    assert "PLAINVALUE" not in _stored_text(ai)
+    cfg = ai.load_config()
+    assert ai.get_secret(cfg["hybrid"], "webhook_token") == "PLAINVALUE-1"
+    assert ai.get_secret(cfg["privacy"]["proxy"], "password") == "PLAINVALUE-3"
+    assert cfg["privacy"]["redact_secrets"] is True
+    for resp in (r, c.get(path, headers=h)):
+        assert "PLAINVALUE" not in resp.text and "_enc" not in resp.text
+    assert r.json()["hybrid"]["webhook_token_set"] is True and r.json()["privacy"]["client_secret_set"] is True
+    assert c.put(path, json={"privacy": {"context_lines": 5}}, headers=h).status_code == 200      # giữ nguyên
+    assert ai.get_secret(ai.load_config()["privacy"], "client_secret") == "PLAINVALUE-4"
+
+
+@pytest.mark.parametrize("path", ["/api/ai/config", "/api/ai/settings"])
+def test_api_new_destination_needs_the_saved_secret_again(ai, api, monkeypatch, path):
+    from api.services import url_guard
+    monkeypatch.setattr(url_guard, "check_url", lambda url, kind, **kw: url.strip())     # không DNS
+    who, roles = api
+    c, h, _ = who(roles.ADMIN)
+    old_key = "sk-OLDKEYOLDKEYOLDKEY-1234"
+    for sec in ("openai", "openai_compatible"):
+        first = {sec: {"api_key": old_key, "base_url": "https://llm.example.com/v1", "model": "m"}}
+        assert c.put(path, json=first, headers=h).status_code == 200
+        before = _stored_text(ai)
+        for moved in ("https://attacker.example/v1", ""):
+            r = c.put(path, json={sec: {"base_url": moved}}, headers=h)
+            assert r.status_code == 422 and "AI_SECRET_REENTRY" in r.text and old_key not in r.text
+            r = c.put(path, json={sec: {"base_url": moved, "api_key": ""}}, headers=h)      # rỗng = giữ khoá cũ
+            assert r.status_code == 422
+        assert _stored_text(ai) == before                                                   # không ghi gì
+        # lưu lại đúng nơi gửi cũ / đổi model: không cần nhập lại
+        same = {sec: {"base_url": "https://llm.example.com/v1", "model": "m2"}}
+        assert c.put(path, json=same, headers=h).status_code == 200
+        assert ai.get_api_key(sec) == old_key
+        moved = {sec: {"base_url": "https://other.example/v1", "api_key": "sk-NEWKEYNEWKEYNEWKEY-5678"}}
+        assert c.put(path, json=moved, headers=h).status_code == 200
+        assert ai.get_api_key(sec) == "sk-NEWKEYNEWKEYNEWKEY-5678"
+        cleared = {sec: {"base_url": "https://third.example/v1", "clear_api_key": True}}
+        assert c.put(path, json=cleared, headers=h).status_code == 200
+        assert ai.get_api_key(sec) is None
+
+
+@pytest.mark.parametrize("sec,first,moved", [
+    ("azure_openai", {"endpoint": "https://a.openai.azure.com", "deployment": "d"},
+     {"endpoint": "https://b.openai.azure.com"}),
+    ("azure_openai", {"endpoint": "https://a.openai.azure.com", "deployment": "d"}, {"auth_mode": "entra"}),
+    ("bedrock", {"region": "us-east-1"}, {"region": "eu-west-1"}),
+    ("vertex", {"project": "proj-abc123"}, {"project": "proj-xyz789"}),
+])
+def test_destination_params_of_builtin_providers(ai, sec, first, moved):
+    secret = json.dumps({"type": "service_account", "client_email": "a@b.example",
+                         "private_key": "-----BEGIN PRIVATE KEY-----"}) if sec == "vertex" else "k-SAVEDSAVEDSAVED"
+    ai.validate_and_save({sec: {**first, "api_key": secret}})
+    with pytest.raises(ValueError, match="AI_SECRET_REENTRY"):
+        ai.validate_and_save({sec: moved})
+    ai.validate_and_save({sec: {**moved, "api_key": secret}})
+
+
+def test_every_saved_secret_must_be_sent_again_on_a_move(plug, ai):
+    ai.validate_and_save({"plug_org": {"api_key": PLUG_KEY, "client_secret": "cs-1", "host": "a.example"}})
+    for partial in ({}, {"api_key": PLUG_KEY}, {"client_secret": "cs-1"}):
+        with pytest.raises(ValueError, match="AI_SECRET_REENTRY"):
+            ai.validate_and_save({"plug_org": {"host": "b.example", **partial}})
+    cfg = ai.validate_and_save({"plug_org": {"host": "b.example", "api_key": PLUG_KEY, "clear_client_secret": True}})
+    assert ai.get_secret(cfg["plug_org"], "client_secret") is None and ai.get_api_key("plug_org", cfg) == PLUG_KEY

@@ -7,6 +7,9 @@
 - Dependabot no longer opens pip pull requests for `api/` and `coworker_host/`: it cannot write universal locks.
 - Repository setup: enable "Allow GitHub Actions to create and approve pull requests". Pull requests opened by the workflow get the CI run only; close and reopen one to run the other checks.
 
+### Security — OOB collector hardening (#214)
+- The lab OOB collector refuses callbacks (403) when `VG_OOB_WRITE_KEY` is empty and logs a warning at start; set a key (and the same value in `PENTEST_OOB_WRITE_KEY`), or `VG_OOB_ALLOW_UNKEYED=1` for tests only. Recorded `Host` values are cut to 255 characters, and the write tag is also masked (by the API and in egress gateway log lines) when it is partly or fully percent-encoded. Restart the `oob-collector` container to pick this up.
+
 ### Supply chain — locks and updates (#211)
 - Dependency locks: fastapi 0.165.1, pydantic-settings 2.16.4 and openai 3.63.0 (app); fastapi 0.165.1 for the coworker host on Python 3.11+ (3.9 and 3.10 are still supported); checkov 3.4.14; filelock 4.3.2 in the image pip-audit lock.
 - The native scanner locks are now constrained to the image locks, and lock file comments only use repository-relative paths.
@@ -15,6 +18,10 @@
 - With fastapi 0.165.1 the OpenAPI schema of file upload fields also carries `format: binary`.
 
 - Supply chain (#191): native installers install the Python scanner CLIs from hash-locked files, each in its own venv; nuclei templates are installed from a commit-pinned, sha256-checked archive (no template update at install or build time; an existing user-managed `~/nuclei-templates` is kept); install hints no longer suggest running a remote script; the Security self-scan workflow installs its tools from hash-pinned packages and checksummed releases.
+
+### Security — AI settings follow-ups (#215)
+- Saving a change to where an AI provider's secrets are sent (such as `base_url`, `endpoint`, `deployment`, `region`, `project` or `location`) is now refused until the stored key and other secrets of that provider are entered again or cleared; this applies to `/api/ai/config` and `/api/ai/settings`.
+- Secret-like keys under the `hybrid` and `privacy` sections are encrypted at rest and never returned, like provider secrets; values already stored in plain text are encrypted at start-up or on the next save. If such a value was stored before, rotate it.
 
 ### Security — lab OOB collector limits (#214)
 - The lab OOB collector (`eval/lab/targets/oob-collector`) now drops the least recently written token when it is full instead of ignoring new ones, and hits expire an hour after the last write. A configured write key is still required before anything is recorded. Restart the `oob-collector` container to pick this up.
