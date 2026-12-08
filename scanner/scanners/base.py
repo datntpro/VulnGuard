@@ -218,6 +218,28 @@ def find_files(root: str, patterns, max_files: int = 200, max_entries: int = 200
     return files, False
 
 
+def via_symlink(path: str, root: str) -> bool:
+    """True when the file `path`, as a tool reports it for the scan path `root` (absolute, or
+    relative to it), is reached through a symlink below `root` or lies outside it."""
+    base = os.path.abspath(root)
+    p = os.path.abspath(os.path.join(base, path))
+    if p != base and not p.startswith(os.path.join(base, "")):
+        return not os.path.realpath(p).startswith(os.path.join(os.path.realpath(base), ""))
+    while p != base:
+        if os.path.islink(p):
+            return True
+        p = os.path.dirname(p)
+    return False
+
+
+def outside_link_warning(tool: str, paths, root: str) -> str:
+    """Warning for symlinked files whose results were dropped and whose target is not in the scan
+    path (a target inside it is scanned under its own name). "" when there is none."""
+    base = os.path.realpath(root) + os.sep
+    n = sum(not os.path.realpath(p).startswith(base) for p in set(paths))
+    return f"{tool}: {n} symlinked file(s) pointing outside the scan path were not reported" if n else ""
+
+
 def count_files_over(root: str, limit_bytes: int, max_entries: int = 200_000) -> tuple:
     """Count regular files larger than `limit_bytes` under `root`. Returns (count, truncated).
 

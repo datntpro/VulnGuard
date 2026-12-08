@@ -1,10 +1,15 @@
 """M-3 / H-1 / M-5 / B-4: allow-list đường dẫn, zip bomb, File Assistant."""
+import asyncio
 import io
+import json
 import os
 import tempfile
+import threading
 import zipfile
+from types import SimpleNamespace
 from uuid import uuid4
 
+import httpx
 import pytest
 
 from api.auth_models import UserRole
@@ -20,6 +25,17 @@ def root(monkeypatch):
     monkeypatch.setattr(settings, "scan_allowed_roots", d)
     monkeypatch.setattr(settings, "file_assistant_allowed_roots", "")
     return d
+
+
+def _run(coro):
+    """Like asyncio.run, but leaves the thread's current event loop alone: other test modules
+    still use asyncio.get_event_loop()."""
+    loop = asyncio.new_event_loop()
+    try:
+        return loop.run_until_complete(coro)
+    finally:
+        loop.run_until_complete(loop.shutdown_default_executor())
+        loop.close()
 
 
 def _client(role=UserRole.ANALYST):
@@ -807,6 +823,8 @@ def test_storage_alias_refused(monkeypatch):
     open(f, "w").close()
     assert "STORAGE_DIR" in _refused(f, root, "file")
     other = os.path.join(root, "other")
+    assert "STORAGE_DIR" in _refused(other, root)   # it holds the link
+    os.remove(link)
     assert resolve_under_roots(other, [root], "dir") == other
 
 
@@ -815,6 +833,20 @@ def test_storage_alias_below_search_depth_refused_by_inode(monkeypatch):
     assert path_policy.storage_aliases() == ()
     for bad in (alias, os.path.join(alias, "db")):
         assert "STORAGE_DIR" in _refused(bad, root), bad
+
+
+@pytest.mark.parametrize("depth", [4, 7])
+def test_parents_of_deep_alias_refused_without_mount_table(monkeypatch, tmp_path, depth):
+    """#209: native installs have no /proc, so the selected directory is walked to any depth."""
+    root, repo, alias = _bind_mounted_storage(monkeypatch, alias_depth=depth)
+    monkeypatch.setattr(path_policy, "_MOUNTINFO", str(tmp_path / "none"))
+    assert path_policy.storage_aliases() == ()
+    parent = repo
+    while parent != os.path.dirname(root):
+        assert "STORAGE_DIR" in _refused(parent, root), parent
+        parent = os.path.dirname(parent)
+    other = os.path.join(root, "other")
+    assert resolve_under_roots(other, [root], "dir") == other
 
 
 def test_storage_itself_is_not_reported_as_alias(monkeypatch):
@@ -995,3 +1027,288 @@ def test_storage_subfolder_recognised_by_inode_without_mount_table(monkeypatch, 
     assert path_policy.storage_aliases() == (ws,)
     assert "STORAGE_DIR" in _refused(ws, ws)
     assert "STORAGE_DIR" in _refused(f, ws, "file")
+
+
+# ── #209: real symlinks (symlinked storage subfolders, links into the storage) ──
+@pytest.fixture
+def links(monkeypatch, tmp_path):
+    """(scan root, app storage) side by side; the storage is not below the root."""
+    lab = os.path.realpath(str(tmp_path))
+    storage, root = os.path.join(lab, "app", "storage"), os.path.join(lab, "ws")
+    for d in (os.path.join(storage, "db"), os.path.join(root, "clean")):
+        os.makedirs(d)
+    open(os.path.join(storage, "db", "x.db"), "w").close()
+    monkeypatch.setattr(settings, "database_url", f"sqlite:///{storage}/db/x.db")
+    monkeypatch.setattr(settings, "scan_allowed_roots", root)
+    monkeypatch.setattr(settings, "file_assistant_allowed_roots", "")
+    return root, storage
+
+
+def _selectable(path, root):
+    assert resolve_under_roots(path, [root], "dir") == path
+
+
+@pytest.mark.parametrize("name", ["reports", os.path.join("intel", "cache")])
+def test_target_of_symlinked_storage_subfolder_is_storage(links, name):
+    root, storage = links
+    target = os.path.join(root, "a", "b", "c", "d", "moved")
+    os.makedirs(os.path.join(target, "inner"))
+    secret = os.path.join(target, "inner", "r.txt")
+    open(secret, "w").close()
+    link = os.path.join(storage, name)
+    os.makedirs(os.path.dirname(link), exist_ok=True)
+    os.symlink(target, link)
+    for bad in (root, os.path.join(root, "a"), os.path.dirname(target), target,
+                os.path.join(target, "inner")):
+        assert "STORAGE_DIR" in _refused(bad, root), bad
+    assert "STORAGE_DIR" in _refused(secret, root, "file")
+    _selectable(os.path.join(root, "clean"), root)
+
+
+def test_storage_link_to_a_parent_of_storage_is_ignored(links):
+    root, storage = links
+    os.symlink(os.path.dirname(os.path.dirname(storage)), os.path.join(storage, "up"))
+    _selectable(os.path.join(root, "clean"), root)
+
+
+@pytest.mark.parametrize("target", [(), ("db",), ("db", "x.db"), ("db", "missing")])
+def test_directory_holding_a_link_into_storage_refused(links, target):
+    root, storage = links
+    deep = os.path.join(root, "proj", "a", "b", "c", "d")
+    os.makedirs(deep)
+    link = os.path.join(deep, "data")
+    os.symlink(os.path.join(storage, *target), link)
+    parent = deep
+    while parent != os.path.dirname(root):
+        assert "STORAGE_DIR" in _refused(parent, root), parent
+        parent = os.path.dirname(parent)
+    _selectable(os.path.join(root, "clean"), root)
+
+
+def test_relative_and_chained_links_into_storage_refused(links, tmp_path):
+    root, storage = links
+    proj = os.path.join(root, "proj")
+    os.makedirs(proj)
+    os.symlink(os.path.relpath(os.path.join(storage, "db"), proj), os.path.join(proj, "rel"))
+    assert "STORAGE_DIR" in _refused(proj, root)
+    os.remove(os.path.join(proj, "rel"))
+    hop = os.path.join(str(tmp_path), "hop")
+    os.symlink(storage, hop)
+    os.symlink(hop, os.path.join(proj, "chain"))
+    assert "STORAGE_DIR" in _refused(proj, root)
+
+
+def test_other_links_stay_selectable_and_are_not_followed(links, tmp_path):
+    root, storage = links
+    outside = os.path.join(str(tmp_path), "outside")
+    os.makedirs(outside)
+    os.symlink(storage, os.path.join(outside, "s"))   # only reachable by following `out`
+    proj = os.path.join(root, "proj")
+    os.makedirs(proj)
+    os.symlink(outside, os.path.join(proj, "out"))
+    os.symlink(proj, os.path.join(proj, "self"))
+    os.symlink(os.path.join(proj, "loop"), os.path.join(proj, "loop"))
+    os.symlink(os.path.join(proj, "nowhere"), os.path.join(proj, "dangling"))
+    _selectable(proj, root)
+
+
+def test_padded_tree_with_a_link_beyond_the_bound_is_refused(links, monkeypatch, caplog):
+    root, storage = links
+    proj = os.path.join(root, "pad")
+    for i in range(20):
+        os.makedirs(os.path.join(proj, f"d{i:02d}"))
+    deep = os.path.join(proj, "d19", "y", "z")
+    os.makedirs(deep)
+    os.symlink(os.path.join(storage, "db", "x.db"), os.path.join(deep, "leak.py"))
+    monkeypatch.setattr(path_policy, "_TREE_MAX_DIRS", 5)
+    assert "quá lớn" in _refused(proj, root)
+    assert any("not checked completely" in r.getMessage() for r in caplog.records)
+    c, h = _client()
+    pid = _project(c, h)
+    r = c.post(f"/api/projects/{pid}/scans", headers=h,
+               json={"scan_path": proj, "scan_types": ["SECRETS"]})
+    assert r.status_code == 400 and "quá lớn" in r.json()["detail"], r.text
+
+
+def test_time_bound_applies_inside_one_huge_directory(links, monkeypatch):
+    root, _ = links
+    proj = os.path.join(root, "flat")
+    os.makedirs(proj)
+    for i in range(50):
+        open(os.path.join(proj, f"f{i}"), "w").close()
+    ticks = iter(range(10_000))
+    # each look at the clock is one second later
+    monkeypatch.setattr(path_policy, "time", SimpleNamespace(monotonic=lambda: next(ticks)))
+    path_policy.storage_aliases()
+    assert "quá lớn" in _refused(proj, root)
+    assert next(ticks) < 20   # stopped inside the directory, not after its 50 entries
+
+
+def test_time_bound_applies_to_empty_directories(links, monkeypatch):
+    root, _ = links
+    proj = os.path.join(root, "empty")
+    for i in range(50):
+        os.makedirs(os.path.join(proj, f"d{i}"))
+    path_policy.storage_aliases()
+    # the 50 entries are listed in time; the clock passes the bound among the empty directories
+    ticks = iter(range(10_000))
+    monkeypatch.setattr(path_policy, "time", SimpleNamespace(monotonic=lambda: next(ticks)))
+    monkeypatch.setattr(path_policy, "_TREE_MAX_SECONDS", 60)
+    assert "quá lớn" in _refused(proj, root)
+    assert next(ticks) < 70
+
+
+def test_path_check_does_not_block_the_event_loop(links, monkeypatch):
+    root, _ = links
+    c, h = _client()
+    pid = _project(c, h)
+    release, lock = threading.Event(), threading.Lock()
+    running, peak, released_in_time = 0, 0, []
+
+    def slow(path, roots, kind):
+        nonlocal running, peak
+        with lock:
+            running += 1
+            peak = max(peak, running)
+        released_in_time.append(release.wait(10))
+        with lock:
+            running -= 1
+        raise PathNotAllowed("slow", True)
+
+    monkeypatch.setattr(path_policy, "resolve_under_roots", slow)
+
+    async def run():
+        transport = httpx.ASGITransport(app=c.app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as ac:
+            posts = [asyncio.create_task(ac.post(
+                f"/api/projects/{pid}/scans", headers=h,
+                json={"scan_path": root, "scan_types": ["SECRETS"]})) for _ in range(4)]
+            while not running:
+                await asyncio.sleep(0.01)
+            health = await ac.get("/api/health")
+            await asyncio.sleep(0.2)
+            release.set()
+            return health, await asyncio.gather(*posts)
+
+    health, posts = _run(run())
+    assert health.status_code == 200
+    assert [r.status_code for r in posts] == [400] * 4
+    assert all(released_in_time), "the event loop was blocked while a check ran"
+    assert peak == 1   # one user holds one worker
+
+
+def test_path_checks_are_capped_across_users(monkeypatch):
+    release, lock = threading.Event(), threading.Lock()
+    running, peak = 0, 0
+
+    def slow(path, roots, kind):
+        nonlocal running, peak
+        with lock:
+            running += 1
+            peak = max(peak, running)
+        release.wait(10)
+        with lock:
+            running -= 1
+        return path
+
+    monkeypatch.setattr(path_policy, "resolve_under_roots", slow)
+    from api.routes import scans
+
+    async def run():
+        tasks = [asyncio.create_task(scans._check_scan_path(f"/p{i}", [], f"cap-user-{i}"))
+                 for i in range(5)]
+        await asyncio.sleep(0.3)
+        release.set()
+        return await asyncio.gather(*tasks)
+
+    assert _run(run()) == [f"/p{i}" for i in range(5)]
+    assert peak == scans._PATH_CHECK_WORKERS
+
+
+# ── #209: scanners that open files do not report from symlinked ones ──
+@pytest.fixture
+def linked_tree(tmp_path):
+    """A tree with a normal file and a symlink to a file outside it, for several tools."""
+    tree, outside = tmp_path / "tree", tmp_path / "outside"
+    for d in (tree, outside):
+        d.mkdir()
+    for name in ("app.py", "main.tf", "docker-compose.yml"):
+        (outside / name).write_text("services:\n  a:\n    image: private/image:1\n")
+        os.symlink(outside / name, tree / f"link_{name}" if name != "docker-compose.yml" else tree / name)
+    (tree / "ok.py").write_text("x = 1\n")
+    (tree / "ok.tf").write_text("")
+    os.symlink(outside, tree / "dirlink")
+    return str(tree)
+
+
+def test_via_symlink(linked_tree):
+    from scanner.scanners.base import via_symlink
+    assert not via_symlink(os.path.join(linked_tree, "ok.py"), linked_tree)
+    assert not via_symlink("ok.py", linked_tree)
+    assert via_symlink(os.path.join(linked_tree, "link_app.py"), linked_tree)
+    assert via_symlink(os.path.join(linked_tree, "dirlink", "app.py"), linked_tree)
+    assert via_symlink(os.path.join(os.path.dirname(linked_tree), "outside", "app.py"), linked_tree)
+
+
+def test_bandit_drops_results_from_symlinked_files(linked_tree, monkeypatch):
+    from scanner.scanners import sast
+
+    async def fake(cmd, **kw):
+        return 1, json.dumps({"results": [
+            {"filename": os.path.join(linked_tree, n), "line_number": 1, "test_id": "B1",
+             "test_name": "t", "code": f"code of {n}"} for n in ("ok.py", "link_app.py")]}), ""
+
+    monkeypatch.setattr(sast, "run_command", fake)
+    scanner = sast.BanditScanner(linked_tree)
+    assert [f["file_path"] for f in _run(scanner.scan())] == ["ok.py"]
+    assert any("bandit: 1 symlinked" in w for w in scanner.warnings)
+
+
+def test_checkov_drops_results_from_symlinked_files(linked_tree, monkeypatch):
+    from scanner.scanners import iac
+
+    async def fake(self, framework_args, timeout):
+        if "--skip-framework" in framework_args:
+            return []
+        return [{"check_type": "terraform", "results": {"failed_checks": [
+            {"check_id": "CKV_X", "file_path": f"/{n}", "file_line_range": [1, 2],
+             "file_abs_path": os.path.join(linked_tree, n)} for n in ("ok.tf", "link_main.tf")]}}]
+
+    monkeypatch.setattr(iac.CheckovScanner, "_run_pass", fake)
+    scanner = iac.CheckovScanner(linked_tree)
+    assert [f["file_path"] for f in _run(scanner.scan())] == ["ok.tf"]
+    assert any("checkov: 1 symlinked" in w for w in scanner.warnings)
+
+
+def test_detect_secrets_and_compose_skip_symlinked_files(linked_tree):
+    from scanner.scanners.container import TrivyContainerScanner
+    from scanner.scanners.secrets import DetectSecretsScanner
+    files = DetectSecretsScanner(linked_tree)._collect_files()
+    assert files and not any(os.path.islink(f) for f in files)
+    assert _run(TrivyContainerScanner(linked_tree)._extract_images_from_compose()) == []
+
+
+def test_scan_api_refuses_directory_with_link_into_storage(links):
+    root, storage = links
+    proj = os.path.join(root, "proj")
+    os.makedirs(proj)
+    os.symlink(os.path.join(storage, "db"), os.path.join(proj, "data"))
+    c, h = _client()
+    pid = _project(c, h)
+    r = c.post(f"/api/projects/{pid}/scans", headers=h,
+               json={"scan_path": proj, "scan_types": ["SECRETS"]})
+    assert r.status_code == 400 and "STORAGE_DIR" in r.json()["detail"], r.text
+
+
+def test_mounted_copy_of_a_symlinked_storage_subfolder_refused(monkeypatch, tmp_path):
+    # storage/reports is a link to a directory on device 0:60 that is also mounted into the root
+    ws = _mounted_lab(monkeypatch, tmp_path, "/h2", extra=[("copy", "0:60", "/r")])
+    lab = os.path.dirname(ws)
+    target = os.path.join(lab, "elsewhere")
+    os.makedirs(target)
+    os.makedirs(os.path.join(ws, "copy"))
+    os.symlink(target, os.path.join(lab, "app", "storage", "reports"))
+    table = tmp_path / "mountinfo"
+    table.write_text(table.read_text() + f"99 1 0:60 /r {target} rw - fakeowner src rw\n")
+    for bad in (ws, os.path.join(ws, "copy")):
+        assert "STORAGE_DIR" in _refused(bad, ws), bad

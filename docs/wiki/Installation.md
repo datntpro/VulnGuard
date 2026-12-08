@@ -172,6 +172,22 @@ bash setup.sh --check
 
 Swagger: `http://127.0.0.1:8080/docs` (cần đăng nhập cho các API `/api/*`).
 
+## Kiểm thử thủ công: chặn thư mục dữ liệu trên Windows / WSL2
+
+CI không có máy Windows/WSL2, nên kiểm một lần bằng tay. Đặt `SCAN_ALLOWED_ROOTS` là một thư mục thử bằng đường dẫn tuyệt đối (vd `/home/<user>/vgtest`; `~` không được mở rộng) chứa `clean/` và `proj/`, rồi tạo scan (UI hoặc API) cho từng đường dẫn. "Từ chối" = HTTP 400 có chữ `STORAGE_DIR`. `<VG>` là thư mục cài VulnGuard.
+
+| # | Môi trường | Chuẩn bị | Kết quả mong đợi |
+|---|---|---|---|
+| 1 | WSL2 native | `ln -s <VG>/storage/db ~/vgtest/proj/data` | `proj` và `~/vgtest` bị từ chối; `clean` quét được |
+| 2 | WSL2 native | `mkdir -p ~/vgtest/a/b/c/d/copy && sudo mount --bind <VG>/storage ~/vgtest/a/b/c/d/copy` | `~/vgtest`, `a`, `a/b/c/d/copy` bị từ chối (`sudo umount` sau khi thử) |
+| 3 | WSL2, cài dưới `/mnt/c/...` | Chọn `<VG>/STORAGE` (viết hoa), `SCAN_ALLOWED_ROOTS` là thư mục cha của `<VG>` | `<VG>`, `<VG>/storage`, `<VG>/STORAGE` bị từ chối |
+| 4 | Docker Desktop (Windows) | `SCAN_WORKSPACE` trỏ vào thư mục cha của `<VG>` | `/workspace` và đường dẫn tới `storage` bị từ chối; thư mục dự án khác quét được |
+| 5 | Windows native | `mklink /J <root>\proj\data <VG>\storage\db` | `proj` bị từ chối (junction không được tính là symlink; việc chặn dựa vào so inode) |
+| 6 | WSL2 hoặc Windows, bật File Assistant | `FILE_ASSISTANT_ALLOWED_ROOTS` là thư mục cha của `<VG>`, mở một file trong `<VG>/storage/db` | Bị từ chối; file trong `clean` mở được |
+| 7 | Mỗi môi trường | Quét một repo lớn thật (có `node_modules`), kể cả trên `/mnt/c` | Ghi thời gian chờ. Quá 5 giây hoặc 100.000 thư mục thì bị từ chối với thông báo "thư mục quá lớn" |
+
+Ghi lại phiên bản Windows/WSL và kết quả từng dòng vào issue #209.
+
 ## Cập nhật code mới
 
 - Docker: `docker compose up -d --build`. Thiếu `--build` thì container vẫn chạy image cũ.
