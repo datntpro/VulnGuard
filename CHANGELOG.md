@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+### Supply chain — scheduled relock
+- A new `Relock` workflow (weekly and manual) recompiles every hash-locked requirement file with `--upgrade`, adds a pip-audit report and keeps one pull request open from `deps/relock`. Nothing is merged automatically.
+- Dependabot no longer opens pip pull requests for `api/` and `coworker_host/`: it cannot write universal locks.
+- Repository setup: enable "Allow GitHub Actions to create and approve pull requests". Pull requests opened by the workflow get the CI run only; close and reopen one to run the other checks.
+
 ### Security — OOB collector hardening (#214)
 - The lab OOB collector refuses callbacks (403) when `VG_OOB_WRITE_KEY` is empty and logs a warning at start; set a key (and the same value in `PENTEST_OOB_WRITE_KEY`), or `VG_OOB_ALLOW_UNKEYED=1` for tests only. Recorded `Host` values are cut to 255 characters, and the write tag is also masked (by the API and in egress gateway log lines) when it is partly or fully percent-encoded. Restart the `oob-collector` container to pick this up.
 
