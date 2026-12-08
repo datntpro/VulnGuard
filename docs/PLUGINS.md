@@ -154,6 +154,17 @@ are never returned: the configuration APIs show `<field>_set: true`. Sending an 
 `clear_<field>: true` removes it. Read one inside `client_builder` with
 `plugin_api.get_secret(cfg[name], "<field>")`. List every secret in `secret_fields`; do not rely on the name match.
 
+The name match ignores case and separators. It covers names containing `secret`, `passw`, `passphrase`,
+`credential`, `privatekey`, `authorization`, `cookie`, `connectionstring` or `serviceaccountjson`, and names ending
+in `key`, `keys`, `token`, `pwd`, `auth`, `bearer` or `dsn` (see `is_secret_name` in `api/services/ai_providers.py`).
+Booleans are never encrypted. The same rules apply to unknown keys under `hybrid` and `privacy`.
+
+**Changing where secrets are sent.** A save is refused (`422`, `AI_SECRET_REENTRY`) if it changes a provider's
+destination while keeping a stored secret of that section: send every stored secret again, or `clear_<field>: true`,
+in the same request. For a plugin provider, core cannot tell which field names the host, so a change to **any**
+non-secret field except `model` counts. Do not make a field that decides where the plugin connects a secret (this
+includes names such as `dsn` or `connection_string`): changes to secret fields do not count.
+
 ## `/api/features`
 
 Besides the module flags (`coworker`, `docreview`, `file_assistant`) it returns:
