@@ -76,7 +76,7 @@ Thông báo `scan_path bị từ chối: … thư mục dữ liệu của ứng 
 
 ## Nuclei không ra kết quả mới
 
-Web scan chạy Nuclei với `-duc` (không tự cập nhật). Cập nhật template: `nuclei -update-templates`.
+Web scan chạy Nuclei với `-duc` (không tự cập nhật). Template được pin: bản mới đến cùng bản cập nhật VulnGuard. Cài lại bản pin: `python3 scripts/setup.py --nuclei-templates` (Docker: build lại image). Muốn tự làm mới, xem [cách đổi pin](Installation.md#nuclei-templates).
 
 ## CLI báo 401
 
