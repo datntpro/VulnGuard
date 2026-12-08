@@ -473,13 +473,45 @@ def test_events_ingest_gets_the_full_url_and_ingest_error_is_masked(capsys):
     assert "ingest_error" in err and "vgw1-" not in err
 
 
+def _pct(s):
+    return "".join("%%%02X" % ord(c) for c in s)
+
+
+def _encodings(tag):
+    return [tag.replace("-", "%2D"), tag.replace("-", "%2d"), tag.replace("-", "%252D"), _pct(tag), _pct(tag).lower(),
+            _pct(_pct(tag)), _pct(tag).replace("%", "%25"), _pct(tag.upper()), tag[:10] + _pct(tag[10:]),
+            _pct(tag[:10]) + tag[10:]]
+
+
+def test_events_stderr_masks_percent_encoded_write_tag(capsys):
+    tag, cb = _oob_callback()
+    ev = Events("e1")
+    variants = _encodings(tag)
+    for v in variants:
+        ev.emit("egress_redirect_oos", location=cb.replace(tag, v))
+    lines = [json.loads(line) for line in capsys.readouterr().err.splitlines()]
+    assert [line["location"] for line in lines] == [cb.replace(tag, "<write_tag>")] * len(variants)
+    assert [e["location"] for e in ev.recent] == [cb.replace(tag, v) for v in variants]      # sự kiện giữ nguyên
+
+
+@pytest.mark.parametrize("keep", [6, 20, 36])
+def test_events_stderr_masks_a_truncated_encoded_write_tag(capsys, keep):
+    tag, _ = _oob_callback()
+    cut = tag[:keep]
+    for v in (cut.replace("-", "%2D"), _pct(cut), _pct(_pct(cut)), cut[:6] + _pct(cut[6:])):
+        Events("e1").emit("egress_redirect_oos", location=f"http://oob.lab/{v}")
+        assert json.loads(capsys.readouterr().err)["location"] == "http://oob.lab/<write_tag>", v
+
+
 def test_gateway_mask_matches_api_scrub():
     from scanner.pentest import oob
     from vg_egw import mask
     assert (mask._TAG_RE.pattern, mask._TAG_RE.flags) == (oob._TAG_RE.pattern, oob._TAG_RE.flags)
     assert mask.TAG_PLACEHOLDER == oob.TAG_PLACEHOLDER
+    assert (mask._PCT_RE.pattern, mask._DECODE_ROUNDS) == (oob._PCT_RE.pattern, oob._DECODE_ROUNDS)
     tag, cb = _oob_callback()
-    for text in (cb, cb.upper(), quote(quote(cb, safe=""), safe=""), f"a {tag}{tag} b", "không có tag vgw1- ở đây"):
+    for text in (cb, cb.upper(), quote(quote(cb, safe=""), safe=""), f"a {tag}{tag} b", "không có tag vgw1- ở đây",
+                 *(f"é u={v}&x=%20 {tag} {v}{v} 100%" for v in _encodings(tag))):
         assert mask.scrub(text) == oob.scrub(text)
 
 
