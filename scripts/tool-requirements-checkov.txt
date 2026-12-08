@@ -1349,9 +1349,9 @@ ply==3.11 \
     #   -c docker/scanners/checkov.txt
     #   bc-jsonpath-ng
     #   spdx-tools
-policy-sentry==0.13.2 \
-    --hash=sha256:db2b39f92989077f83fc4dd1d064e3ff20b69cfed82168ebdc060e7dce292e77 \
-    --hash=sha256:e82c3bc1783606449399c4221f67d05f6b08d8a184ba2fee87d04541d7282b86
+policy-sentry==0.15.2 \
+    --hash=sha256:69da6a9c81638c95b7d0fed6f15ac3a1c28a6e9ae22ce8eaf7d425f4fd44f9fd \
+    --hash=sha256:6e16f059dde400c856815be9368052102993499e66754207f9a9a1cdcf996dd2
     # via
     #   -c docker/scanners/checkov.txt
     #   cloudsplaining
