@@ -27,6 +27,17 @@ def root(monkeypatch):
     return d
 
 
+def _run(coro):
+    """Like asyncio.run, but leaves the thread's current event loop alone: other test modules
+    still use asyncio.get_event_loop()."""
+    loop = asyncio.new_event_loop()
+    try:
+        return loop.run_until_complete(coro)
+    finally:
+        loop.run_until_complete(loop.shutdown_default_executor())
+        loop.close()
+
+
 def _client(role=UserRole.ANALYST):
     email, _ = make_user(role=role)
     c = new_client()
@@ -1179,7 +1190,7 @@ def test_path_check_does_not_block_the_event_loop(links, monkeypatch):
             release.set()
             return health, await asyncio.gather(*posts)
 
-    health, posts = asyncio.run(run())
+    health, posts = _run(run())
     assert health.status_code == 200
     assert [r.status_code for r in posts] == [400] * 4
     assert all(released_in_time), "the event loop was blocked while a check ran"
@@ -1210,7 +1221,7 @@ def test_path_checks_are_capped_across_users(monkeypatch):
         release.set()
         return await asyncio.gather(*tasks)
 
-    assert asyncio.run(run()) == [f"/p{i}" for i in range(5)]
+    assert _run(run()) == [f"/p{i}" for i in range(5)]
     assert peak == scans._PATH_CHECK_WORKERS
 
 
@@ -1249,7 +1260,7 @@ def test_bandit_drops_results_from_symlinked_files(linked_tree, monkeypatch):
 
     monkeypatch.setattr(sast, "run_command", fake)
     scanner = sast.BanditScanner(linked_tree)
-    assert [f["file_path"] for f in asyncio.run(scanner.scan())] == ["ok.py"]
+    assert [f["file_path"] for f in _run(scanner.scan())] == ["ok.py"]
     assert any("bandit: 1 symlinked" in w for w in scanner.warnings)
 
 
@@ -1265,7 +1276,7 @@ def test_checkov_drops_results_from_symlinked_files(linked_tree, monkeypatch):
 
     monkeypatch.setattr(iac.CheckovScanner, "_run_pass", fake)
     scanner = iac.CheckovScanner(linked_tree)
-    assert [f["file_path"] for f in asyncio.run(scanner.scan())] == ["ok.tf"]
+    assert [f["file_path"] for f in _run(scanner.scan())] == ["ok.tf"]
     assert any("checkov: 1 symlinked" in w for w in scanner.warnings)
 
 
@@ -1274,7 +1285,7 @@ def test_detect_secrets_and_compose_skip_symlinked_files(linked_tree):
     from scanner.scanners.secrets import DetectSecretsScanner
     files = DetectSecretsScanner(linked_tree)._collect_files()
     assert files and not any(os.path.islink(f) for f in files)
-    assert asyncio.run(TrivyContainerScanner(linked_tree)._extract_images_from_compose()) == []
+    assert _run(TrivyContainerScanner(linked_tree)._extract_images_from_compose()) == []
 
 
 def test_scan_api_refuses_directory_with_link_into_storage(links):
