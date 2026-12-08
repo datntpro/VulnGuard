@@ -212,3 +212,55 @@ def test_app_registers_its_routes():
 
     assert log_redaction._routes is app.router.routes
     assert log_redaction._route_template("/api/scans/abc/report") == "/api/scans/{scan_id}/report"
+
+
+# ── #208: bảng hồi quy cố định — cả query/form lẫn path, qua đúng AccessFormatter ──
+
+# 19 ca tên mã hoá của lần verify đầu: 14 query + 5 form body
+_QUERY_NAMES = ["%6Bey", "%6bEY", "ke%79", "access%5Ftoken", "ACCESS%5ftoken", "%256Bey", "access%255Ftoken",
+                "%25256Bey", "%6B%65%79", "si%67", "%61pi%2Dkey", "user%5Bpassword%5D", "%2561ccess%255ftoken"]
+_ENCODED_19 = ([f"/x?{n}={{}}" for n in _QUERY_NAMES] + ["/x?x=1;%6Bey={}"]
+               + ["%6Bey={}&a=1", "access%5Ftoken={}", "a=1&ke%79={}", "%256Bey={}", "ACCESS%5fTOKEN={}"])
+
+
+@pytest.mark.parametrize("line", _ENCODED_19)
+def test_regression_encoded_names(uvicorn_logs, line):
+    _access(line.format("opaque-value-1"))
+    logging.getLogger("vg.test").warning("body %s", line.format("opaque-value-2"))
+    text = uvicorn_logs()
+    assert "Logging error" not in text and "opaque-value-1" not in text
+    assert "opaque-value-2" not in log_redaction.mask(line.format("opaque-value-2"))
+
+
+# dấu ngăn mã hoá + "=" viết thường (uvicorn giữ nguyên query client gửi)
+@pytest.mark.parametrize("query", [
+    "next=/cb%3Fkey={}", "next=%2Fcb%3Ftoken={}", "a=1%26password={}", "a=1%26secret={}", "%26key={}",
+    "u=%2Fapi_key={}", "a=1%3Bsig={}", "a=1%253Fkey={}", "u=%252Fkey={}", "x%3Dtoken={}", "x%3Dkey={}",
+    "!%6Bey={}", "a=*si%67={}", "~%6Bey={}", "key%3D={}", "u=/key={}", "a=1;sig={}",
+    "next=%2Fcb%3Faccess_token%3D{}",
+])
+def test_regression_encoded_delimiter_in_query(uvicorn_logs, query):
+    path = "/api/health?" + query.format("opaque-value-1")
+    _access(path)
+    text = uvicorn_logs()
+    assert "Logging error" not in text and "opaque-value-1" not in text
+    assert "REDACTED" in text and '"GET /api/health?' in text
+
+
+def test_regression_harmless_query_kept():
+    for line in ("/x?next=/cb%3Fpage=2", "/x?a=1%26sort=name", "/x?u=%2Fmonkey=banana", "/x/key/name",
+                 "sort key=name"):
+        assert log_redaction.mask(line) == line
+
+
+@pytest.mark.parametrize("line", [
+    "%61uthorization=Bearer {}", "a=1&%61uthorization=Bearer {}", "%6Bey=x,Bearer {}", "x?key%3Dx-api-key: {}",
+    "%6Bey=a;secret: '{}'", 'password%3Daccess_token"="{}', "=password=}}}}Bearer {}", "u=%2Fapi_key=authorization: Bearer {}",
+])
+def test_regression_keyword_inside_masked_value(uvicorn_logs, line):
+    line = line.format("opaquevalue123")
+    out = log_redaction.mask(line)
+    assert "opaquevalue123" not in out and log_redaction.mask(out) == out
+    logging.getLogger("vg.test").warning("body %s", line)
+    rec = logging.getLogger("vg.test").makeRecord("vg.test", logging.INFO, __file__, 1, "b %s", (line,), None)
+    assert "opaquevalue123" not in rec.getMessage()
