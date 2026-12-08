@@ -7,6 +7,7 @@
 - The native scanner locks are now constrained to the image locks, and lock file comments only use repository-relative paths.
 - `run_demo.sh` and `coworker_host/run.sh` no longer upgrade pip. The docs describe the pinned nuclei-templates refresh instead of a self-update.
 - Dependabot ignores packages that checkov and semgrep pin upstream.
+- With fastapi 0.165.1 the OpenAPI schema of file upload fields also carries `format: binary`.
 
 - Supply chain (#191): native installers install the Python scanner CLIs from hash-locked files, each in its own venv; nuclei templates are installed from a commit-pinned, sha256-checked archive (no template update at install or build time; an existing user-managed `~/nuclei-templates` is kept); install hints no longer suggest running a remote script; the Security self-scan workflow installs its tools from hash-pinned packages and checksummed releases.
 
