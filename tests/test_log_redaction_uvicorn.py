@@ -3,6 +3,7 @@ import copy
 import io
 import logging
 import logging.config
+from urllib.parse import quote, unquote
 
 import pytest
 from fastapi import APIRouter, FastAPI
@@ -119,7 +120,40 @@ def test_encoded_secret_names_masked(uvicorn_logs, name, template):
     assert "Logging error" not in text and "opaque-value-1" not in text
 
 
+# 8 đường dẫn client gửi trong lần verify; uvicorn log quote(unquote(path)) nên "=" thành %3D
+@pytest.mark.parametrize("sent", [
+    "/x/%6Bey={}", "/x/key={}", "/x/access%5Ftoken={}", "/x/si%67={}", "/x;%6Bey={}", "/x/%256Bey={}",
+    "/x/access_token={}", "/api/scans/%6Bey={}/report",
+])
+def test_secret_in_path_segment_masked(uvicorn_logs, sent):
+    logged = quote(unquote(sent.format("opaque-value-1")))
+    assert "%3D" in logged
+    _access(logged)
+    logging.getLogger("uvicorn.error").info('%s - "WebSocket %s" [accepted]', "c:1", logged)
+    text = uvicorn_logs()
+    assert "Logging error" not in text and "opaque-value-1" not in text
+    assert text.count("%3D[REDACTED]") == 2
+
+
+def test_secret_in_path_segment_keeps_route_template(uvicorn_logs, routes):
+    _access(quote("/api/x/key=opaque-value-1"))
+    text = uvicorn_logs()
+    assert "opaque-value-1" not in text and '"GET /api/x/{item_id} HTTP/1.1"' in text
+
+
+@pytest.mark.parametrize("line", [
+    "/x?%6Bey%3Dopaque-value-1", "/x%3Fkey%3Dopaque-value-1", "/x/key%253dopaque-value-1",
+    "/x/a%3D1%26token%3Dopaque-value-1", "/x/key%3Dab%3Dopaque-value-1", "/x/key%3Dab/opaque-value-1",
+    "/x?%%36Bey=opaque-value-1", "ke%%37%39=opaque-value-1",
+])
+def test_encoded_delimiters_masked(line):
+    out = log_redaction.mask(line)
+    assert "opaque-value-1" not in out and "[REDACTED]" in out
+    assert log_redaction.mask(out) == out
+
+
 @pytest.mark.parametrize("text", [
+    "/x/sort_key%3Dname", "/x/monkey%3Dbanana/y", "/x/a%3Db%2Fc", "/x/key/%3Dplain",
     "/x?%71=hello", "/x?sort%5Forder=name&page=2", "/x?mon%6Bey=banana", "100%25=full", "/x?a%3D=1",
 ])
 def test_encoded_harmless_names_kept(text):

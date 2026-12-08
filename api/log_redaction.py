@@ -3,7 +3,7 @@
 `install()` bọc LogRecordFactory: MỌI record (mọi logger/handler, kể cả uvicorn) được che message + traceback
 NGAY khi tạo, nên key lỡ lọt vào `logger.exception(request)` hay SDK debug-log không ra file/console.
 Mẫu: sk-ant-, sk-, sk-or-, ABSK, ksk_, AIza, ghp_/github_pat_, `Bearer …`, `x-api-key: …`, query ?key=…
-(kể cả khi TÊN tham số bị percent-encode, vd `%6Bey=` — #208).
+(kể cả khi tên tham số hoặc dấu "=" bị percent-encode, vd `%6Bey=`, `key%3D` trong path — #208).
 """
 import logging
 import os
@@ -19,8 +19,9 @@ _QS = re.compile(r"(?i)([?&](?:key|api[_-]?key|token|access_token|sig|signature)
 _KEYISH = re.compile(
     r"""(?i)((?<![A-Za-z0-9])(?:x-api-key|api[_-]?key|authorization|access[_-]?key|secret[_-]?key|client[_-]?secret|secret|token|password|passwd)"""
     r"""['"]?\s*[:=]\s*['"]?)([^'"\s,}&)]{6,})""")
-# "tên=" có %XX trong tên (query/form). Lookbehind: mỗi cụm chỉ có một điểm bắt đầu → quét tuyến tính
-_ENC_NAME = re.compile(r"(?<![\w.\-+%\[\]])([\w.\-+\[\]]*%[0-9A-Fa-f]{2}[\w.\-+%\[\]]*)=")
+# Cặp tên=giá trị có mã hoá. uvicorn giải mã path rồi quote lại nên log ra "key%3Dabc": dấu "=" và các
+# dấu ngăn có thể ở dạng %XX (tối đa 3 lớp). Một lượt quét; tên là đoạn giữa hai dấu ngăn.
+_DELIM = re.compile(r"""(?i)(=|%(?:25){0,2}3d)|%(?:25){0,2}(?:26|2f|3b|3f)|[&?/;,:{}()<>|#\s'"]""")
 _ENC_VALUE = re.compile(r"[^&\s'\"]+")
 # token dài ≥40 ký tự: chỉ QUÉT bằng regex tuyến tính, kiểm tra thường+HOA+số trong callback (tránh lookahead bậc hai)
 _LONG_TOKEN = re.compile(r"[A-Za-z0-9_\-]{40,}")
@@ -38,14 +39,21 @@ def _is_secret_name(name: str) -> bool:
     """Giải mã tên (tối đa 3 lớp) rồi hỏi đúng các mẫu dùng cho tên viết thường."""
     for _ in range(3):
         name = unquote(name)
+    name = re.split(r"[/;&?=]", name)[-1]
     probe = f"?{name.rstrip(']')}=xxxxxxxx"
     return bool(_QS.search(probe) or _KEYISH.search(probe))
 
 
-def _mask_encoded_names(text: str) -> str:
-    out, pos = [], 0
-    for m in _ENC_NAME.finditer(text):
-        if m.start() < pos or not _is_secret_name(m.group(1)):
+def _mask_encoded_pairs(text: str) -> str:
+    """Che giá trị khi tên hoặc dấu "=" bị mã hoá (dạng viết thường do _QS/_KEYISH lo).
+    Giá trị kéo tới "&"/khoảng trắng/nháy, nên trong path là che cả phần còn lại."""
+    out, pos, start = [], 0, 0
+    for m in _DELIM.finditer(text):
+        name, start = text[start:m.start()], m.end()
+        equals = m.group(1)
+        if m.start() < pos or not equals or not name or (equals == "=" and "%" not in name):
+            continue
+        if not _is_secret_name(name):
             continue
         value = _ENC_VALUE.match(text, m.end())
         if value:
@@ -63,7 +71,7 @@ def mask(text: str) -> str:
         return mask(text[:MAX_SCAN]) + f"…[truncated {len(text) - MAX_SCAN} chars]"
     for pat in cloud_ai._SECRET_PATTERNS:
         text = pat.sub("[REDACTED-KEY]", text)
-    text = _mask_encoded_names(text)
+    text = _mask_encoded_pairs(text)
     text = _BEARER.sub(lambda m: m.group(1) + " [REDACTED]", text)
     text = _KEYISH.sub(lambda m: m.group(1) + "[REDACTED]", text)
     text = _LONG_TOKEN.sub(_entropy_cb, text)
@@ -114,6 +122,7 @@ def _route_template(path: str) -> Optional[str]:
         return None
     try:
         from fastapi.routing import iter_route_contexts
+        # uvicorn log `quote(scope["path"])`; unquote một lần trả lại đúng path mà router đã khớp
         plain = unquote(path.partition("?")[0])
         for route in iter_route_contexts(_routes):
             regex = getattr(route, "path_regex", None)
