@@ -23,6 +23,7 @@ def uvicorn_logs(monkeypatch, capsys):
              for n in _NAMES for lg in [logging.getLogger(n)]}
     factory, installed = logging.getLogRecordFactory(), log_redaction._installed
     monkeypatch.setattr(logging, "raiseExceptions", True)
+    monkeypatch.setattr(log_redaction, "_routes", None)   # api.main (test khác import) đăng ký route thật
     out = io.StringIO()
     try:
         logging.config.dictConfig(copy.deepcopy(LOGGING_CONFIG))
