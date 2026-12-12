@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<get_results_response status="200" status_text="OK"><results>
+  <result id="l-1"><name>Example RCE</name><host>10.0.3.11<hostname>gvm-old-01</hostname></host>
+    <severity>7.5</severity><threat>High</threat>
+    <nvt oid="1.3.6.1.4.1.25623.1.0.200001"><name>Example RCE</name><cve>CVE-2021-44228, CVE-2022-0778</cve></nvt></result>
+  <result id="l-2"><name>Banner</name><host>10.0.3.21</host>
+    <severity>2.0</severity><threat>Low</threat>
+    <nvt oid="1.3.6.1.4.1.25623.1.0.200002"><name>Banner</name><cve>NOCVE</cve></nvt></result>
+</results></get_results_response>

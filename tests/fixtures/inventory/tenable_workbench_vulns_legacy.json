@@ -1,0 +1,4 @@
+{"vulnerabilities": [
+  {"count": 12, "plugin_id": 156032, "plugin_name": "Apache Log4j < 2.15.0 RCE", "severity": 4, "vulnerability_state": "Active"},
+  {"count": 3, "plugin_id": 10001, "plugin_name": "Example OpenSSL issue", "severity": 3, "vulnerability_state": "Active"}
+]}

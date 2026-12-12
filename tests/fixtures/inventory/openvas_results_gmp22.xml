@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<get_results_response status="200" status_text="OK"><results>
+  <result id="r-1"><name>Example RCE</name><host>10.0.3.10<hostname>gvm-web-01</hostname></host>
+    <severity>9.8</severity><threat>Critical</threat>
+    <nvt oid="1.3.6.1.4.1.25623.1.0.100001"><name>Example RCE</name>
+      <refs><ref type="cve" id="CVE-2021-44228"/><ref type="cve" id="CVE-2021-45046"/><ref type="url" id="https://example.invalid/a"/></refs></nvt></result>
+  <result id="r-2"><name>Weak TLS</name><host>10.0.3.20</host>
+    <severity>5.0</severity><threat>Medium</threat>
+    <nvt oid="1.3.6.1.4.1.25623.1.0.100002"><name>Weak TLS</name><refs><ref type="cve" id="NOCVE"/></refs></nvt></result>
+  <result id="r-3"><name>False positive</name><host>10.0.3.30<hostname>gvm-fp-01</hostname></host>
+    <severity>-1.0</severity><threat>False Positive</threat>
+    <nvt oid="1.3.6.1.4.1.25623.1.0.100003"><name>False positive</name><refs><ref type="cve" id="CVE-2020-0001"/></refs></nvt></result>
+</results></get_results_response>
