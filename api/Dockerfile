@@ -165,10 +165,8 @@ ENV HOME=/home/appuser \
     XDG_CONFIG_HOME=/home/appuser/.config \
     TRIVY_CACHE_DIR=/app/storage/.trivy-cache
 
-# Semgrep phải chạy được (venv sau khi đã đặt HOME/SEMGREP_HOME) (hard check, build FAIL nếu hỏng).
-# Không pre-cache rule registry: semgrep không giữ lại config registry giữa các lần chạy,
-# nên scan online tải rule khi chạy; bundled rules (scanner/rules) luôn dùng được offline.
-RUN semgrep --version
+# Semgrep chạy được: kiểm bằng scan thật (smoke scan) ở bước cuối, sau `USER appuser` (không chạy semgrep bằng root
+# ở đây để khỏi để lại file root trong ảnh). Không pre-cache rule registry: bundled rules (scanner/rules) dùng offline.
 
 # ─────────────────────────────────────────────
 # Copy source code
@@ -211,7 +209,7 @@ RUN python -m scanner.pdf.selftest
 # Semgrep smoke scan (as appuser, offline, bundled rules): build FAIL unless the scan finds the planted pattern
 # in the fixture and reports no errors. `semgrep --version` alone does not prove that a scan runs.
 COPY --chown=appuser:appuser docker/scanners/smoke/ /tmp/semgrep-smoke/
-RUN semgrep --config /app/scanner/rules/python-security.yaml --json --metrics=off --quiet --disable-version-check /tmp/semgrep-smoke \
+RUN --network=none semgrep --config /app/scanner/rules/python-security.yaml --json --metrics=off --quiet --disable-version-check /tmp/semgrep-smoke \
       > /tmp/semgrep-smoke.json \
  && python -c "import json,sys; d=json.load(open('/tmp/semgrep-smoke.json')); sys.exit(0 if d['results'] and not d['errors'] else 'semgrep smoke scan failed: %d results, %d errors' % (len(d['results']), len(d['errors'])))" \
  && rm -rf /tmp/semgrep-smoke /tmp/semgrep-smoke.json
