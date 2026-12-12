@@ -7,15 +7,15 @@ thông tin host của alert. Sau sync, recompute risk cho các asset bị chạm
 import logging
 from dataclasses import asdict
 from datetime import datetime
-from typing import Dict, List
+from typing import Callable, Dict, List
 
 from sqlalchemy.orm import Session
 
 from api.connector_models import ConnectorConfig
 from scanner.assets.service import (
-    compute_dedup_key, recompute_asset_risk, replace_software, upsert_alert, upsert_asset,
+    has_identity, recompute_asset_risk, replace_software, upsert_alert, upsert_asset,
 )
-from scanner.connectors.base import NormAlert, NormAsset, describe_error
+from scanner.connectors.base import NormAlert, NormAsset, brief_error
 from scanner.connectors.registry import build_connector
 
 logger = logging.getLogger(__name__)
@@ -35,63 +35,112 @@ def connector_from_config(cfg: ConnectorConfig):
                            cfg.base_url, cfg.config or {}, secrets)
 
 
+MAX_ERRORS_LISTED = 20
+BATCH_SIZE = 200
+
+
+def _add_error(stats: Dict, msg: str) -> None:
+    stats["errors_total"] += 1
+    if len(stats["errors"]) < MAX_ERRORS_LISTED:
+        stats["errors"].append(msg[:200])
+
+
+def _apply_in_batches(db: Session, records: List, fn: Callable, stats: Dict, touched: set,
+                      label: str, size: int = BATCH_SIZE) -> None:
+    """Run ``fn(record) -> [(counter_key, asset_id, n), ...] | None`` over records, committing every ``size``.
+
+    A failing batch is rolled back and replayed one record per commit, so one bad record is
+    counted and skipped instead of poisoning the whole sync. ``fn`` returns None for a skipped record.
+    """
+    def _commit_results(results):
+        db.commit()
+        for r in results:
+            for key, asset_id, n in (r or []):
+                stats[key] += n
+                if asset_id:
+                    touched.add(asset_id)
+
+    for i in range(0, len(records), size):
+        batch = records[i:i + size]
+        try:
+            _commit_results([fn(rec) for rec in batch])
+            continue
+        except Exception:
+            db.rollback()
+        for rec in batch:                      # replay one by one
+            try:
+                _commit_results([fn(rec)])
+            except Exception as e:
+                db.rollback()
+                _add_error(stats, f"{label}: {brief_error(e)}")
+
+
 async def run_sync(db: Session, cfg: ConnectorConfig) -> Dict:
     source = (cfg.kind.value if hasattr(cfg.kind, "value") else cfg.kind).lower()
     connector = connector_from_config(cfg)
-    touched = set()
-    stats = {"assets": 0, "alerts": 0, "software": 0, "errors": []}
+    touched: set = set()
+    stats = {"assets": 0, "alerts": 0, "software": 0, "skipped_no_key": 0, "errors_total": 0, "errors": []}
 
     # Assets
     try:
         assets: List[NormAsset] = await connector.fetch_assets()
     except Exception as e:
         assets = []
-        stats["errors"].append(f"fetch_assets: {describe_error(e)}")
-    for na in assets:
-        try:
-            a = upsert_asset(db, _norm_asset_dict(na), source)
-            if na.software:
-                replace_software(db, a, [{"name": s.name, "version": s.version, "vendor": s.vendor,
-                                          "cpe": s.cpe} for s in na.software], source)
-                stats["software"] += len(na.software)
-            touched.add(a.id)
-            stats["assets"] += 1
-        except Exception as e:
-            stats["errors"].append(f"upsert asset {na.hostname}: {e}")
-    db.commit()
+        _add_error(stats, f"fetch_assets: {brief_error(e)}")
+
+    def _do_asset(na: NormAsset):
+        d = _norm_asset_dict(na)
+        if not has_identity(d):
+            return [("skipped_no_key", None, 1)]
+        a = upsert_asset(db, d, source)
+        if na.software:
+            replace_software(db, a, [{"name": s.name, "version": s.version, "vendor": s.vendor,
+                                      "cpe": s.cpe} for s in na.software], source)
+        return [("assets", a.id, 1), ("software", None, len(na.software))]
+
+    _apply_in_batches(db, assets, _do_asset, stats, touched, "asset")
 
     # Alerts — match/tạo asset theo host keys
     try:
         alerts: List[NormAlert] = await connector.fetch_alerts()
     except Exception as e:
         alerts = []
-        stats["errors"].append(f"fetch_alerts: {describe_error(e)}")
-    for al in alerts:
-        try:
-            a = upsert_asset(db, {"hostname": al.hostname, "ip": al.ip, "mac": al.mac}, source)
-            upsert_alert(db, a, {"external_id": al.external_id, "title": al.title, "severity": al.severity,
-                                 "status": al.status or "open", "technique": al.technique,
-                                 "detected_at": _parse_dt(al.detected_at), "raw": al.raw}, source)
-            if al.detected_at:
-                a.last_edr_alert_at = _parse_dt(al.detected_at)
-            touched.add(a.id)
-            stats["alerts"] += 1
-        except Exception as e:
-            stats["errors"].append(f"alert {al.external_id}: {e}")
-    db.commit()
+        _add_error(stats, f"fetch_alerts: {brief_error(e)}")
+
+    def _do_alert(al: NormAlert):
+        keys = {"hostname": al.hostname, "ip": al.ip, "mac": al.mac}
+        if not has_identity(keys):
+            return [("skipped_no_key", None, 1)]
+        a = upsert_asset(db, keys, source)
+        upsert_alert(db, a, {"external_id": al.external_id, "title": al.title, "severity": al.severity,
+                             "status": al.status or "open", "technique": al.technique,
+                             "detected_at": _parse_dt(al.detected_at), "raw": al.raw}, source)
+        if al.detected_at:
+            a.last_edr_alert_at = _parse_dt(al.detected_at)
+        return [("alerts", a.id, 1)]
+
+    _apply_in_batches(db, alerts, _do_alert, stats, touched, "alert")
 
     # Recompute risk cho asset bị chạm
     from api.asset_models import Asset
     for aid in touched:
-        a = db.query(Asset).filter(Asset.id == aid).first()
-        if a:
-            recompute_asset_risk(db, a)
-    db.commit()
+        try:
+            a = db.query(Asset).filter(Asset.id == aid).first()
+            if a:
+                recompute_asset_risk(db, a)
+            db.commit()
+        except Exception as e:
+            db.rollback()
+            _add_error(stats, f"risk: {brief_error(e)}")
 
     cfg.last_sync_at = datetime.utcnow()
-    cfg.last_sync_status = "error" if stats["errors"] and not touched else "ok"
-    cfg.last_sync_message = ("; ".join(stats["errors"])[:1000] if stats["errors"]
-                             else f"Đồng bộ {stats['assets']} asset, {stats['alerts']} alert")
+    cfg.last_sync_status = "error" if stats["errors_total"] and not touched else "ok"
+    summary = f"Đồng bộ {stats['assets']} asset, {stats['alerts']} alert"
+    if stats["skipped_no_key"]:
+        summary += f", skipped {stats['skipped_no_key']} without host key"
+    if stats["errors_total"]:
+        summary += f", {stats['errors_total']} errors: " + "; ".join(stats["errors"])
+    cfg.last_sync_message = summary[:1000]
     cfg.last_sync_stats = {k: v for k, v in stats.items() if k != "errors"} | {"touched": len(touched)}
     db.commit()
     return stats

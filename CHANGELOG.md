@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+### Connectors — sync no longer sticks at `running`
+- Any failure in a connector sync now ends with status `error` and a readable message (the session is rolled back first), also on cancellation. Rows left at `running` by a restart are reset to `error` at start-up. Records with no hostname, IP or MAC are skipped and counted instead of creating `unknown:` assets, and a record that fails to save no longer aborts the batch: work is committed in batches of 200 and a failing batch is replayed record by record (at most 20 errors are listed in the message).
+
 ### Tests — asset inventory harness
 - Shared test harness (`tests/_inventory.py`), vendor fixtures under `tests/fixtures/inventory/` and strict-xfail characterization tests for the known inventory bugs (sync stuck at `running`, vulnerability data stored as alerts, IP-only merges, overwritten user fields, asset RBAC). Test-only change.
 

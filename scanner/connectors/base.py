@@ -84,6 +84,17 @@ def describe_error(exc: BaseException) -> str:
     return str(exc)
 
 
+def brief_error(exc: BaseException) -> str:
+    """One-line error text for sync messages: a database error shows only the driver message (no SQL text or
+    bound parameters, which can hold vendor data); newlines are collapsed."""
+    orig = getattr(exc, "orig", None)
+    if orig is not None and type(exc).__module__.startswith("sqlalchemy"):
+        text = f"{type(orig).__name__}: {orig}"
+    else:
+        text = describe_error(exc)
+    return " ".join(str(text).split())
+
+
 class BaseConnector:
     kind: str = "BASE"
     # field secret bắt buộc (dùng để validate + render form) — adapter override

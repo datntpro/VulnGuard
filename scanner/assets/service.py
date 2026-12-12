@@ -20,14 +20,24 @@ from scanner.intel.feeds import epss_for, is_kev
 logger = logging.getLogger(__name__)
 
 
+def _present(v) -> bool:
+    return v is not None and str(v).strip() != ""
+
+
+def has_identity(norm: Dict) -> bool:
+    """True when the observation carries at least one usable key (hostname, ip or mac)."""
+    return any(_present(norm.get(k)) for k in ("hostname", "ip", "mac"))
+
+
 def compute_dedup_key(mac: Optional[str], hostname: Optional[str], ip: Optional[str]) -> str:
+    mac, hostname, ip = ((v.strip() if isinstance(v, str) else v) or None for v in (mac, hostname, ip))
     if mac:
         return "mac:" + mac.lower().replace("-", ":")
     if hostname:
         return "host:" + hostname.lower()
     if ip:
         return "ip:" + ip
-    return "unknown:" + (hostname or ip or mac or "?")
+    raise ValueError("no identity key")
 
 
 def _enum_val(enum_cls, v, default):
@@ -63,6 +73,10 @@ def _find_existing(db: Session, mac, hostname, ip) -> Optional[Asset]:
 def upsert_asset(db: Session, norm: Dict, source: str) -> Asset:
     """norm: dict chuẩn hoá {hostname, ip, mac, asset_type, os, os_version, criticality,
     exposure, vlan, switch_port, nac_status, edr_agent_present, edr_health, owner, tags}."""
+    if not has_identity(norm):
+        raise ValueError("no identity key")
+    norm = {**norm, **{k: (norm.get(k).strip() or None) for k in ("hostname", "ip", "mac")
+                       if isinstance(norm.get(k), str)}}
     asset = _find_existing(db, norm.get("mac"), norm.get("hostname"), norm.get("ip"))
     if not asset:
         asset = Asset(dedup_key=compute_dedup_key(norm.get("mac"), norm.get("hostname"), norm.get("ip")))

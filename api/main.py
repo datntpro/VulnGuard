@@ -145,6 +145,34 @@ if not _os.environ.get('VULNGUARD_DEMO'):
     _cleanup_stale_scans()
 
 
+def _cleanup_stale_connector_syncs():
+    """Connector syncs left at 'running' by a restart or crash become 'error' (the UI polls while any is running)."""
+    import logging
+    from datetime import datetime
+    from api.connector_models import ConnectorConfig
+    from api.database import SessionLocal
+
+    db = SessionLocal()
+    try:
+        stale = db.query(ConnectorConfig).filter(ConnectorConfig.last_sync_status == "running").all()
+        for c in stale:
+            c.last_sync_status = "error"
+            c.last_sync_message = "Sync interrupted by restart"
+            c.last_sync_at = datetime.utcnow()
+        if stale:
+            logging.getLogger(__name__).warning("[Startup] reset %d connector sync(s) stuck at running", len(stale))
+            db.commit()
+    except Exception as e:
+        logging.getLogger(__name__).error(f"[Startup] connector sync cleanup failed: {e}")
+        db.rollback()
+    finally:
+        db.close()
+
+
+if not _os.environ.get('VULNGUARD_DEMO'):
+    _cleanup_stale_connector_syncs()
+
+
 def _cleanup_stale_doc_reviews():
     """Giống _cleanup_stale_scans — reset các Document Review đang RUNNING/PENDING
     về FAILED khi app restart (background task bị kill đột ngột)."""

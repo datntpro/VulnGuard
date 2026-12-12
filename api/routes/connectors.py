@@ -1,6 +1,8 @@
 """
 Connector API — cấu hình & đồng bộ XDR/EDR/NAC. Secret mã hoá, không bao giờ trả raw.
 """
+import logging
+from datetime import datetime
 from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException
@@ -11,8 +13,10 @@ from api.connector_models import ConnectorConfig, ConnectorKind
 from api.database import SessionLocal, get_db
 from api.routes.auth import require_admin
 from api.security import decrypt_secret, encrypt_secret, mask_secret
-from scanner.connectors.base import describe_error
+from scanner.connectors.base import brief_error, describe_error
 from scanner.connectors.registry import REGISTRY, describe
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api/connectors", tags=["connectors"])
 
@@ -128,10 +132,28 @@ async def test_connector(cid: str, _=Depends(require_admin), db: Session = Depen
 _running: set = set()
 
 
+def _mark_sync_error(db, cid: str, message: str) -> None:
+    """Record an error status on a fresh transaction; never raises."""
+    try:
+        db.rollback()
+        c = db.get(ConnectorConfig, cid)
+        if c is not None:
+            c.last_sync_status = "error"
+            c.last_sync_message = message[:500]
+            c.last_sync_at = datetime.utcnow()
+            db.commit()
+    except Exception:
+        logger.exception("could not record sync error for connector %s", cid)
+        try:
+            db.rollback()
+        except Exception:
+            pass
+
+
 async def _sync_bg(cid: str):
     db = SessionLocal()
     try:
-        c = db.query(ConnectorConfig).filter(ConnectorConfig.id == cid).first()
+        c = db.get(ConnectorConfig, cid)
         if not c:
             return
         c.last_sync_status = "running"
@@ -139,12 +161,19 @@ async def _sync_bg(cid: str):
         from scanner.connectors.sync import run_sync
         await run_sync(db, c)
     except Exception as e:
-        c = db.query(ConnectorConfig).filter(ConnectorConfig.id == cid).first()
-        if c:
-            c.last_sync_status = "error"
-            c.last_sync_message = str(e)[:500]
-            db.commit()
+        _mark_sync_error(db, cid, brief_error(e))
+    except BaseException:
+        # e.g. CancelledError at shutdown: record the status, then let it propagate
+        _mark_sync_error(db, cid, "sync interrupted")
+        raise
     finally:
+        try:
+            db.rollback()
+            c = db.get(ConnectorConfig, cid)
+            if c is not None and c.last_sync_status == "running":
+                _mark_sync_error(db, cid, "sync interrupted")
+        except Exception:
+            logger.exception("final sync status check failed for connector %s", cid)
         _running.discard(cid)
         db.close()
 
