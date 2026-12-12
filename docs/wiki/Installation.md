@@ -192,6 +192,8 @@ Ghi lại phiên bản Windows/WSL và kết quả từng dòng vào issue #209.
 
 Việc duyệt thư mục quét có hai giới hạn, đặt trong `.env`: `PATH_CHECK_MAX_DIRS` (mặc định 100000, từ 1000 đến 2000000) và `PATH_CHECK_MAX_SECONDS` (mặc định 5, từ 1 đến 120). Giá trị ngoài khoảng làm app không khởi động. Chạm giới hạn thì thư mục vẫn bị từ chối (không bao giờ cho qua khi chưa duyệt hết). Trên bind mount chậm (Docker Desktop, WSL2 `/mnt/c`) có thể tăng lên, ví dụ `PATH_CHECK_MAX_SECONDS=30`; đổi lại một lần kiểm tra giữ một trong hai worker lâu hơn. Việc tìm bí danh lúc khởi động (`_ALIAS_*`) không đổi; việc so bảng mount vẫn bao phủ mọi độ sâu.
 
+Số lần kiểm tra đồng thời được giới hạn: mỗi người dùng tối đa `PATH_CHECK_MAX_QUEUED_PER_USER` (mặc định 2: một đang chạy, một đang chờ), quá thì nhận HTTP 429 kèm `Retry-After`; toàn hệ thống tối đa `PATH_CHECK_MAX_QUEUED_TOTAL` (mặc định 32), quá thì HTTP 503. Chỗ chỉ được trả khi lần duyệt kết thúc, kể cả khi client đã ngắt kết nối. Số worker kiểm tra vẫn là 2.
+
 ## Cập nhật code mới
 
 - Docker: `docker compose up -d --build`. Thiếu `--build` thì container vẫn chạy image cũ.

@@ -1192,7 +1192,8 @@ def test_path_check_does_not_block_the_event_loop(links, monkeypatch):
 
     health, posts = _run(run())
     assert health.status_code == 200
-    assert [r.status_code for r in posts] == [400] * 4
+    # per-user cap of 2: two checks run/wait and are refused by policy, the rest get 429
+    assert sorted(r.status_code for r in posts) == [400, 400, 429, 429]
     assert all(released_in_time), "the event loop was blocked while a check ran"
     assert peak == 1   # one user holds one worker
 
@@ -1368,3 +1369,115 @@ def test_incomplete_refusal_names_the_settings(links, monkeypatch):
     monkeypatch.setattr(path_policy.settings, "path_check_max_dirs", 1)
     msg = _refused(proj, root)
     assert "PATH_CHECK_MAX_SECONDS" in msg and "PATH_CHECK_MAX_DIRS" in msg
+
+
+# ── #246: per-user queue cap ──
+def _gated_resolver(monkeypatch):
+    release, lock = threading.Event(), threading.Lock()
+    state = {"running": 0, "peak": 0, "calls": 0}
+
+    def slow(path, roots, kind):
+        with lock:
+            state["running"] += 1
+            state["calls"] += 1
+            state["peak"] = max(state["peak"], state["running"])
+        release.wait(10)
+        with lock:
+            state["running"] -= 1
+        return path
+
+    monkeypatch.setattr(path_policy, "resolve_under_roots", slow)
+    return release, state
+
+
+def test_queue_cap_gives_429_to_one_user_not_to_another(monkeypatch):
+    from fastapi import HTTPException
+    from api.routes import scans
+    release, _ = _gated_resolver(monkeypatch)
+    cap = scans.settings.path_check_max_queued_per_user
+
+    async def run():
+        mine = [asyncio.create_task(scans._check_scan_path(f"/p{i}", [], "q-user-a"))
+                for i in range(cap)]
+        await asyncio.sleep(0.2)
+        with pytest.raises(HTTPException) as e:
+            await scans._check_scan_path("/extra", [], "q-user-a")
+        assert e.value.status_code == 429 and e.value.headers["Retry-After"] == "5"
+        other = asyncio.create_task(scans._check_scan_path("/other", [], "q-user-b"))
+        await asyncio.sleep(0.2)
+        release.set()
+        return await asyncio.gather(*mine, other)
+
+    assert len(_run(run())) == cap + 1
+    assert scans._path_check_pending == {}
+
+
+def test_cancelled_request_keeps_its_slot_until_the_walk_ends(monkeypatch):
+    from api.routes import scans
+    release, state = _gated_resolver(monkeypatch)
+
+    async def run():
+        first = asyncio.create_task(scans._check_scan_path("/a", [], "q-user-c"))
+        await asyncio.sleep(0.2)
+        first.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await first
+        assert scans._path_check_pending.get("q-user-c") == 1   # walk still occupies the worker
+        second = asyncio.create_task(scans._check_scan_path("/b", [], "q-user-c"))
+        await asyncio.sleep(0.3)
+        assert state["calls"] == 1 and state["peak"] == 1       # not started alongside the first
+        release.set()
+        assert await second == "/b"
+        await asyncio.sleep(0.1)
+
+    _run(run())
+    assert scans._path_check_pending == {}
+
+
+def test_cancelled_waiter_and_errors_leave_no_counters(monkeypatch):
+    from api.routes import scans
+    release, state = _gated_resolver(monkeypatch)
+
+    async def run():
+        running = asyncio.create_task(scans._check_scan_path("/a", [], "q-user-d"))
+        await asyncio.sleep(0.2)
+        waiter = asyncio.create_task(scans._check_scan_path("/b", [], "q-user-d"))
+        await asyncio.sleep(0.1)
+        waiter.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await waiter
+        assert scans._path_check_pending["q-user-d"] == 1
+        release.set()
+        await running
+        await asyncio.sleep(0.1)
+
+        def refuse(path, roots, kind):
+            raise PathNotAllowed("no", path)
+        monkeypatch.setattr(path_policy, "resolve_under_roots", refuse)
+        with pytest.raises(PathNotAllowed):
+            await scans._check_scan_path("/c", [], "q-user-d")
+        await asyncio.sleep(0.1)
+
+    _run(run())
+    assert state["calls"] == 1
+    assert scans._path_check_pending == {}
+
+
+def test_total_ceiling_gives_503(monkeypatch):
+    from fastapi import HTTPException
+    from api.routes import scans
+    release, _ = _gated_resolver(monkeypatch)
+    monkeypatch.setattr(scans.settings, "path_check_max_queued_total", 3)
+
+    async def run():
+        ts = [asyncio.create_task(scans._check_scan_path("/p", [], f"q-tot-{i}")) for i in range(3)]
+        await asyncio.sleep(0.2)
+        with pytest.raises(HTTPException) as e:
+            await scans._check_scan_path("/x", [], "q-tot-new")
+        assert e.value.status_code == 503
+        release.set()
+        await asyncio.gather(*ts)
+        await asyncio.sleep(0.1)
+
+    _run(run())
+    assert scans._path_check_pending == {}
