@@ -804,3 +804,10 @@ def test_dependabot_ignores_upstream_pinned_packages(directory):
     # không giới hạn update-types: mọi bản bump các gói này đều có thể không cài được
     ignored = {i["dependency-name"] for i in entry.get("ignore", []) if "update-types" not in i}
     assert {"importlib-metadata", "opentelemetry-*", "boto3", "botocore"} <= ignored
+
+
+def test_dockerfile_smoke_scans_with_semgrep_not_only_version():
+    code = "\n".join(_code_lines("api/Dockerfile"))
+    assert "docker/scanners/smoke/" in code and "python-security.yaml" in code
+    assert "d['results'] and not d['errors']" in code
+    assert (ROOT / "docker/scanners/smoke/smoke.py").is_file()
