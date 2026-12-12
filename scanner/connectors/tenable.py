@@ -11,7 +11,7 @@ from typing import Any, Dict, List, Optional
 
 import httpx
 
-from scanner.connectors.base import BaseConnector, ConnectorError, NormAlert, NormAsset
+from scanner.connectors.base import BaseConnector, ConnectorError, NormAlert, NormAsset, describe_error
 
 DEFAULT_BASE = "https://cloud.tenable.com"
 _SEV = {4: "critical", 3: "high", 2: "medium", 1: "low", 0: "info"}
@@ -68,7 +68,7 @@ class TenableConnector(BaseConnector):
             await self._get("/assets?limit=1")
             return {"ok": True, "message": "Kết nối Tenable.io OK", "detail": ""}
         except Exception as e:
-            return {"ok": False, "message": str(e)[:300], "detail": ""}
+            return {"ok": False, "message": describe_error(e)[:300], "detail": ""}
 
     async def fetch_assets(self) -> List[NormAsset]:
         data = await self._get(self.config.get("assets_path", "/assets"))

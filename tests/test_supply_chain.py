@@ -227,6 +227,17 @@ def test_dependabot_covers_docker_and_actions():
     assert "package-ecosystem: docker" in d and "package-ecosystem: github-actions" in d
 
 
+def test_image_python_minor_matches_scanner_locks_and_ci():
+    m = re.search(r"^FROM python:(3\.\d+)-slim", _read("api/Dockerfile"), re.M)
+    assert m, "api/Dockerfile must start from python:3.X-slim"
+    minor = m.group(1)
+    for t in ("bandit", "checkov", "pip-audit", "semgrep"):
+        head = "\n".join(_read(f"docker/scanners/{t}.txt").splitlines()[:2])
+        assert f"--python-version {minor} " in head and "--python-platform linux" in head, (t, head)
+    ci = _read(".github/workflows/ci.yml")
+    assert re.findall(r'python-version: "(3\.\d+)"', ci) == [minor, minor], "ci.yml test job interpreters"
+
+
 def test_kb_sign_lock_is_capped_below_51_and_not_exact():
     spec = [ln for ln in _code_lines(".github/kb-sign-requirements.in") if ln.strip()]
     assert len(spec) == 1 and spec[0].startswith("cryptography")
@@ -665,7 +676,8 @@ def test_native_tool_lock_is_hashed_and_matches_image_lock(tool):
     assert all(h for _, h in native.values())
     assert native[tool][0] == image[tool]
     extra = set(native) - set(image)   # chỉ được thêm gói theo nền tảng (lock universal)
-    assert extra <= {"colorama", "pywin32"}, extra
+    # typing-extensions: the 3.13 image lock omits it, the native floor (3.11/3.12) still needs it (marker < 3.13)
+    assert extra <= {"colorama", "pywin32", "typing-extensions"}, extra
 
 
 def test_sqlmap_and_ci_tool_locks_are_hashed():

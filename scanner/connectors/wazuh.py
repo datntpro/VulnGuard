@@ -15,7 +15,7 @@ from typing import Any, Dict, List, Optional
 
 import httpx
 
-from scanner.connectors.base import BaseConnector, ConnectorError, NormAlert, NormAsset
+from scanner.connectors.base import BaseConnector, ConnectorError, NormAlert, NormAsset, describe_error
 
 _SEV = {"critical": "critical", "high": "high", "medium": "medium", "low": "low",
         "untriaged": "info", "informational": "info"}
@@ -97,7 +97,7 @@ class WazuhConnector(BaseConnector):
             agents = await self._get("/agents?limit=1")
             return {"ok": True, "message": f"Kết nối Wazuh OK ({len(agents)}+ agent)", "detail": ""}
         except Exception as e:
-            return {"ok": False, "message": str(e)[:300], "detail": ""}
+            return {"ok": False, "message": describe_error(e)[:300], "detail": ""}
 
     async def fetch_assets(self) -> List[NormAsset]:
         limit = int(self.config.get("max_agents", 2000) or 2000)

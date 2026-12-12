@@ -13,7 +13,7 @@ import logging
 from defusedxml import DefusedXmlException
 from typing import Any, Dict, List, Tuple
 
-from scanner.connectors.base import BaseConnector, ConnectorError, NormAlert, NormAsset
+from scanner.connectors.base import BaseConnector, ConnectorError, NormAlert, NormAsset, describe_error
 
 
 log = logging.getLogger(__name__)
@@ -132,7 +132,7 @@ class OpenVASConnector(BaseConnector):
             ver = await asyncio.to_thread(self._run, lambda g: g.get_version())
             return {"ok": True, "message": "Kết nối Greenbone/GMP OK", "detail": ""}
         except Exception as e:
-            return {"ok": False, "message": str(e)[:300], "detail": ""}
+            return {"ok": False, "message": describe_error(e)[:300], "detail": ""}
 
     async def fetch_assets(self) -> List[NormAsset]:
         import asyncio

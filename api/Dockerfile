@@ -3,7 +3,7 @@
 # FastAPI + Scanner Tools (Semgrep, Trivy, Checkov, Gitleaks, ...)
 # ─────────────────────────────────────────────
 
-FROM python:3.11-slim
+FROM python:3.13-slim
 
 # Build arg — Docker tự inject: amd64 hoặc arm64
 ARG TARGETARCH

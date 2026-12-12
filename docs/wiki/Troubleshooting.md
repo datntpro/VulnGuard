@@ -103,6 +103,12 @@ Chế độ `--http` bắt buộc `VULNGUARD_MCP_TOKEN` và header `Authorizatio
 
 `.gitignore` hiện **không** bao gồm `storage/secret.key`, `storage/ai_config.json`, `storage/runtime_settings.json`. Đừng `git add` thư mục `storage/`. Nếu lỡ commit: xoay khoá / đổi mật khẩu / thu hồi token liên quan, xoá khỏi lịch sử git, và không dùng lại secret đó. Lưu ý đổi `secret.key` làm mất khả năng giải mã các secret đã lưu (phải nhập lại) và vô hiệu mọi phiên đăng nhập.
 
+## TLS certificate rejected (connectors, SCM, AI endpoints, SMTP)
+
+Since the image moved to Python 3.13, outbound HTTPS with certificate verification on uses strict X.509 checks (`VERIFY_X509_STRICT`, `VERIFY_X509_PARTIAL_CHAIN`). A certificate or private CA that older Python accepted can now be rejected, for example a CA without Authority/Subject Key Identifier or with `basicConstraints` not marked critical. For connectors (Wazuh, FortiNAC, ...) the error then reads "the certificate does not meet strict X.509 rules" and names the OpenSSL reason. SCM, AI endpoints and SMTP get the same stricter check but still show the raw OpenSSL error.
+
+Fix the certificate, not the check: reissue the CA/leaf with `basicConstraints=critical,CA:TRUE`, `subjectKeyIdentifier=hash` and `authorityKeyIdentifier=keyid` (OpenSSL `x509v3_config`). A private CA that is not strict-compliant must be reissued. Connectors trust only the bundled public CA list, so adding custom CA trust for them is not supported yet. VulnGuard has no setting that turns verification off for these clients and none is planned for this error.
+
 ## PDF không xuất được
 
 Chạy `python -m scanner.pdf.selftest` (hoặc `python3 scripts/setup.py --check`): lệnh in từng bước đạt/lỗi và cách sửa. Nguyên nhân thường gặp: wheel `typst` chưa cài (cài lại lockfile: `pip install --require-hashes -r api/requirements.txt`), Windows ARM64 (không có wheel; dùng Python x64 hoặc Docker), hoặc thiếu thư mục font `scanner/assets/fonts` (kiểm tra bản `git pull` đầy đủ). Không cần Chromium/trình duyệt.

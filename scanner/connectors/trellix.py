@@ -15,7 +15,7 @@ from typing import Any, Dict, List, Optional
 
 import httpx
 
-from scanner.connectors.base import BaseConnector, ConnectorError, NormAlert, NormAsset, NormSoftware
+from scanner.connectors.base import BaseConnector, ConnectorError, NormAlert, NormAsset, NormSoftware, describe_error
 
 DEFAULT_IAM = "https://iam.mcafee-cloud.com/iam/v1.1/token"
 DEFAULT_SCOPE = "epo.device.r epo.device.w edr.det.r"
@@ -99,7 +99,7 @@ class TrellixConnector(BaseConnector):
             await self._get_token()
             return {"ok": True, "message": "Lấy token OAuth2 thành công", "detail": ""}
         except Exception as e:
-            return {"ok": False, "message": str(e)[:300], "detail": ""}
+            return {"ok": False, "message": describe_error(e)[:300], "detail": ""}
 
     async def fetch_assets(self) -> List[NormAsset]:
         path = self.config.get("devices_path", "/epo/v2/devices")

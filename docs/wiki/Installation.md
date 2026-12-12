@@ -12,7 +12,7 @@ VulnGuard có 4 cách chạy. Tất cả đều dùng chung mã trong `api/`, `s
 
 ## Yêu cầu
 
-- Python **3.11+** cho Native (`setup.sh` và `setup.ps1` kiểm tra có `python3`/`python`). Docker image dùng `python:3.11-slim`.
+- Python **3.11+** cho Native (`setup.sh` và `setup.ps1` kiểm tra có `python3`/`python`). Docker image dùng `python:3.13-slim`.
 - Hoặc Docker + Docker Compose.
 - Công cụ quét chỉ cần khi quét thật. Chỉ dùng UI / Document Review thì có thể bỏ qua.
 - Windows: `semgrep` không chạy native, installer khuyên dùng Docker/WSL cho SAST Semgrep.

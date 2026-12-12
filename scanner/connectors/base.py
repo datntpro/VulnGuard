@@ -7,6 +7,7 @@ Asset + risk scoring + MCP không cần biết vendor nào.
 
 Hành động (action) như cô lập host là DESTRUCTIVE → luôn qua approval gate ở lớp gọi.
 """
+import ssl
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional
 
@@ -60,6 +61,27 @@ class NormAlert:
 
 class ConnectorError(Exception):
     pass
+
+
+# OpenSSL verify messages produced by the VERIFY_X509_STRICT / PARTIAL_CHAIN defaults of Python 3.13+.
+_STRICT_X509_HINTS = ("key identifier", "basic constraints", "key usage", "not marked critical",
+                      "invalid ca certificate", "ca cert does not include")
+TLS_DOCS = "docs/wiki/Troubleshooting.md (TLS certificate rejected)"
+
+
+def describe_error(exc: BaseException) -> str:
+    """Error text for the UI. A certificate rejected by strict X.509 checks says so and points to the docs.
+    Verification is never relaxed here; the fix is a compliant certificate/CA."""
+    cur, seen = exc, 0
+    while cur is not None and seen < 8:
+        if isinstance(cur, ssl.SSLCertVerificationError) or "CERTIFICATE_VERIFY_FAILED" in str(cur):
+            reason = (getattr(cur, "verify_message", None) or str(cur)).strip()
+            if any(h in reason.lower() for h in _STRICT_X509_HINTS):
+                return (f"TLS certificate rejected: the certificate does not meet strict X.509 rules "
+                        f"({reason}). Reissue the certificate/CA; see {TLS_DOCS}.")
+            return f"TLS certificate verification failed ({reason}). See {TLS_DOCS}."
+        cur, seen = (cur.__cause__ or cur.__context__), seen + 1
+    return str(exc)
 
 
 class BaseConnector:
