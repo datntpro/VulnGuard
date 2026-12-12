@@ -222,9 +222,9 @@ def test_ci_installs_from_lock_and_audits():
     assert "pip-audit" in ci and "api/requirements.txt" in ci
 
 
-def test_dependabot_covers_pip_and_docker():
+def test_dependabot_covers_docker_and_actions():
     d = _read(".github/dependabot.yml")
-    assert "package-ecosystem: pip" in d and "package-ecosystem: docker" in d
+    assert "package-ecosystem: docker" in d and "package-ecosystem: github-actions" in d
 
 
 def test_uvicorn_single_worker_and_forwarded_ips_in_image():
@@ -796,11 +796,22 @@ def test_docs_do_not_suggest_template_self_update():
     assert not [p for p in docs if "-update-templates" in _read(p)]
 
 
-@pytest.mark.parametrize("directory", ["/", "/docker/scanners"])
-def test_dependabot_ignores_upstream_pinned_packages(directory):
+def test_dependabot_has_no_pip_entry_for_relocked_locks():
     yaml = pytest.importorskip("yaml")
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("relock", os.path.join(ROOT, "scripts", "relock.py"))
+    relock = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(relock)
+    # "/" is included: the root .in files include api/ through `-r`.
+    managed = {"/" + os.path.dirname(rel) if os.path.dirname(rel) else "/" for rel, _ in relock.discover()} | {"/"}
     updates = yaml.safe_load(_read(".github/dependabot.yml"))["updates"]
-    entry, = [u for u in updates if u["package-ecosystem"] == "pip" and u["directory"] == directory]
-    # không giới hạn update-types: mọi bản bump các gói này đều có thể không cài được
-    ignored = {i["dependency-name"] for i in entry.get("ignore", []) if "update-types" not in i}
-    assert {"importlib-metadata", "opentelemetry-*", "boto3", "botocore"} <= ignored
+    pip = [u["directory"] for u in updates if u["package-ecosystem"] == "pip"]
+    assert not set(pip) & managed, f"{pip}: pip locks are recompiled by .github/workflows/relock.yml"
+
+
+def test_relock_audit_lists_upstream_pinned_packages():
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("relock_audit", os.path.join(ROOT, "scripts", "relock_audit.py"))
+    audit = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(audit)
+    assert {"importlib-metadata", "opentelemetry-*", "boto3", "botocore"} <= set(audit.IGNORED)

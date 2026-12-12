@@ -1,34 +1,10 @@
-# B-6/L-5: cập nhật dependency có kiểm soát (PR hàng tuần) thay vì ">=" tự trôi phiên bản.
-# Lưu ý: api/requirements.txt là lockfile sinh từ requirements.in (uv pip compile) — khi merge PR
-# dependabot cho .txt, chạy lại lệnh compile ở đầu file để giữ nhất quán với .in.
-# Dependabot cannot write universal locks (platform markers are lost), so api/ and coworker_host/ have no
-# pip entry here: .github/workflows/relock.yml recompiles every lock file weekly.
-# The `ignore` entries for importlib-metadata, opentelemetry-*, boto3 and botocore are packages that
-# checkov/semgrep pin upstream: a bump gives a lock that cannot be installed. relock.yml resolves them
-# within those pins and reports them.
+# Dependency updates. pip locks have no entry here on purpose: .github/workflows/relock.yml recompiles
+# every hash-locked requirement file weekly (Dependabot cannot write universal locks, and its per-package
+# bumps conflict with upstream pins). Packages that checkov/semgrep pin upstream (importlib-metadata,
+# opentelemetry-*, boto3, botocore) are listed in scripts/relock_audit.py::IGNORED, and the httpx
+# minor/major guard is the `<0.30` cap in api/requirements.in. Only docker and GitHub Actions are tracked here.
 version: 2
 updates:
-  - package-ecosystem: pip
-    directory: "/docker/scanners"
-    # Re-check docker/scanners/audit-ignores.toml (and scripts/scanner_reachability) on every
-    # semgrep/checkov bump: CI (audit_scanner_locks.py) fails when an ignore no longer matches the pin.
-    schedule: { interval: weekly }
-    ignore:
-      - dependency-name: "importlib-metadata"
-      - dependency-name: "opentelemetry-*"
-      - dependency-name: "boto3"
-      - dependency-name: "botocore"
-  - package-ecosystem: pip
-    directory: "/"
-    schedule: { interval: weekly }
-    ignore:
-      # scanner/pentest/netpin.py uses private httpx internals: minor/major bumps are done by hand.
-      - dependency-name: httpx
-        update-types: ["version-update:semver-minor", "version-update:semver-major"]
-      - dependency-name: "importlib-metadata"
-      - dependency-name: "opentelemetry-*"
-      - dependency-name: "boto3"
-      - dependency-name: "botocore"
   - package-ecosystem: docker
     directory: "/api"
     schedule: { interval: weekly }

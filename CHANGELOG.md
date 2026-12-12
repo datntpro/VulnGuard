@@ -18,7 +18,7 @@
 
 ### Supply chain — scheduled relock
 - A new `Relock` workflow (weekly and manual) recompiles every hash-locked requirement file with `--upgrade`, adds a pip-audit report and keeps one pull request open from `deps/relock`. Nothing is merged automatically.
-- Dependabot no longer opens pip pull requests for `api/` and `coworker_host/`: it cannot write universal locks.
+- Dependabot no longer opens pip pull requests at all (it cannot write universal locks); `Relock` owns every pip lock. Dependabot keeps docker and GitHub Actions. `scripts/tool-requirements-sqlmap.txt` stays a by-hand bump.
 - Repository setup: enable "Allow GitHub Actions to create and approve pull requests". Pull requests opened by the workflow get the CI run only; close and reopen one to run the other checks.
 
 ### Security — OOB collector hardening (#214)

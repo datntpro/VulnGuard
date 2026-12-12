@@ -137,7 +137,7 @@ docker compose -f docker-compose.yml -f docker-compose.local-images.yml up -d
 - Lock native `scripts/tool-requirements-<tool>.txt` bám theo lock của image. Sau khi đổi `docker/scanners/<tool>.txt`, chạy từ thư mục gốc repo:
   `uv pip compile --universal --python-version 3.11 --generate-hashes -c docker/scanners/<tool>.txt docker/scanners/<tool>.in -o scripts/tool-requirements-<tool>.txt`.
 - Chỉ truyền cho `uv pip compile` đường dẫn **tương đối** trong repo (`.in`, `-c`, `-o`): uv ghi nguyên đường dẫn vào comment của lockfile, nên file tạm bên ngoài repo sẽ lộ đường dẫn máy bạn.
-- `.github/dependabot.yml` mở PR hàng tuần cho pip/docker/actions. Dependabot không sinh được lock `--universal` nên không theo dõi `api/` và `coworker_host/`: workflow `Relock` (hàng tuần hoặc chạy tay) compile lại mọi lock và mở một PR từ nhánh `deps/relock` (đóng rồi mở lại PR đó để chạy đủ các check). Muốn nâng một gói ngoài lịch: chạy lệnh ở đầu file, thêm `-P <gói>==<bản>`. Với PR đổi `.txt` khác, chạy lại lệnh compile để đồng bộ với `.in`.
+- `.github/dependabot.yml` chỉ mở PR hàng tuần cho docker và GitHub Actions. Mọi lock pip (trừ lock sqlmap, nâng bằng tay) do workflow `Relock` xử lý vì Dependabot không sinh được lock `--universal`: workflow `Relock` (hàng tuần hoặc chạy tay) compile lại mọi lock và mở một PR từ nhánh `deps/relock` (đóng rồi mở lại PR đó để chạy đủ các check). Muốn nâng một gói ngoài lịch: chạy lệnh ở đầu file, thêm `-P <gói>==<bản>`. Nếu có PR đổi `.txt` từ nơi khác, chạy lại lệnh compile để đồng bộ với `.in`.
 - `FORWARDED_ALLOW_IPS` (mặc định `127.0.0.1`): chỉ tin `X-Forwarded-For` từ các IP này. Đặt IP reverse proxy nếu có.
 
 Khi tạo scan trong Docker, `scan_path` là đường dẫn **trong container** (ví dụ `/workspace/my-app`).
