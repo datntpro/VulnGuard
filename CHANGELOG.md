@@ -20,6 +20,11 @@
 ### Connectors — sync no longer sticks at `running`
 - Any failure in a connector sync now ends with status `error` and a readable message (the session is rolled back first), also on cancellation. Rows left at `running` by a restart are reset to `error` at start-up. Records with no hostname, IP or MAC are skipped and counted instead of creating `unknown:` assets, and a record that fails to save no longer aborts the batch: work is committed in batches of 200 and a failing batch is replayed record by record (at most 20 errors are listed in the message).
 
+### Security — asset inventory RBAC, audit events, input limits
+- **Behaviour change:** deleting an asset (`DELETE /api/assets/{id}`) and recomputing the whole inventory (`POST /api/assets/recompute`) are now ADMIN-only. ANALYST gets 403, and both calls are blocked while `AUTH_ENABLED=false` (same rule as the other admin paths). ANALYST can still edit criticality, exposure, owner and tags. The web UI hides the delete and recompute buttons for non-admins.
+- `PATCH`, `DELETE` and `recompute` on assets write one audit line each on `vulnguard.audit.assets` (actor, asset, changed fields; values quoted and truncated, so they cannot inject log lines). The audit helper moved to `api/services/audit_log.py`; PDF export audit output is unchanged.
+- Asset `owner` (max 200 chars) and `tags` (max 50, each max 64 chars) are validated on PATCH (422 on violation, control characters rejected, tags de-duplicated case-insensitively). Connector-supplied owner/tags are cleaned and truncated instead of rejected.
+
 ### Tests — asset inventory harness
 - Shared test harness (`tests/_inventory.py`), vendor fixtures under `tests/fixtures/inventory/` and strict-xfail characterization tests for the known inventory bugs (sync stuck at `running`, vulnerability data stored as alerts, IP-only merges, overwritten user fields, asset RBAC). Test-only change.
 

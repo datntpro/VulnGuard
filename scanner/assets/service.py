@@ -8,6 +8,7 @@ import ipaddress
 import logging
 import math
 import re
+import unicodedata
 from datetime import datetime
 from typing import Dict, List, Optional
 
@@ -23,6 +24,11 @@ from scanner.assets.scoring import asset_risk, band, score_vuln_row
 from scanner.intel.feeds import epss_for, is_kev
 
 logger = logging.getLogger(__name__)
+
+OWNER_MAX = 200   # khớp Asset.owner String(200)
+TAG_MAX = 64
+TAGS_MAX = 50
+_CONTROL_RE = re.compile(r"[\x00-\x1f\x7f-\x9f]")
 
 
 MAX_HOSTNAME_LEN = 253
@@ -97,6 +103,37 @@ def has_identity(norm: Dict) -> bool:
     """True when the observation carries at least one usable key (hostname, ip or mac)."""
     mac, host, ip, _ = _keys(norm)
     return bool(mac or host or ip)
+
+
+def _bad_char(ch: str) -> bool:
+    """C0/C1 controls plus Unicode format/line/paragraph separators (bidi overrides, U+2028/2029...)."""
+    return bool(_CONTROL_RE.match(ch)) or unicodedata.category(ch) in ("Cf", "Zl", "Zp")
+
+
+def has_bad_chars(v: str) -> bool:
+    return any(_bad_char(c) for c in v)
+
+
+def _clean(v) -> str:
+    return "".join(" " if _bad_char(c) else c for c in str(v)).strip()
+
+
+def cap_owner(v) -> Optional[str]:
+    """Connector-supplied owner: replace control chars, trim, truncate (never reject — a sync must not fail)."""
+    s = _clean(v)[:OWNER_MAX].strip()
+    return s or None
+
+
+def cap_tags(existing, incoming=()) -> List[str]:
+    """Clean tags: replace bad chars, truncate each to 64, drop empties, dedupe case-insensitively,
+    at most 50. ``existing`` (user/earlier) tags are kept first, so the cap drops incoming tags, not user tags."""
+    seen, out = set(), []
+    for t in list(existing or []) + list(incoming or []):
+        t = _clean(t)[:TAG_MAX].strip()
+        if t and t.lower() not in seen:
+            seen.add(t.lower())
+            out.append(t)
+    return sorted(out[:TAGS_MAX])
 
 
 def compute_dedup_key(mac: Optional[str], hostname: Optional[str], ip: Optional[str]) -> str:
@@ -206,9 +243,13 @@ def upsert_asset(db: Session, norm: Dict, source: str) -> Asset:
     locked = set(asset.user_set_fields or [])
     # Merge — chỉ ghi đè khi có giá trị mới (không xoá dữ liệu cũ bằng None)
     for f in ("hostname", "ip", "mac", "os", "os_version", "vlan", "switch_port", "nac_status",
-              "edr_health", "owner"):
+              "edr_health"):
         if norm.get(f) and f not in locked:
             setattr(asset, f, norm[f])
+    if norm.get("owner") and "owner" not in locked:
+        owner = cap_owner(norm["owner"])
+        if owner:
+            asset.owner = owner
     if norm.get("asset_type"):
         asset.asset_type = _enum_val(AssetType, norm["asset_type"], AssetType.UNKNOWN)
     if norm.get("criticality") and "criticality" not in locked:
@@ -218,7 +259,7 @@ def upsert_asset(db: Session, norm: Dict, source: str) -> Asset:
     if "edr_agent_present" in norm and norm["edr_agent_present"] is not None:
         asset.edr_agent_present = bool(norm["edr_agent_present"])
     if norm.get("tags") and "tags" not in locked:
-        asset.tags = sorted(set((asset.tags or []) + list(norm["tags"])))
+        asset.tags = cap_tags(asset.tags or [], norm["tags"])
     asset.hostname_short = short_name(norm_host(asset.hostname)) if asset.hostname else None
     asset.sources = sorted(set((asset.sources or []) + [source]))
     asset.last_seen = datetime.utcnow()

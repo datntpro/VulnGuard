@@ -718,7 +718,7 @@
       <div class="flex" style="flex-wrap:wrap;">
         <span id="intel-chip" class="chip" title="Trạng thái feed threat intel"><span class="vg-skeleton" style="width:150px;height:14px;display:inline-block;border-radius:4px;"></span></span>
         <button class="btn btn-ghost btn-sm" id="intel-refresh-btn" onclick="refreshIntel()">↻ Cập nhật feed</button>
-        <button class="btn btn-ghost btn-sm" onclick="recomputeAssets()">🧮 Tính lại điểm</button>
+        <button class="btn btn-ghost btn-sm" id="assets-recompute-btn" onclick="recomputeAssets()" style="display:none">🧮 Tính lại điểm</button>
       </div>
     </div>
     <div class="notice" style="margin-bottom:16px;">
@@ -6319,6 +6319,8 @@ function riskScoreCell(score, band) {
 
 async function loadAssets() {
   loadIntelStatus();
+  const rb = document.getElementById('assets-recompute-btn');   // chỉ ADMIN (server cưỡng chế; auth tắt → bị khoá)
+  if (rb) rb.style.display = isSignedInAdmin() ? '' : 'none';
   const minRisk = document.getElementById('asset-minrisk').value;
   const source = document.getElementById('asset-source').value;
   const sort = document.getElementById('asset-sort').value;
@@ -6449,7 +6451,7 @@ function renderAssetDrawer(a) {
     <div class="form-group"><label>Tags (phân cách bởi dấu phẩy)${lockBadge(a, 'tags')}</label><input id="ad-tags" value="${escHtml((a.tags || []).join(', '))}" placeholder="pci, db, prod"></div>
     <div class="flex">
       <button class="btn btn-primary btn-sm" onclick="saveAssetEdit()">💾 Lưu & tính lại</button>
-      <button class="btn btn-danger btn-sm" onclick="deleteAsset('${jsStr(a.id)}')">🗑️ Xoá asset</button>
+      ${isSignedInAdmin() ? `<button class="btn btn-danger btn-sm" onclick="deleteAsset('${jsStr(a.id)}')">🗑️ Xoá asset</button>` : ''}
     </div>
 
     <!-- Risk breakdown -->

@@ -27,6 +27,7 @@ from urllib.parse import quote
 from fastapi import HTTPException, Request
 from fastapi.responses import JSONResponse, Response
 
+from api.services.audit_log import configure_audit_logging
 from scanner.pdf import report_registry
 from scanner.pdf.errors import PdfBusy, PdfEngineError
 
@@ -151,23 +152,6 @@ def rate_limit(user_key: str, per_min: Optional[int] = None) -> None:
         if len(_HITS) > 2000:
             for k in [k for k, v in _HITS.items() if not v or now - v[-1] > 60]:
                 _HITS.pop(k, None)
-
-
-def configure_audit_logging() -> logging.Logger:
-    """Make ``vulnguard.audit`` emit INFO regardless of root/uvicorn logging config (idempotent).
-
-    Uvicorn only configures its own loggers, so without this the INFO lines are dropped by the
-    root WARNING default. Lines go to stderr (same stream uvicorn/app logs use).
-    """
-    lg = logging.getLogger("vulnguard.audit")
-    lg.setLevel(logging.INFO)
-    if not any(getattr(h, "_vg_audit", False) for h in lg.handlers):
-        h = logging.StreamHandler()
-        h.setLevel(logging.INFO)
-        h.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(name)s %(message)s"))
-        h._vg_audit = True  # type: ignore[attr-defined]
-        lg.addHandler(h)
-    return lg
 
 
 configure_audit_logging()

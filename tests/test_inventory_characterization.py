@@ -98,7 +98,6 @@ def test_user_set_criticality_survives_resync():
         db.close()
 
 
-@_bug("B5", "PR-7")
 def test_analyst_cannot_delete_asset():
     from api.asset_models import Asset as A
     from api.auth_models import UserRole
