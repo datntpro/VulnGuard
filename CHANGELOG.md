@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+### Path checks: per-user queue cap (#246)
+- One user can have at most 2 directory checks running or waiting (`PATH_CHECK_MAX_QUEUED_PER_USER`); more get HTTP 429 with `Retry-After`. All users together are capped at 32 (`PATH_CHECK_MAX_QUEUED_TOTAL`, HTTP 503). A slot is freed when the walk ends, not when the client disconnects.
+
 ### Path policy: configurable walk bounds (#246)
 - The directory check for path scans now reads `PATH_CHECK_MAX_DIRS` (default 100000) and `PATH_CHECK_MAX_SECONDS` (default 5) so slow mounts (Docker Desktop, WSL2 `/mnt/c`) can raise them. Out-of-range values stop start-up. A walk that reaches a bound is still refused, and the message now points to these settings.
 
