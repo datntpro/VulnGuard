@@ -59,9 +59,9 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
-      contents: write
-      pull-requests: write
-      actions: write
+      contents: write        # push the deps/relock branch
+      pull-requests: write   # open or update the pull request
+      actions: write         # dispatch ci.yml: events made with GITHUB_TOKEN do not start pull_request runs
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
@@ -117,6 +117,27 @@ jobs:
               exit 1
             fi
           done
+
+          # A new package name is the one change the line allowlist cannot judge (the patch comes from the job
+          # that ran package code): list them in the pull request body for the reviewer. Plain text tools only.
+          names='s/^([A-Za-z0-9][A-Za-z0-9._-]*)(\[[^]]*\])?==([^[:space:];\\]+).*/\1==\3/p'
+          added="$RUNNER_TEMP/relock/new-packages.txt"
+          : > "$added"
+          git diff --cached --no-renames --name-only | while IFS= read -r file; do
+            git show "HEAD:$file" | sed -nE "$names" | sed 's/==.*//' | sort -u > "$RUNNER_TEMP/relock/old-names.txt"
+            git show ":$file" | sed -nE "$names" | sort -u > "$RUNNER_TEMP/relock/new-pins.txt"
+            sed 's/==.*//' "$RUNNER_TEMP/relock/new-pins.txt" | comm -13 "$RUNNER_TEMP/relock/old-names.txt" - | sort -u \
+              > "$RUNNER_TEMP/relock/new-names.txt"
+            grep -F -f "$RUNNER_TEMP/relock/new-names.txt" "$RUNNER_TEMP/relock/new-pins.txt" 2>/dev/null \
+              | grep -E '^[^=]+==' | sed "s|^|$file: |" >> "$added" || true
+          done
+          {
+            cat "$body"
+            printf '\n### New packages (review before merge)\n\n```\n'
+            if [ -s "$added" ]; then cat "$added"; else echo none; fi
+            printf '```\n'
+          } > "$RUNNER_TEMP/relock/body-final.md"
+          body="$RUNNER_TEMP/relock/body-final.md"
 
           git -c user.name='github-actions[bot]' \
               -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
