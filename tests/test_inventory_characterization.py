@@ -14,11 +14,10 @@ from scanner.connectors.base import NormAlert, NormAsset
 from tests._inventory import run_async, FakeConnector, fresh_db, load_fixture, make_config, run_sync_with
 
 
-def _bug(label, fixed_by):
+def _bug(label, fixed_by):  # noqa: used by the remaining markers
     return pytest.mark.xfail(strict=True, reason=f"{label}: fixed by {fixed_by}")
 
 
-@_bug("B1", "PR-1")
 def test_sync_status_never_stays_running_after_exception(monkeypatch):
     import api.routes.connectors as routes
     from scanner.connectors import sync
@@ -34,7 +33,6 @@ def test_sync_status_never_stays_running_after_exception(monkeypatch):
         assert db.get(type(cfg), cid).last_sync_status in ("ok", "error")
 
 
-@_bug("B1", "PR-1")
 def test_records_without_host_key_are_skipped(monkeypatch):
     with fresh_db() as db:
         fake = FakeConnector(alerts=[NormAlert(external_id="1", title="no host")])

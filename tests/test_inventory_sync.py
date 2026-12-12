@@ -1,0 +1,137 @@
+"""Sync robustness: a sync never sticks at 'running'; records without identity are skipped; one bad record
+does not poison the batch."""
+import asyncio
+
+import pytest
+
+from api.asset_models import Asset
+from api.connector_models import ConnectorConfig
+from scanner.assets import service
+from scanner.connectors import sync
+from scanner.connectors.base import NormAlert, NormAsset
+from tests._inventory import FakeConnector, fresh_db, load_fixture, make_config, run_sync_with
+
+
+def _sync_bg_with(db, monkeypatch, fake=None, run_sync=None):
+    import api.routes.connectors as routes
+    cfg = make_config(db)
+    cid = cfg.id
+    if fake is not None:
+        monkeypatch.setattr(sync, "connector_from_config", lambda _c: fake)
+    if run_sync is not None:
+        monkeypatch.setattr(sync, "run_sync", run_sync)
+    monkeypatch.setattr(routes, "SessionLocal", db.session_factory)
+    routes._running.add(cid)
+    return routes, cid
+
+
+def _status(db, cid):
+    db.expire_all()
+    c = db.get(ConnectorConfig, cid)
+    return c.last_sync_status, c.last_sync_message
+
+
+def test_exception_in_fetch_ends_in_error_status(monkeypatch):
+    with fresh_db() as db:
+        routes, cid = _sync_bg_with(db, monkeypatch, fake=FakeConnector(raises=RuntimeError("boom")))
+        asyncio.run(routes._sync_bg(cid))
+        status, msg = _status(db, cid)
+        assert status == "error" and "boom" in msg
+        assert cid not in routes._running
+
+
+def test_failed_flush_then_exception_is_recorded(monkeypatch):
+    """The session is in a failed state when run_sync raises: _sync_bg must roll back before re-querying."""
+    with fresh_db() as db:
+        async def bad_sync(session, cfg):
+            session.add(Asset(dedup_key="host:dup"))
+            session.add(Asset(dedup_key="host:dup"))
+            session.flush()          # IntegrityError, session now needs rollback
+        routes, cid = _sync_bg_with(db, monkeypatch, run_sync=bad_sync)
+        asyncio.run(routes._sync_bg(cid))
+        assert _status(db, cid)[0] == "error"
+
+
+def test_cancelled_sync_ends_in_error_status(monkeypatch):
+    with fresh_db() as db:
+        async def cancelled(session, cfg):
+            raise asyncio.CancelledError()
+        routes, cid = _sync_bg_with(db, monkeypatch, run_sync=cancelled)
+        with pytest.raises(asyncio.CancelledError):
+            asyncio.run(routes._sync_bg(cid))
+        status, msg = _status(db, cid)
+        assert status == "error" and "interrupted" in msg
+
+
+def test_boot_resets_stuck_running_rows(monkeypatch):
+    import api.database
+    import api.main
+    with fresh_db() as db:
+        cfg = make_config(db)
+        cfg.last_sync_status = "running"
+        ok = make_config(db, name="fine")
+        ok.last_sync_status = "ok"
+        db.commit()
+        monkeypatch.setattr(api.database, "SessionLocal", db.session_factory)
+        api.main._cleanup_stale_connector_syncs()
+        assert _status(db, cfg.id)[0] == "error"
+        assert _status(db, ok.id)[0] == "ok"
+
+
+def test_records_without_identity_are_skipped_and_counted(monkeypatch):
+    with fresh_db() as db:
+        fake = FakeConnector(
+            assets=[NormAsset(hostname="  ", ip=""), NormAsset(hostname="h1")],
+            alerts=[NormAlert(external_id="1", title="no host"), NormAlert(external_id="2", hostname="h1")])
+        cfg = run_sync_with(db, "TRELLIX_XDR", fake, monkeypatch)
+        assert cfg.last_sync_status == "ok"
+        assert cfg.last_sync_stats["skipped_no_key"] == 2
+        assert "skipped 2" in cfg.last_sync_message
+        assert [a.dedup_key for a in db.query(Asset).all()] == ["host:h1"]
+
+
+def test_legacy_tenable_workbench_records_are_skipped(monkeypatch):
+    from scanner.connectors.tenable import parse_vuln
+    legacy = load_fixture("tenable_workbench_vulns_legacy.json")["vulnerabilities"]
+    with fresh_db() as db:
+        fake = FakeConnector(alerts=[parse_vuln(v) for v in legacy])
+        cfg = run_sync_with(db, "TENABLE_IO", fake, monkeypatch)
+        assert cfg.last_sync_status == "ok"
+        assert db.query(Asset).count() == 0
+        assert cfg.last_sync_stats["skipped_no_key"] == len(legacy)
+
+
+def test_one_bad_record_does_not_poison_the_batch(monkeypatch):
+    """Two assets forced onto the same dedup key: the second hits UNIQUE, the others still commit."""
+    monkeypatch.setattr(service, "_find_existing", lambda *a, **k: None)
+    monkeypatch.setattr(service, "compute_dedup_key", lambda m, h, i: "host:" + (h or "x"))
+    with fresh_db() as db:
+        fake = FakeConnector(assets=[NormAsset(hostname="a"), NormAsset(hostname="a"), NormAsset(hostname="b")])
+        cfg = run_sync_with(db, "FORTINAC", fake, monkeypatch)
+        assert sorted(a.dedup_key for a in db.query(Asset).all()) == ["host:a", "host:b"]
+        assert cfg.last_sync_status == "ok"
+        assert cfg.last_sync_stats["errors_total"] == 1 and cfg.last_sync_stats["assets"] == 2
+        assert "1 errors" in cfg.last_sync_message
+
+
+def test_error_list_is_capped(monkeypatch):
+    monkeypatch.setattr(service, "_find_existing", lambda *a, **k: None)
+    monkeypatch.setattr(service, "compute_dedup_key", lambda m, h, i: "host:same")
+    with fresh_db() as db:
+        fake = FakeConnector(assets=[NormAsset(hostname=f"n{i}") for i in range(60)])
+        stats = asyncio.run(_run(db, fake, monkeypatch))
+        assert stats["errors_total"] == 59 and len(stats["errors"]) == 20
+
+
+async def _run(db, fake, monkeypatch):
+    cfg = make_config(db, "FORTINAC")
+    monkeypatch.setattr(sync, "connector_from_config", lambda _c: fake)
+    return await sync.run_sync(db, cfg)
+
+
+def test_all_records_failing_gives_error_status(monkeypatch):
+    monkeypatch.setattr(service, "upsert_asset", lambda *a, **k: (_ for _ in ()).throw(RuntimeError("x")))
+    monkeypatch.setattr(sync, "upsert_asset", service.upsert_asset)
+    with fresh_db() as db:
+        cfg = run_sync_with(db, "FORTINAC", FakeConnector(assets=[NormAsset(hostname="a")]), monkeypatch)
+        assert cfg.last_sync_status == "error"
