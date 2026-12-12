@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+### Tests — inventory end-to-end
+- `tests/test_inventory_e2e.py`: five vendor fixtures synced into one inventory (merged FQDN/short names, separate DHCP hosts, closed vs open vulnerabilities, alerts only from the EDR connector, user-set fields kept across a second full sync) and a pre-fix database (schema fixture from `c819287`) booted twice through the real start-up. Test-only change.
+
 ### Inventory — user-edited asset fields are kept (m0017)
 - Once a user edits an asset's criticality, exposure, owner or tags, connector syncs no longer overwrite that field (new column `assets.user_set_fields`, migration `m0017`). `PATCH /api/assets/{id}` accepts `release_fields` to hand a field back to the connectors, and the asset drawer marks locked fields ("đặt thủ công") with a link to release them; the drawer now sends only the fields that changed. Existing assets start with nothing locked.
 
