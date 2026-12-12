@@ -152,3 +152,42 @@ def test_m0014_applies_twice_on_a_pre_fix_table(tmp_path):
         cols = {r[1] for r in c.execute(text("PRAGMA table_info(asset_vulns)"))}
         assert {"external_id", "first_seen", "last_seen", "closed_at"} <= cols
         assert [r[0] for r in c.execute(text("SELECT status FROM asset_vulns ORDER BY id"))] == ["OPEN", "CLOSED"]
+
+
+def test_finding_with_only_invalid_ids_does_not_create_an_asset(monkeypatch):
+    with fresh_db() as db:
+        cfg = run_sync_with(db, "QUALYS_VMDR", FakeConnector(
+            vulns=[NormVuln(hostname="h-alljunk", cves=["junk", "<script>"], cvss=5.0)], emits_alerts=False),
+            monkeypatch)
+        assert db.query(Asset).count() == 0
+        assert cfg.last_sync_stats["vulns_rejected"] == 2 and "2 ids rejected" in cfg.last_sync_message
+
+
+def test_non_string_title_and_bool_cvss_and_future_timestamp():
+    from datetime import datetime, timedelta
+    with fresh_db() as db:
+        a = _asset(db)
+        v = upsert_vuln(db, a, "CVE-2021-5555", True, {"x": 1}, "t", seen_at=datetime.utcnow() + timedelta(days=9999))
+        assert v.cvss_score is None and v.title == "{'x': 1}"
+        assert v.first_seen <= datetime.utcnow() and v.last_seen <= datetime.utcnow()
+        w = upsert_vuln(db, a, "CVE-2021-5556", 5, 123, "t")
+        assert w.title == "123"
+
+
+def test_m0014_uppercases_legacy_status(tmp_path):
+    from sqlalchemy import create_engine, text
+    from api.pentest_migrations import m0014_asset_vuln_fields as m
+    eng = create_engine(f"sqlite:///{tmp_path}/l.db")
+    with eng.begin() as c:
+        c.execute(text("CREATE TABLE asset_vulns (id VARCHAR PRIMARY KEY, asset_id VARCHAR, cve VARCHAR(50), "
+                       "status VARCHAR(20))"))
+        c.execute(text("INSERT INTO asset_vulns VALUES ('1','a','CVE-2021-1','open'),('2','a','CVE-2021-2',' Closed ')"))
+    for _ in range(2):
+        for ddl in m.DDL:
+            try:
+                with eng.begin() as c:
+                    c.execute(text(ddl))
+            except Exception as e:
+                assert "duplicate column" in str(e).lower()
+    with eng.connect() as c:
+        assert [r[0] for r in c.execute(text("SELECT status FROM asset_vulns ORDER BY id"))] == ["OPEN", "CLOSED"]

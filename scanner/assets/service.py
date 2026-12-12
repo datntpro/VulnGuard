@@ -160,6 +160,8 @@ def valid_vuln_id(vuln_id) -> Optional[str]:
 
 
 def _clean_cvss(cvss) -> Optional[float]:
+    if isinstance(cvss, bool):
+        return None
     try:
         f = float(cvss)
     except (TypeError, ValueError):
@@ -181,7 +183,9 @@ def upsert_vuln(db: Session, asset: Asset, cve: str, cvss: Optional[float], titl
     if vid is None:
         raise ValueError("invalid vulnerability id")
     status = norm_status(status)
-    now = seen_at or datetime.utcnow()
+    now = datetime.utcnow()
+    if seen_at is not None and seen_at <= now:       # a vendor timestamp in the future is not trusted
+        now = seen_at
     v = db.query(AssetVuln).filter(AssetVuln.asset_id == asset.id, AssetVuln.cve == vid).first()
     if v is None:
         v = AssetVuln(asset_id=asset.id, cve=vid, status=VULN_OPEN, first_seen=now)
@@ -192,7 +196,7 @@ def upsert_vuln(db: Session, asset: Asset, cve: str, cvss: Optional[float], titl
     clean = _clean_cvss(cvss)
     if clean is not None:
         v.cvss_score = clean
-    v.title = (title or v.title or vid)[:500]
+    v.title = (str(title) if title else (v.title or vid))[:500]
     v.source = source
     v.severity = sev or v.severity
     if external_id:
