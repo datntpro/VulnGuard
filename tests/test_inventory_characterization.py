@@ -73,7 +73,6 @@ def test_short_name_and_fqdn_are_one_asset():
         assert db.query(Asset).count() == 1
 
 
-@_bug("B4", "PR-6")
 def test_user_set_criticality_survives_resync():
     from api.asset_models import Criticality
     from tests._authutil import bearer, login, make_user, new_client

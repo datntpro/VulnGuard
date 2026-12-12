@@ -6302,6 +6302,7 @@ async function bindTrafficToFinding(trafficId) {
 let assetsCache = [];
 let assetSourcesSeen = new Set();
 let assetEditId = null;
+let assetEditOrig = null;
 
 const RISK_BAND_LABEL = { CRITICAL: 'Nguy hiểm', HIGH: 'Cao', MEDIUM: 'Trung bình', LOW: 'Thấp', INFO: 'Thông tin' };
 const CRITICALITY_LABEL = { CRITICAL: 'Rất quan trọng', HIGH: 'Quan trọng', MEDIUM: 'Trung bình', LOW: 'Thấp' };
@@ -6410,6 +6411,7 @@ function closeAssetDrawer() {
 }
 
 function renderAssetDrawer(a) {
+  assetEditOrig = a;
   document.getElementById('asset-drawer-band').innerHTML = riskScoreCell(a.risk_score, a.risk_band);
   document.getElementById('asset-drawer-host').textContent = a.hostname || a.ip || 'Asset';
   document.getElementById('asset-drawer-ip').textContent = [a.ip, a.mac].filter(Boolean).join('  ·  ');
@@ -6438,13 +6440,13 @@ function renderAssetDrawer(a) {
     <div class="separator"></div>
     <label>Thuộc tính (sửa → tính lại điểm)</label>
     <div class="grid2" style="gap:10px;margin-top:8px;">
-      <div class="form-group" style="margin:0;"><label>Độ quan trọng</label>
+      <div class="form-group" style="margin:0;"><label>Độ quan trọng${lockBadge(a, 'criticality')}</label>
         <select id="ad-criticality">${['CRITICAL', 'HIGH', 'MEDIUM', 'LOW'].map(v => `<option value="${v}" ${a.criticality === v ? 'selected' : ''}>${CRITICALITY_LABEL[v]}</option>`).join('')}</select></div>
-      <div class="form-group" style="margin:0;"><label>Mức phơi bày</label>
+      <div class="form-group" style="margin:0;"><label>Mức phơi bày${lockBadge(a, 'exposure')}</label>
         <select id="ad-exposure">${['INTERNET', 'INTERNAL', 'ISOLATED', 'UNKNOWN'].map(v => `<option value="${v}" ${a.exposure === v ? 'selected' : ''}>${EXPOSURE_LABEL[v]}</option>`).join('')}</select></div>
     </div>
-    <div class="form-group" style="margin-top:10px;"><label>Chủ sở hữu</label><input id="ad-owner" value="${escHtml(a.owner || '')}" placeholder="VD: team-hạ-tầng"></div>
-    <div class="form-group"><label>Tags (phân cách bởi dấu phẩy)</label><input id="ad-tags" value="${escHtml((a.tags || []).join(', '))}" placeholder="pci, db, prod"></div>
+    <div class="form-group" style="margin-top:10px;"><label>Chủ sở hữu${lockBadge(a, 'owner')}</label><input id="ad-owner" value="${escHtml(a.owner || '')}" placeholder="VD: team-hạ-tầng"></div>
+    <div class="form-group"><label>Tags (phân cách bởi dấu phẩy)${lockBadge(a, 'tags')}</label><input id="ad-tags" value="${escHtml((a.tags || []).join(', '))}" placeholder="pci, db, prod"></div>
     <div class="flex">
       <button class="btn btn-primary btn-sm" onclick="saveAssetEdit()">💾 Lưu & tính lại</button>
       <button class="btn btn-danger btn-sm" onclick="deleteAsset('${jsStr(a.id)}')">🗑️ Xoá asset</button>
@@ -6506,15 +6508,38 @@ function renderAssetDrawer(a) {
   `;
 }
 
+// A field edited by hand is locked against connector overwrites; the badge offers to hand it back.
+function lockBadge(a, f) {
+  if (!(a.user_set_fields || []).includes(f)) return '';
+  return ` <span class="badge badge-info" title="Connector không ghi đè trường này">đặt thủ công</span>` +
+    ` <a href="#" onclick="releaseAssetField('${f}');return false;" class="text-sm">Dùng giá trị từ connector</a>`;
+}
+async function releaseAssetField(f) {
+  if (!assetEditId) return;
+  try {
+    const a = await api('/api/assets/' + assetEditId, { method: 'PATCH', body: { release_fields: [f] } });
+    toast('Trường sẽ được connector cập nhật ở lần đồng bộ sau', 'success');
+    renderAssetDrawer(a);
+  } catch (e) { toast('Lỗi: ' + e.message, 'error'); }
+}
 async function saveAssetEdit() {
   if (!assetEditId) return;
   const tags = document.getElementById('ad-tags').value.split(',').map(t => t.trim()).filter(Boolean);
-  const body = {
+  const cur = {
     criticality: document.getElementById('ad-criticality').value,
     exposure: document.getElementById('ad-exposure').value,
     owner: document.getElementById('ad-owner').value.trim(),
     tags,
   };
+  // send only what the user changed, so untouched fields stay under connector control
+  const o = assetEditOrig || {};
+  const body = {};
+  for (const k of Object.keys(cur)) {
+    const before = k === 'tags' ? JSON.stringify([...(o.tags || [])].sort()) : (o[k] || '');
+    const now = k === 'tags' ? JSON.stringify([...cur.tags].sort()) : cur[k];
+    if (before !== now) body[k] = cur[k];
+  }
+  if (!Object.keys(body).length) { toast('Không có thay đổi', 'info'); return; }
   try {
     const a = await api('/api/assets/' + assetEditId, { method: 'PATCH', body });
     toast('Đã lưu — điểm rủi ro đã tính lại', 'success');
