@@ -11,10 +11,10 @@ import pytest
 from api.asset_models import Asset
 from scanner.assets.service import upsert_asset
 from scanner.connectors.base import NormAlert, NormAsset
-from tests._inventory import run_async, run_async, FakeConnector, fresh_db, load_fixture, make_config, run_sync_with
+from tests._inventory import FakeConnector, fresh_db, load_fixture, make_config, run_async, run_sync_with
 
 
-def _bug(label, fixed_by):  # noqa: used by the remaining markers
+def _bug(label, fixed_by):
     return pytest.mark.xfail(strict=True, reason=f"{label}: fixed by {fixed_by}")
 
 

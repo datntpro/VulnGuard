@@ -148,6 +148,7 @@ if not _os.environ.get('VULNGUARD_DEMO'):
 def _cleanup_stale_connector_syncs():
     """Connector syncs left at 'running' by a restart or crash become 'error' (the UI polls while any is running)."""
     import logging
+    from datetime import datetime
     from api.connector_models import ConnectorConfig
     from api.database import SessionLocal
 
@@ -157,6 +158,7 @@ def _cleanup_stale_connector_syncs():
         for c in stale:
             c.last_sync_status = "error"
             c.last_sync_message = "Sync interrupted by restart"
+            c.last_sync_at = datetime.utcnow()
         if stale:
             logging.getLogger(__name__).warning("[Startup] reset %d connector sync(s) stuck at running", len(stale))
             db.commit()

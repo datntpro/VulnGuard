@@ -15,7 +15,7 @@ from api.connector_models import ConnectorConfig
 from scanner.assets.service import (
     has_identity, recompute_asset_risk, replace_software, upsert_alert, upsert_asset,
 )
-from scanner.connectors.base import NormAlert, NormAsset, describe_error
+from scanner.connectors.base import NormAlert, NormAsset, brief_error
 from scanner.connectors.registry import build_connector
 
 logger = logging.getLogger(__name__)
@@ -72,7 +72,7 @@ def _apply_in_batches(db: Session, records: List, fn: Callable, stats: Dict, tou
                 _commit_results([fn(rec)])
             except Exception as e:
                 db.rollback()
-                _add_error(stats, f"{label}: {describe_error(e)}")
+                _add_error(stats, f"{label}: {brief_error(e)}")
 
 
 async def run_sync(db: Session, cfg: ConnectorConfig) -> Dict:
@@ -86,7 +86,7 @@ async def run_sync(db: Session, cfg: ConnectorConfig) -> Dict:
         assets: List[NormAsset] = await connector.fetch_assets()
     except Exception as e:
         assets = []
-        _add_error(stats, f"fetch_assets: {describe_error(e)}")
+        _add_error(stats, f"fetch_assets: {brief_error(e)}")
 
     def _do_asset(na: NormAsset):
         d = _norm_asset_dict(na)
@@ -105,7 +105,7 @@ async def run_sync(db: Session, cfg: ConnectorConfig) -> Dict:
         alerts: List[NormAlert] = await connector.fetch_alerts()
     except Exception as e:
         alerts = []
-        _add_error(stats, f"fetch_alerts: {describe_error(e)}")
+        _add_error(stats, f"fetch_alerts: {brief_error(e)}")
 
     def _do_alert(al: NormAlert):
         keys = {"hostname": al.hostname, "ip": al.ip, "mac": al.mac}
@@ -131,7 +131,7 @@ async def run_sync(db: Session, cfg: ConnectorConfig) -> Dict:
             db.commit()
         except Exception as e:
             db.rollback()
-            _add_error(stats, f"risk: {describe_error(e)}")
+            _add_error(stats, f"risk: {brief_error(e)}")
 
     cfg.last_sync_at = datetime.utcnow()
     cfg.last_sync_status = "error" if stats["errors_total"] and not touched else "ok"

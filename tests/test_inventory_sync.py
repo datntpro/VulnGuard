@@ -135,3 +135,41 @@ def test_all_records_failing_gives_error_status(monkeypatch):
     with fresh_db() as db:
         cfg = run_sync_with(db, "FORTINAC", FakeConnector(assets=[NormAsset(hostname="a")]), monkeypatch)
         assert cfg.last_sync_status == "error"
+
+
+def test_database_error_message_has_no_sql_text(monkeypatch):
+    real = service.upsert_asset
+
+    def wrapper(db, norm, source):
+        db.add(Asset(dedup_key="host:dup"))
+        db.add(Asset(dedup_key="host:dup"))
+        db.flush()
+        return real(db, norm, source)
+    monkeypatch.setattr(sync, "upsert_asset", wrapper)
+    with fresh_db() as db:
+        cfg = run_sync_with(db, "FORTINAC", FakeConnector(assets=[NormAsset(hostname="a")]), monkeypatch)
+        assert "UNIQUE constraint failed" in cfg.last_sync_message
+        assert "INSERT" not in cfg.last_sync_message and "[SQL" not in cfg.last_sync_message
+        assert "\n" not in cfg.last_sync_message
+
+
+def test_plain_runtime_error_in_run_sync_is_recorded(monkeypatch):
+    with fresh_db() as db:
+        async def boom(session, cfg):
+            raise RuntimeError("plain failure")
+        routes, cid = _sync_bg_with(db, monkeypatch, run_sync=boom)
+        run_async(routes._sync_bg(cid))
+        assert _status(db, cid) == ("error", "plain failure")
+
+
+def test_boot_reset_sets_timestamp(monkeypatch):
+    import api.database
+    import api.main
+    with fresh_db() as db:
+        cfg = make_config(db)
+        cfg.last_sync_status = "running"
+        db.commit()
+        monkeypatch.setattr(api.database, "SessionLocal", db.session_factory)
+        api.main._cleanup_stale_connector_syncs()
+        db.expire_all()
+        assert db.get(ConnectorConfig, cfg.id).last_sync_at is not None

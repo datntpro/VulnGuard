@@ -13,7 +13,7 @@ from api.connector_models import ConnectorConfig, ConnectorKind
 from api.database import SessionLocal, get_db
 from api.routes.auth import require_admin
 from api.security import decrypt_secret, encrypt_secret, mask_secret
-from scanner.connectors.base import describe_error
+from scanner.connectors.base import brief_error, describe_error
 from scanner.connectors.registry import REGISTRY, describe
 
 logger = logging.getLogger(__name__)
@@ -161,7 +161,7 @@ async def _sync_bg(cid: str):
         from scanner.connectors.sync import run_sync
         await run_sync(db, c)
     except Exception as e:
-        _mark_sync_error(db, cid, describe_error(e))
+        _mark_sync_error(db, cid, brief_error(e))
     except BaseException:
         # e.g. CancelledError at shutdown: record the status, then let it propagate
         _mark_sync_error(db, cid, "sync interrupted")
