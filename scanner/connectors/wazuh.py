@@ -6,7 +6,7 @@ Auth: POST {base}/security/user/authenticate?raw=true  (HTTP Basic user:pass) �
       thường dùng cert self-signed (verify tắt).
 Dữ liệu:
   - Asset  ← GET /agents            (agent = máy được giám sát)
-  - Alert  ← GET /vulnerability/{agent_id}  (CVE theo agent; 4.x. Bản mới chuyển sang
+  - Vuln   ← GET /vulnerability/{agent_id}  (CVE theo agent; 4.x. Bản mới chuyển sang
              Indexer — nếu endpoint 404 thì bỏ qua, không làm hỏng sync)
 base_url ví dụ: https://wazuh-manager:55000
 """
@@ -15,7 +15,9 @@ from typing import Any, Dict, List, Optional
 
 import httpx
 
-from scanner.connectors.base import BaseConnector, ConnectorError, NormAlert, NormAsset, describe_error
+from scanner.connectors.base import (
+    BaseConnector, ConnectorError, NormAsset, NormVuln, describe_error, norm_status,
+)
 
 _SEV = {"critical": "critical", "high": "high", "medium": "medium", "low": "low",
         "untriaged": "info", "informational": "info"}
@@ -37,19 +39,30 @@ def parse_agent(a: Dict[str, Any]) -> NormAsset:
     )
 
 
-def parse_vuln(v: Dict[str, Any], agent: Dict[str, Any]) -> NormAlert:
+def _num(v) -> Optional[float]:
+    try:
+        f = float(str(v).strip())
+    except (TypeError, ValueError):
+        return None
+    return f if f == f and abs(f) != float("inf") else None
+
+
+def parse_vuln(v: Dict[str, Any], agent: Dict[str, Any]) -> NormVuln:
     cve = v.get("cve") or v.get("id")
-    name = v.get("title") or v.get("name") or ""
-    return NormAlert(
-        external_id=str(cve or ""),
-        title=f"{cve}: {name}".strip(": ") if name else cve,
-        severity=_SEV.get(str(v.get("severity", "")).lower(), str(v.get("severity", "")).lower() or None),
-        status=v.get("condition") or v.get("status"),
-        detected_at=v.get("detection_time") or v.get("published"),
-        hostname=agent.get("name"),
-        ip=agent.get("ip"),
-        raw={"cvss": v.get("cvss3_score") or v.get("cvss2_score"), "cve": cve,
-             "package": v.get("name") or v.get("package")},
+    pkg = v.get("name") or v.get("package")
+    version = v.get("version")
+    if pkg:
+        title = f"{cve}: {pkg} {version or ''}".strip()
+    else:
+        title = f"{cve}: {v.get('title')}" if v.get("title") else cve
+    return NormVuln(
+        hostname=agent.get("name"), ip=agent.get("ip"), asset_external_id=str(agent.get("id") or "") or None,
+        vuln_id=cve, cves=[cve] if cve else [],
+        cvss=_num(v.get("cvss3_score")) if _num(v.get("cvss3_score")) is not None else _num(v.get("cvss2_score")),
+        severity=_SEV.get(str(v.get("severity", "")).lower()),
+        status=norm_status(v.get("status") or v.get("condition"), ("obsolete",)),
+        title=title, external_id=str(cve or "") or None,
+        first_found=v.get("detection_time"), last_found=v.get("published"),
     )
 
 
@@ -58,6 +71,7 @@ class WazuhConnector(BaseConnector):
     secret_fields = ["username", "password"]
     config_fields = ["verify_tls", "max_agents"]
     supports_isolate = False
+    emits_alerts = False
 
     def __init__(self, *a, **k):
         super().__init__(*a, **k)
@@ -104,9 +118,9 @@ class WazuhConnector(BaseConnector):
         agents = await self._get(f"/agents?limit={min(limit, 100000)}&select=id,name,ip,os,status,group")
         return [parse_agent(a) for a in agents if a.get("id") not in ("000", None)]
 
-    async def fetch_alerts(self) -> List[NormAlert]:
+    async def fetch_vulns(self) -> List[NormVuln]:
         """CVE theo từng agent (Wazuh 4.x). Bản mới (Indexer) sẽ trả rỗng — không lỗi."""
-        out: List[NormAlert] = []
+        out: List[NormVuln] = []
         agents = await self._get("/agents?limit=2000&select=id,name,ip")
         for a in agents[:500]:
             aid = a.get("id")

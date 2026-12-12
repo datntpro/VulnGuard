@@ -10,6 +10,7 @@ Tenable/Nexpose trong chính môi trường của bạn.
   - `threat` = EPSS; CVE trong CISA KEV ⇒ threat = 1.0
   - `context` = (trọng số criticality + trọng số exposure)/2
   - Asset risk = max điểm vuln, cộng thêm khi có **alert EDR đang hoạt động** (đang bị tấn công thật).
+- Connector VM (Qualys/OpenVAS/Wazuh/Tenable) ghi **vuln** (CVE/CVSS/trạng thái), không ghi alert; chỉ vuln đang `OPEN` được chấm điểm. Alert EDR chỉ đến từ Trellix/Trend Micro.
 - Cùng 1 CVE: máy critical/internet có thể 100đ, máy low/isolated chỉ ~6đ.
 - API: `/api/assets` (sort risk), `/api/assets/summary`, `/api/assets/{id}`, PATCH criticality/exposure.
 - Threat intel: `/api/intel/status`, `/api/intel/refresh` (EPSS từ FIRST + KEV từ CISA, cache offline).

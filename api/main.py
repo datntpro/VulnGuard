@@ -97,6 +97,8 @@ def _run_migrations():
 _run_migrations()
 from api.pentest_migrations import run as _pentest_migrate  # P1-0: api/pentest_migrations/
 _pentest_migrate(engine)
+from scanner.assets.service import recompute_if_pending as _inventory_recompute  # noqa: E402
+_inventory_recompute(engine)
 
 # [AI PR-2] che secret trong log + chặn debug SDK ở production + migrate cấu hình AI org → ai_credentials
 from api.services import ai_credentials as _ai_creds

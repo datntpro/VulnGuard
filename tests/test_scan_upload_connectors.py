@@ -57,7 +57,7 @@ def test_openvas_results_parse():
       <host>10.0.0.5<hostname>web-01</hostname></host><severity>9.8</severity><threat>High</threat>
       <nvt oid="1"><name>OpenSSL RCE</name><cve>CVE-2022-1</cve></nvt></result></get_results_response>'''
     al = parse_results_xml(xml)
-    assert len(al) == 1 and al[0].severity == "critical" and "CVE-2022-1" in al[0].title and al[0].ip == "10.0.0.5"
+    assert len(al) == 1 and al[0].severity == "critical" and al[0].cves == ["CVE-2022-1"] and al[0].ip == "10.0.0.5"
     ax = '''<get_assets_response><asset id="a1"><name>10.0.0.5</name>
       <host><identifier><name>hostname</name><value>web-01</value></identifier></host></asset></get_assets_response>'''
     assets = parse_assets_xml(ax)

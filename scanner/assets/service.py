@@ -263,3 +263,27 @@ def recompute_all(db: Session) -> int:
         recompute_asset_risk(db, a)
     db.commit()
     return len(assets)
+
+
+def recompute_if_pending(engine) -> int:
+    """After the m0015 cleanup (or the m0016 backfill) every asset risk is recomputed once. The ledger mark
+    `inventory_recompute_pending` is removed afterwards. Never raises (must not block boot)."""
+    from sqlalchemy import text
+    try:
+        with engine.connect() as conn:
+            pending = conn.execute(text("SELECT 1 FROM pentest_schema_migrations "
+                                        "WHERE name = 'inventory_recompute_pending'")).first()
+        if not pending:
+            return 0
+        with Session(bind=engine) as db:
+            n = recompute_all(db)
+        with engine.connect() as conn:
+            moved = conn.execute(text("SELECT COUNT(*) FROM asset_alerts_vm_backup")).scalar()
+            conn.execute(text("DELETE FROM pentest_schema_migrations WHERE name = 'inventory_recompute_pending'"))
+            conn.commit()
+        logger.warning("[Startup] inventory cleanup: %s asset(s) recomputed, %s alert row(s) in asset_alerts_vm_backup",
+                       n, moved)
+        return n
+    except Exception:
+        logger.exception("inventory recompute after migration failed (will retry next boot)")
+        return 0

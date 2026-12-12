@@ -49,6 +49,7 @@ class TenableConnector(BaseConnector):
     secret_fields = ["access_key", "secret_key"]
     config_fields = ["assets_path", "vulns_path"]
     supports_isolate = False
+    emits_alerts = False
 
     def _headers(self) -> Dict[str, str]:
         ak, sk = self.secrets.get("access_key"), self.secrets.get("secret_key")

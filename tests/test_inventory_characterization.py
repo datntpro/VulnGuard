@@ -40,7 +40,6 @@ def test_records_without_host_key_are_skipped(monkeypatch):
         assert db.query(Asset).filter(Asset.dedup_key.like("unknown:%")).count() == 0
 
 
-@_bug("B2", "PR-3")
 def test_qualys_fixed_detection_does_not_raise_risk(monkeypatch):
     from scanner.connectors.qualys import QualysConnector
     det, kb = load_fixture("qualys_detections.xml"), load_fixture("qualys_kb.xml")

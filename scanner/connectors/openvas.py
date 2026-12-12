@@ -5,7 +5,7 @@ Giao thức GMP (Greenbone Management Protocol) qua TLS socket (mặc định c�
 dùng thư viện python-gvm. Thư viện là OPTIONAL — nếu chưa cài, test_connection báo rõ.
 base_url: host[:port] của Greenbone (vd gvm.corp.vn:9390). Secret: username/password.
   - Asset ← get_assets(asset_type=host)
-  - Alert ← get_results  (mỗi result = 1 phát hiện lỗ hổng, severity CVSS)
+  - Vuln  ← get_results  (mỗi result = 1 phát hiện lỗ hổng, severity CVSS; không có trạng thái 'fixed')
 Hàm parse XML là pure (test được không cần GVM).
 """
 import defusedxml.ElementTree as ET
@@ -13,7 +13,7 @@ import logging
 from defusedxml import DefusedXmlException
 from typing import Any, Dict, List, Tuple
 
-from scanner.connectors.base import BaseConnector, ConnectorError, NormAlert, NormAsset, describe_error
+from scanner.connectors.base import BaseConnector, ConnectorError, NormAsset, NormVuln, describe_error
 
 
 log = logging.getLogger(__name__)
@@ -35,9 +35,20 @@ def _txt(node, tag, default=None):
     return el.text if el is not None and el.text else default
 
 
-def parse_results_xml(xml_text: str) -> List[NormAlert]:
-    """Pure: <get_results_response><result>… → NormAlert."""
-    out = []
+def _cves_from_nvt(nvt) -> List[str]:
+    """CVE ids of an NVT: refs/ref[@type=cve] (GMP 8+), else the legacy comma-separated <cve>."""
+    if nvt is None:
+        return []
+    ids = [(r.get("id") or "").strip() for r in nvt.iter("ref") if (r.get("type") or "").lower() == "cve"]
+    if not ids:
+        ids = [c.strip() for c in (_txt(nvt, "cve") or "").split(",")]
+    return [i for i in dict.fromkeys(ids) if i and i.upper() != "NOCVE"]
+
+
+def parse_results_xml(xml_text: str) -> List[NormVuln]:
+    """Pure: <get_results_response><result>… → NormVuln. Results with severity <= 0 (log, false positive
+    = -1) are skipped. GMP results carry no "fixed" state, so every finding is OPEN."""
+    out: List[NormVuln] = []
     try:
         root = ET.fromstring(xml_text)
     except DefusedXmlException as e:
@@ -54,19 +65,18 @@ def parse_results_xml(xml_text: str) -> List[NormAlert]:
             score = float(_txt(r, "severity", "0") or 0)
         except ValueError:
             score = 0.0
+        if not score > 0 or score != score or score == float("inf"):
+            continue
         nvt = r.find("nvt")
-        name = _txt(nvt, "name") if nvt is not None else _txt(r, "name")
-        cve = _txt(nvt, "cve") if nvt is not None else None
-        title = name or "Phát hiện"
-        if cve and cve not in ("NOCVE", "", None):
-            title = f"{cve}: {title}"
-        out.append(NormAlert(
-            external_id=r.get("id"),
-            title=title,
-            severity=_sev_from_cvss(score),
-            status="OPEN",
-            hostname=hostname, ip=ip,
-            raw={"cvss": score, "threat": _txt(r, "threat")},
+        oid = (nvt.get("oid") if nvt is not None else None) or ""
+        cves = _cves_from_nvt(nvt)
+        name = (_txt(nvt, "name") if nvt is not None else None) or _txt(r, "name") or "Phát hiện"
+        vid = cves[0] if cves else (f"OPENVAS-{oid}" if oid else None)
+        if vid is None:
+            continue
+        out.append(NormVuln(
+            hostname=hostname, ip=ip or None, vuln_id=vid, cves=cves, cvss=min(score, 10.0),
+            severity=_sev_from_cvss(score), status="OPEN", title=name, external_id=oid or r.get("id"),
         ))
     return out
 
@@ -100,6 +110,7 @@ class OpenVASConnector(BaseConnector):
     secret_fields = ["username", "password"]
     config_fields = ["port"]
     supports_isolate = False
+    emits_alerts = False
 
     def _host_port(self) -> Tuple[str, int]:
         hp = self.base_url.replace("https://", "").replace("http://", "")
@@ -139,7 +150,7 @@ class OpenVASConnector(BaseConnector):
         xml = await asyncio.to_thread(self._run, lambda g: g.get_assets(asset_type="host"))
         return parse_assets_xml(xml if isinstance(xml, str) else str(xml))
 
-    async def fetch_alerts(self) -> List[NormAlert]:
+    async def fetch_vulns(self) -> List[NormVuln]:
         import asyncio
-        xml = await asyncio.to_thread(self._run, lambda g: g.get_results(filter_string="rows=1000 severity>0"))
+        xml = await asyncio.to_thread(self._run, lambda g: g.get_results(filter_string="rows=1000 severity>0 apply_overrides=1"))
         return parse_results_xml(xml if isinstance(xml, str) else str(xml))

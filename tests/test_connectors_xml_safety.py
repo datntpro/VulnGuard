@@ -57,3 +57,12 @@ def test_rejected_xml_is_logged(caplog):
         assert qualys.parse_hosts_xml(BILLION_LAUGHS) == []
         assert openvas.parse_results_xml(XXE_RESULTS) == []
     assert "bị từ chối" in caplog.text
+
+
+@pytest.mark.parametrize("payload", [BILLION_LAUGHS, XXE, XXE_RESULTS])
+def test_malicious_kb_xml_is_rejected(payload, caplog):
+    import logging
+    with caplog.at_level(logging.WARNING):
+        assert qualys.parse_kb_xml(payload) == {}
+    if "<!DOCTYPE" in payload:
+        assert "bị từ chối" in caplog.text

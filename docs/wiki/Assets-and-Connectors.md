@@ -22,6 +22,16 @@ Endpoint:
 | POST | `/api/connectors/{cid}/test` | Kiểm tra kết nối |
 | POST | `/api/connectors/{cid}/sync` | Đồng bộ asset + alert (chạy nền) |
 
+### Connector quét lỗ hổng (VM): Qualys, OpenVAS, Wazuh, Tenable
+
+Các connector này ghi kết quả vào danh sách **Vulnerabilities** của asset (CVE, CVSS, trạng thái `OPEN`/`CLOSED`), **không** tạo alert EDR; alert chỉ đến từ connector EDR/XDR (Trellix, Trend Micro). Chỉ vuln `OPEN` được tính vào điểm risk.
+
+- **Qualys**: trạng thái `Fixed` → `CLOSED`; `New`/`Active`/`Re-Opened` → `OPEN`; `TYPE=Info` bị bỏ qua, `Potential` được giữ (tiêu đề có "(potential)"). CVE/CVSS lấy từ Knowledge Base theo lô `kb_batch` (mặc định 300 QID/lần; tài khoản cần quyền KnowledgeBase API). QID không có CVE được lưu với id `QID-<n>`.
+- **OpenVAS**: CVE lấy từ `nvt/refs/ref[@type="cve"]` (GMP mới) hoặc `nvt/cve` (cũ); kết quả severity ≤ 0 (gồm false positive) bị bỏ. GMP không có trạng thái "đã fix", nên mọi phát hiện đều `OPEN` (đóng tự động cần đối chiếu theo lần quét, chưa hỗ trợ).
+- **Wazuh**: `OBSOLETE` → `CLOSED`. Wazuh ≥ 4.8 trả rỗng ở endpoint `/vulnerability/{agent}` (dữ liệu chuyển sang Indexer, chưa hỗ trợ).
+- Một báo cáo "fixed" chỉ đóng vuln do cùng nguồn đã báo; nguồn khác vẫn thấy lỗ hổng thì giữ `OPEN`.
+- **Sau khi nâng cấp**: dữ liệu VM cũ nằm sai trong bảng alert được chuyển sang `asset_alerts_vm_backup` (có thể xoá thủ công sau khi kiểm tra) và risk của mọi asset được tính lại một lần khi khởi động; **chạy lại sync cho từng connector VM** để tạo lại vuln đúng.
+
 Đồng bộ là **thủ công**; scheduler của VulnGuard không tự sync connector. Code Trend Micro có hàm cô lập endpoint nhưng **không** có API hay tool nào gọi nó.
 
 ## Asset
