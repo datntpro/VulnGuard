@@ -831,3 +831,10 @@ def test_relock_audit_lists_upstream_pinned_packages():
     audit = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(audit)
     assert {"importlib-metadata", "opentelemetry-*", "boto3", "botocore"} <= set(audit.IGNORED)
+
+
+def test_dockerfile_smoke_scans_with_semgrep_not_only_version():
+    code = "\n".join(_code_lines("api/Dockerfile"))
+    assert "docker/scanners/smoke/" in code and "python-security.yaml" in code
+    assert "d['results'] and not d['errors']" in code
+    assert (ROOT / "docker/scanners/smoke/smoke.py").is_file()
