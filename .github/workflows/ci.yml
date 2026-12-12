@@ -44,6 +44,8 @@ jobs:
           python -m venv "$RUNNER_TEMP/pipaudit"
           "$RUNNER_TEMP/pipaudit/bin/pip" install -q --require-hashes -r docker/scanners/pip-audit.txt
           "$RUNNER_TEMP/pipaudit/bin/pip-audit" -r api/requirements.txt --require-hashes --disable-pip
+          # the KB signing job holds KB_SIGNING_KEY: a known advisory in its lock fails CI, not only the relock report
+          "$RUNNER_TEMP/pipaudit/bin/pip-audit" -r .github/kb-sign-requirements.txt --require-hashes --disable-pip
       - name: Audit scanner lockfiles (docker/scanners/*.txt) with expiring, evidenced ignores
         # #101 PR-C: blocking. Ignores live in docker/scanners/audit-ignores.toml (expiry <= 120 days).
         # Needs Python >= 3.11 (tomllib): this job runs 3.12.
