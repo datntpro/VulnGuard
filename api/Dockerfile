@@ -176,6 +176,8 @@ RUN semgrep --version
 COPY api/ ./api/
 COPY scanner/ ./scanner/
 COPY web/ ./web/
+# Công cụ vận hành: đặt lại mật khẩu ADMIN (docker exec -it ... python -m scripts.reset_admin_password)
+COPY scripts/reset_admin_password.py ./scripts/reset_admin_password.py
 COPY api/docker-entrypoint.sh /usr/local/bin/docker-entrypoint.sh
 RUN chmod 0755 /usr/local/bin/docker-entrypoint.sh
 

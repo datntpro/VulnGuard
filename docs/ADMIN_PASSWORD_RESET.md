@@ -13,7 +13,13 @@ Chạy tại thư mục gốc dự án (cùng virtualenv như khi chạy app):
 python -m scripts.reset_admin_password --email admin@vulnguard.local
 ```
 
-Lệnh sẽ hỏi mật khẩu mới **2 lần** (nhập ẩn). Khi thành công:
+**Docker:** chạy trong container API, **bắt buộc có `-it`** (cần TTY để nhập ẩn):
+
+```bash
+docker exec -it vulnguard-api python -m scripts.reset_admin_password --email admin@vulnguard.local
+```
+
+Lệnh in đường dẫn DB đang dùng trước khi hỏi mật khẩu. Lệnh sẽ hỏi mật khẩu mới **2 lần** (nhập ẩn). Khi thành công:
 
 ```
 ✅ Đã đặt lại mật khẩu cho ADMIN admin@vulnguard.local. Mọi phiên/token cũ đã bị thu hồi.
@@ -38,9 +44,20 @@ Sau đó đăng nhập lại bằng mật khẩu mới ở trang `/login`.
   trường — tránh lộ qua `ps`, lịch sử shell hay log.
 - Lệnh chạy **trực tiếp trên máy chủ**: ai chạy được lệnh này cũng có quyền trên
   database. Chỉ dùng khi có quyền truy cập máy chủ (SSH / console).
-- Lệnh đọc cấu hình DB hiện có (`DATABASE_URL`, mặc định
-  `sqlite:///storage/db/vulnguard.db`). Chạy với **đúng user và biến môi trường**
-  như khi chạy app, nếu không sẽ đổi nhầm một DB khác.
+- Chọn DB: dùng `DATABASE_URL` nếu đã đặt trong môi trường; nếu không, cài đặt native
+  dùng `<thư mục dự án>/storage/db/vulnguard.db` (giống `run.sh`), còn trong Docker dùng
+  `/app/storage/db/vulnguard.db`. Lưu ý `run.sh` chỉ export `DATABASE_URL` cho tiến trình
+  của nó, không ghi vào `.env`. Kiểm tra dòng `Database: ...` trước khi nhập mật khẩu;
+  nếu app dùng DB khác, tự đặt `DATABASE_URL` cho đúng.
+- **Cần TTY**: không có TTY (pipe, CI, `docker exec` thiếu `-t`) lệnh từ chối chạy.
+  Tự động hoá: `--password-stdin` đọc đúng 1 dòng từ stdin — **rủi ro**: mật khẩu dễ lộ qua
+  shell history/process list, chỉ dùng với nguồn an toàn (file quyền 600, secret manager).
+- Tài khoản bị **vô hiệu hoá** bị từ chối; thêm `--reactivate` để vừa đặt mật khẩu vừa
+  kích hoạt lại. Mật khẩu mới **không được trùng** mật khẩu hiện tại.
+- Mỗi lần chạy ghi một audit event `vulnguard.audit.admin` (`admin_password_reset via=cli
+  target=<email che> os_user=<user hệ điều hành> outcome=<kết quả>`), không chứa mật khẩu/hash.
+- Bộ đếm khoá đăng nhập nằm trong **bộ nhớ** của API nên CLI không xoá được: nếu admin đã
+  bị khoá do đăng nhập sai, đợi 15 phút hoặc restart API.
 - Lệnh này **chỉ** đặt lại mật khẩu cho tài khoản `ADMIN`. Để admin đặt lại mật khẩu
   cho user thường, dùng trang **Settings → Người dùng** trong Web UI.
 
@@ -59,7 +76,13 @@ Run it from the project root (same virtualenv you run the app with):
 python -m scripts.reset_admin_password --email admin@vulnguard.local
 ```
 
-It prompts for the new password **twice** (hidden input). On success:
+**Docker:** run it inside the API container; **`-it` is required** (a TTY is needed for hidden input):
+
+```bash
+docker exec -it vulnguard-api python -m scripts.reset_admin_password --email admin@vulnguard.local
+```
+
+It prints the database in use before prompting. It prompts for the new password **twice** (hidden input). On success:
 
 ```
 ✅ Đã đặt lại mật khẩu cho ADMIN admin@vulnguard.local. Mọi phiên/token cũ đã bị thu hồi.
@@ -85,8 +108,20 @@ Then log in with the new password at `/login`.
   environment variable — so it is not exposed through `ps`, shell history or logs.
 - The command runs **directly on the server**: anyone who can run it already has
   database access. Use it only with server (SSH / console) access.
-- It reads the existing DB configuration (`DATABASE_URL`, default
-  `sqlite:///storage/db/vulnguard.db`). Run it as the **same user with the same
-  environment** as the app, or you may reset a different database by mistake.
+- DB selection: uses `DATABASE_URL` if set in the environment; otherwise native installs
+  use `<project root>/storage/db/vulnguard.db` (same as `run.sh`) and Docker uses
+  `/app/storage/db/vulnguard.db`. Note `run.sh` exports `DATABASE_URL` only for its own
+  process, not via `.env`. Check the `Database: ...` line before typing the password; if
+  the app uses another DB, set `DATABASE_URL` accordingly.
+- **A TTY is required**: without one (pipe, CI, `docker exec` missing `-t`) the command
+  refuses to run. For automation, `--password-stdin` reads exactly one line from stdin —
+  **risk**: the password can leak via shell history/process lists; use only with a safe
+  source (mode-600 file, secret manager).
+- **Disabled** accounts are rejected; add `--reactivate` to set the password and
+  re-enable the account. The new password must **differ** from the current one.
+- Every run writes an audit event on `vulnguard.audit.admin` (`admin_password_reset via=cli
+  target=<masked email> os_user=<OS user> outcome=<result>`) without any password/hash.
+- The login lockout counter lives in the API process **memory**, so the CLI cannot clear
+  it: if the admin was locked out by failed logins, wait 15 minutes or restart the API.
 - This command **only** resets an `ADMIN` account. To let an admin reset a regular
   user's password, use **Settings → Users** in the Web UI.
