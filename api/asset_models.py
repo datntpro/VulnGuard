@@ -57,6 +57,7 @@ class Asset(Base):
     id = Column(String, primary_key=True, default=gen_id)
     dedup_key = Column(String(300), nullable=False, index=True)   # khoá gộp trùng (mac|hostname|ip)
     hostname = Column(String(300), nullable=True, index=True)
+    hostname_short = Column(String(300), nullable=True, index=True)   # first label, lowercase (dedup of FQDN/short)
     ip = Column(String(64), nullable=True, index=True)
     mac = Column(String(32), nullable=True)
     asset_type = Column(Enum(AssetType), default=AssetType.UNKNOWN)

@@ -4,6 +4,7 @@ Asset service — upsert/dedup/merge tài sản + tính lại risk score.
 dedup_key: ưu tiên mac → hostname(lower) → ip. Nhờ vậy cùng 1 máy đổi IP vẫn gộp
 đúng (nếu có mac/hostname). Observation thô từ connector được normalize rồi upsert.
 """
+import ipaddress
 import logging
 import math
 import re
@@ -24,21 +25,70 @@ from scanner.intel.feeds import epss_for, is_kev
 logger = logging.getLogger(__name__)
 
 
-def _present(v) -> bool:
-    return v is not None and str(v).strip() != ""
+MAX_HOSTNAME_LEN = 253
+_HEX12 = re.compile(r"[0-9a-f]{12}")
+
+
+def norm_mac(v) -> Optional[str]:
+    """aa:bb:cc:dd:ee:ff from AA-BB-.., aabb.ccdd.eeff, aabbccddeeff; None when not 12 hex digits."""
+    if not isinstance(v, str):
+        return None
+    h = re.sub(r"[\s:.\-]", "", v).lower()
+    return ":".join(h[i:i + 2] for i in range(0, 12, 2)) if _HEX12.fullmatch(h) else None
+
+
+def norm_ip(v) -> Optional[str]:
+    if not isinstance(v, str) or not v.strip() or len(v) > 64:
+        return None
+    try:
+        return str(ipaddress.ip_address(v.strip()))
+    except ValueError:
+        return None
+
+
+def norm_host(v) -> Optional[str]:
+    """Hostname for display/compare: stripped, trailing dot removed, lowercase. None when empty, too long or
+    when the value is really an IP address (the caller then treats it as the IP)."""
+    if not isinstance(v, str):
+        return None
+    h = v.strip().rstrip(".").strip()
+    if not h or len(h) > MAX_HOSTNAME_LEN or norm_ip(h):
+        return None
+    try:
+        return h.encode("idna").decode("ascii").lower()
+    except UnicodeError:
+        return h.lower()
+
+
+def short_name(h: Optional[str]) -> Optional[str]:
+    return h.split(".", 1)[0] if h else None
+
+
+def _keys(norm: Dict):
+    """Normalised identity (mac, hostname, ip). A hostname that is an IP address counts as the IP."""
+    raw_host = norm.get("hostname")
+    host = norm_host(raw_host)
+    ip = norm_ip(norm.get("ip")) or (norm_ip(raw_host.strip().rstrip(".")) if isinstance(raw_host, str) else None)
+    display = None
+    if host:
+        display = raw_host.strip().rstrip(".").strip()
+        if not display.isascii():                 # IDN: store the ASCII (punycode) form so compares stay exact
+            display = host
+    return norm_mac(norm.get("mac")), host, ip, display
 
 
 def has_identity(norm: Dict) -> bool:
     """True when the observation carries at least one usable key (hostname, ip or mac)."""
-    return any(_present(norm.get(k)) for k in ("hostname", "ip", "mac"))
+    mac, host, ip, _ = _keys(norm)
+    return bool(mac or host or ip)
 
 
 def compute_dedup_key(mac: Optional[str], hostname: Optional[str], ip: Optional[str]) -> str:
-    mac, hostname, ip = ((v.strip() if isinstance(v, str) else v) or None for v in (mac, hostname, ip))
+    mac, host, ip, _ = _keys({"mac": mac, "hostname": hostname, "ip": ip})
     if mac:
-        return "mac:" + mac.lower().replace("-", ":")
-    if hostname:
-        return "host:" + hostname.lower()
+        return "mac:" + mac
+    if host:
+        return "host:" + host
     if ip:
         return "ip:" + ip
     raise ValueError("no identity key")
@@ -53,46 +103,83 @@ def _enum_val(enum_cls, v, default):
         return default
 
 
+def _lc(a: Asset) -> str:
+    return (a.hostname or "").strip().rstrip(".").lower()
+
+
 def _find_existing(db: Session, mac, hostname, ip) -> Optional[Asset]:
-    """Match linh hoạt: mac → hostname → ip (nhiều nguồn cho định danh khác nhau về
-    cùng 1 máy vẫn gộp đúng, vd NAC cho mac+hostname còn alert chỉ có hostname)."""
+    """Match an observation to an asset. Arguments are already normalised (see _keys).
+
+    1. MAC: strongest, a hostname change on a known MAC is a rename.
+    2. Hostname: exact; a short name matches the single FQDN with that first label (and the reverse);
+       different FQDNs never match each other; several candidates are broken by IP, else no match.
+    3. IP: only when the observation has no hostname, or the candidate has none. An IP never merges two
+       assets with different hostnames, and never an asset with a different MAC.
+    """
     if mac:
-        m = "mac:" + mac.lower().replace("-", ":")
-        a = db.query(Asset).filter((Asset.dedup_key == m) |
-                                   (Asset.mac.isnot(None) & (func.lower(Asset.mac) == mac.lower()))).first()
+        a = db.query(Asset).filter(
+            (Asset.dedup_key == "mac:" + mac) |
+            (Asset.mac.isnot(None) & (func.replace(func.lower(Asset.mac), "-", ":") == mac))).first()
         if a:
             return a
     if hostname:
-        a = db.query(Asset).filter((Asset.dedup_key == "host:" + hostname.lower()) |
-                                   (func.lower(Asset.hostname) == hostname.lower())).first()
-        if a:
-            return a
+        short = short_name(hostname)
+        cands = db.query(Asset).filter((Asset.hostname_short == short) |
+                                       (Asset.dedup_key == "host:" + hostname)).all()
+        exact = [a for a in cands if _lc(a) == hostname or a.dedup_key == "host:" + hostname]
+        if "." in hostname:
+            loose = [a for a in cands if _lc(a) == short]          # short-only assets
+        else:
+            loose = [a for a in cands if "." in _lc(a) and short_name(_lc(a)) == hostname]
+        for group in (exact, loose):
+            if len(group) == 1:
+                return group[0]
+            if len(group) > 1:
+                by_ip = [a for a in group if ip and a.ip == ip]
+                if len(by_ip) == 1:
+                    return by_ip[0]
+                logger.info("ambiguous hostname match for %s (%d candidates): treated as a new asset",
+                            hostname, len(group))
+                return None
     if ip:
-        a = db.query(Asset).filter((Asset.dedup_key == "ip:" + ip) | (Asset.ip == ip)).first()
-        if a:
-            return a
+        cands = db.query(Asset).filter((Asset.ip == ip) | (Asset.dedup_key == "ip:" + ip)).all()
+        if mac:
+            cands = [a for a in cands if not (a.mac and norm_mac(a.mac) not in (None, mac))]
+        if hostname:
+            cands = [a for a in cands if not _lc(a)]
+            return cands[0] if len(cands) == 1 else None
+        if len(cands) == 1:
+            return cands[0]
+        keyed = [a for a in cands if a.dedup_key == "ip:" + ip]
+        return keyed[0] if len(keyed) == 1 else None
     return None
 
 
 def upsert_asset(db: Session, norm: Dict, source: str) -> Asset:
     """norm: dict chuẩn hoá {hostname, ip, mac, asset_type, os, os_version, criticality,
     exposure, vlan, switch_port, nac_status, edr_agent_present, edr_health, owner, tags}."""
-    if not has_identity(norm):
+    mac, host, ip, display = _keys(norm)
+    if not (mac or host or ip):
         raise ValueError("no identity key")
-    norm = {**norm, **{k: (norm.get(k).strip() or None) for k in ("hostname", "ip", "mac")
-                       if isinstance(norm.get(k), str)}}
-    asset = _find_existing(db, norm.get("mac"), norm.get("hostname"), norm.get("ip"))
+    asset = _find_existing(db, mac, host, ip)
     if not asset:
-        asset = Asset(dedup_key=compute_dedup_key(norm.get("mac"), norm.get("hostname"), norm.get("ip")))
-        db.add(asset)
+        key = compute_dedup_key(mac, host, ip)
+        asset = db.query(Asset).filter(Asset.dedup_key == key).first()     # key already taken: reuse, never duplicate
+        if not asset:
+            asset = Asset(dedup_key=key)
+            db.add(asset)
     else:
         # Nâng cấp dedup_key nếu nguồn mới cho định danh ổn định hơn (mac > hostname > ip)
-        best = compute_dedup_key(norm.get("mac") or asset.mac, norm.get("hostname") or asset.hostname,
-                                 norm.get("ip") or asset.ip)
+        best = compute_dedup_key(mac or asset.mac, host or asset.hostname, ip or asset.ip)
         if best.startswith("mac:") or (best.startswith("host:") and (asset.dedup_key or "").startswith("ip:")):
             # tránh đụng unique nếu đã có asset khác giữ key này
             if not db.query(Asset).filter(Asset.dedup_key == best, Asset.id != asset.id).first():
                 asset.dedup_key = best
+    norm = {**norm, "mac": mac, "ip": ip, "hostname": display}
+    # never replace a qualified name by its short form
+    if asset.hostname and display and "." in asset.hostname and "." not in display \
+            and short_name(_lc(asset)) == display.lower():
+        norm["hostname"] = None
     # Merge — chỉ ghi đè khi có giá trị mới (không xoá dữ liệu cũ bằng None)
     for f in ("hostname", "ip", "mac", "os", "os_version", "vlan", "switch_port", "nac_status",
               "edr_health", "owner"):
@@ -108,6 +195,7 @@ def upsert_asset(db: Session, norm: Dict, source: str) -> Asset:
         asset.edr_agent_present = bool(norm["edr_agent_present"])
     if norm.get("tags"):
         asset.tags = sorted(set((asset.tags or []) + list(norm["tags"])))
+    asset.hostname_short = short_name(norm_host(asset.hostname)) if asset.hostname else None
     asset.sources = sorted(set((asset.sources or []) + [source]))
     asset.last_seen = datetime.utcnow()
     db.flush()
@@ -265,10 +353,40 @@ def recompute_all(db: Session) -> int:
     return len(assets)
 
 
+def backfill_hostname_short(engine) -> int:
+    """Fill assets.hostname_short once (ledger mark `inventory_hostname_backfill_pending`). Existing duplicate
+    pairs (FQDN + short name already split by the old merge rules) are only counted and logged, never merged."""
+    from sqlalchemy import text
+    with engine.connect() as conn:
+        if not conn.execute(text("SELECT 1 FROM pentest_schema_migrations "
+                                 "WHERE name = 'inventory_hostname_backfill_pending'")).first():
+            return 0
+    n = 0
+    with Session(bind=engine) as db:
+        for a in db.query(Asset).filter(Asset.hostname.isnot(None), Asset.hostname_short.is_(None)).all():
+            a.hostname_short = short_name(norm_host(a.hostname))
+            n += 1
+        db.commit()
+    with engine.connect() as conn:
+        pairs = conn.execute(text("SELECT COUNT(*) FROM (SELECT hostname_short FROM assets "
+                                  "WHERE hostname_short IS NOT NULL GROUP BY hostname_short "
+                                  "HAVING COUNT(*) > 1) t")).scalar()
+        conn.execute(text("DELETE FROM pentest_schema_migrations "
+                          "WHERE name = 'inventory_hostname_backfill_pending'"))
+        conn.commit()
+    logger.warning("[Startup] inventory: hostname_short filled for %s asset(s); %s hostname group(s) with more "
+                   "than one asset (review manually, not merged automatically)", n, pairs)
+    return n
+
+
 def recompute_if_pending(engine) -> int:
     """After the m0015 cleanup (or the m0016 backfill) every asset risk is recomputed once. The ledger mark
     `inventory_recompute_pending` is removed afterwards. Never raises (must not block boot)."""
     from sqlalchemy import text
+    try:
+        backfill_hostname_short(engine)
+    except Exception:
+        logger.exception("hostname_short backfill failed (will retry next boot)")
     try:
         with engine.connect() as conn:
             pending = conn.execute(text("SELECT 1 FROM pentest_schema_migrations "

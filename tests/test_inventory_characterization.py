@@ -57,7 +57,6 @@ def test_qualys_fixed_detection_does_not_raise_risk(monkeypatch):
         assert b.active_alert_count == 0
 
 
-@_bug("B3", "PR-5")
 def test_dhcp_ip_collision_keeps_two_assets():
     with fresh_db() as db:
         upsert_asset(db, {"hostname": "laptop-a", "ip": "10.9.0.5"}, "fortinac")
@@ -66,7 +65,6 @@ def test_dhcp_ip_collision_keeps_two_assets():
         assert {a.hostname for a in db.query(Asset).all()} == {"laptop-a", "laptop-b"}
 
 
-@_bug("B3", "PR-5")
 def test_short_name_and_fqdn_are_one_asset():
     with fresh_db() as db:
         upsert_asset(db, {"hostname": "web-01", "ip": "10.9.1.5"}, "wazuh")
