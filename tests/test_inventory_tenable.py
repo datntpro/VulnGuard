@@ -29,6 +29,10 @@ class FakeTenable:
         self.calls.append((req.method, req.url.path))
         self.keys_seen.add(req.headers.get("X-ApiKeys"))
         p = req.url.path
+        if p == "/assets":
+            return httpx.Response(200, json={"assets": [
+                {"id": "a1", "fqdn": ["web-01.corp.local"], "ipv4": ["10.0.1.10"]},
+                {"id": "a2", "hostname": ["db-01"], "ipv4": ["10.0.1.20"]}]})
         if req.method == "POST" and p == "/vulns/export":
             self.post_bodies.append(json.loads(req.content))
             if self.post_responses:
@@ -146,7 +150,8 @@ def test_export_error_status_gives_sync_error_with_message(monkeypatch):
     srv = FakeTenable(statuses=[load_fixture("tenable_export_status_error.json")])
     with fresh_db() as db:
         cfg = run_sync_with(db, "TENABLE_IO", make(srv), monkeypatch)
-        assert cfg.last_sync_status == "error"
+        assert cfg.last_sync_status == "error"          # even though /assets returned real assets
+        assert db.query(Asset).count() == 2
         assert "ERROR" in cfg.last_sync_message and "fetch_vulns" in cfg.last_sync_message
         assert db.query(AssetVuln).count() == 0
     assert not any("/chunks/" in p for _, p in srv.calls)
@@ -163,7 +168,7 @@ def test_never_finished_times_out_without_downloading_chunks(monkeypatch):
     with fresh_db() as db:
         cfg = run_sync_with(db, "TENABLE_IO", make(srv, {"export_timeout_s": 30}), monkeypatch)
         assert cfg.last_sync_status == "error" and "not finished after 30s" in cfg.last_sync_message
-        assert db.query(AssetVuln).count() == 0
+        assert db.query(Asset).count() == 2 and db.query(AssetVuln).count() == 0
     assert not any("/chunks/" in p for _, p in srv.calls)
     assert len([c for c in srv.calls if c[1].endswith("/status")]) <= 8
 
@@ -267,3 +272,51 @@ def test_api_key_absent_from_logs_and_sync_message(monkeypatch, caplog):
             blob = (cfg.last_sync_message or "") + json.dumps(cfg.last_sync_stats or {}, default=str)
     assert AK not in blob and SK not in blob
     assert AK not in caplog.text and SK not in caplog.text
+
+
+def test_malformed_chunk_ends_sync_with_error_status(monkeypatch):
+    srv = FakeTenable(chunk_responses={1: httpx.Response(200, content=b"{not json")})
+    with fresh_db() as db:
+        cfg = run_sync_with(db, "TENABLE_IO", make(srv), monkeypatch)
+        assert cfg.last_sync_status == "error" and "invalid JSON" in cfg.last_sync_message
+        assert db.query(Asset).count() == 2 and db.query(AssetVuln).count() == 0
+
+
+def test_truncation_and_skips_reach_sync_message_and_stats(monkeypatch):
+    srv = FakeTenable()
+    with fresh_db() as db:
+        cfg = run_sync_with(db, "TENABLE_IO", make(srv, {"max_records": 4}), monkeypatch)
+        # 5 records: 4 read (record 5, without asset keys, is cut), so nothing is skipped here
+        assert cfg.last_sync_status == "ok"
+        assert cfg.last_sync_stats["vulns_truncated"] is True
+        assert "truncated at max_records" in cfg.last_sync_message
+    with fresh_db() as db:
+        cfg = run_sync_with(db, "TENABLE_IO", make(FakeTenable()), monkeypatch)
+        assert "vulns_truncated" not in cfg.last_sync_stats
+        assert cfg.last_sync_stats["skipped_no_key"] == 1 and "skipped 1" in cfg.last_sync_message
+
+
+def test_odd_status_shapes_are_connector_errors():
+    srv = FakeTenable(statuses=[{"status": "FINISHED", "chunks_failed": 3, "chunks_available": [1]}])
+    with pytest.raises(ConnectorError, match="chunk"):
+        run_async(make(srv).fetch_vulns())
+    srv = FakeTenable(statuses=[{"status": "FINISHED", "chunks_available": 5}])
+    assert run_async(make(srv).fetch_vulns()) == []
+
+
+def test_retry_after_past_export_deadline_fails_fast(fast_clock):
+    proc = load_fixture("tenable_export_status_processing.json")
+    srv = FakeTenable(statuses=[proc])
+    orig = srv.__call__
+    n = {"i": 0}
+
+    def handler(req):
+        if req.url.path.endswith("/status"):
+            n["i"] += 1
+            if n["i"] > 1:
+                return httpx.Response(429, headers={"Retry-After": "50"})
+        return orig(req)
+    c = TenableConnector("https://tenable.test", {"export_timeout_s": 20}, {"access_key": AK, "secret_key": SK})
+    c.transport = httpx.MockTransport(handler)
+    with pytest.raises(ConnectorError, match="rate limited"):
+        run_async(c.fetch_vulns())

@@ -171,8 +171,10 @@ class TenableConnector(BaseConnector):
 
     # ── bulk vulnerability export ─────────────────────────────────────────────
     async def _request(self, c: httpx.AsyncClient, method: str, path: str,
-                       body: Optional[dict] = None) -> httpx.Response:
-        """One API call with Retry-After handling. Raises ConnectorError (no headers/body in the text)."""
+                       body: Optional[dict] = None, deadline: Optional[float] = None) -> httpx.Response:
+        """One API call with Retry-After handling. Raises ConnectorError (no headers/body in the text).
+        A 503 retry of POST /vulns/export may start a second export on Tenable's side; that is accepted.
+        With ``deadline`` (monotonic) a Retry-After wait that would pass it fails instead of sleeping."""
         url = (self.base_url or DEFAULT_BASE) + path
         what = f"{method} {path}"
         headers = self._headers()
@@ -183,8 +185,10 @@ class TenableConnector(BaseConnector):
                 raise ConnectorError(f"Tenable {what}: {type(e).__name__}") from None
             if r.status_code in (429, 503) and attempt < MAX_RETRIES:
                 wait = _num(r.headers.get("Retry-After"))
-                wait = POLL_INTERVAL_S if wait is None else wait
-                await _sleep(max(0.0, min(wait, RETRY_AFTER_CAP_S)))
+                wait = max(0.0, min(POLL_INTERVAL_S if wait is None else wait, RETRY_AFTER_CAP_S))
+                if deadline is not None and _monotonic() + wait > deadline:
+                    raise ConnectorError(f"Tenable {what}: rate limited past the export timeout")
+                await _sleep(wait)
                 continue
             if r.status_code >= 400:
                 raise ConnectorError(f"Tenable {what}: HTTP {r.status_code}")
@@ -226,7 +230,7 @@ class TenableConnector(BaseConnector):
             deadline = _monotonic() + timeout_s
             while True:
                 try:
-                    st = (await self._request(c, "GET", f"/vulns/export/{uuid}/status")).json()
+                    st = (await self._request(c, "GET", f"/vulns/export/{uuid}/status", deadline=deadline)).json()
                 except ValueError:
                     raise ConnectorError("Tenable export status: invalid JSON") from None
                 status = str(st.get("status") or "").upper() if isinstance(st, dict) else ""
@@ -237,10 +241,12 @@ class TenableConnector(BaseConnector):
                 if _monotonic() >= deadline:
                     raise ConnectorError(f"Tenable export not finished after {timeout_s}s (status {status or '?'})")
                 await _sleep(POLL_INTERVAL_S)
-            if st.get("chunks_failed"):
-                raise ConnectorError(f"Tenable export: {len(st['chunks_failed'])} chunk(s) failed")
+            failed = st.get("chunks_failed")
+            if failed:
+                raise ConnectorError(f"Tenable export: {len(failed) if isinstance(failed, list) else '?'} chunk(s) failed")
+            avail = st.get("chunks_available")
             seen = 0
-            for n in st.get("chunks_available") or []:
+            for n in avail if isinstance(avail, list) else []:
                 if not isinstance(n, int) or isinstance(n, bool):
                     continue
                 for rec in await self._chunk(c, uuid, n):
