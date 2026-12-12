@@ -13,9 +13,9 @@ from sqlalchemy.orm import Session
 
 from api.connector_models import ConnectorConfig
 from scanner.assets.service import (
-    has_identity, recompute_asset_risk, replace_software, upsert_alert, upsert_asset,
+    has_identity, recompute_asset_risk, replace_software, upsert_alert, upsert_asset, upsert_vuln,
 )
-from scanner.connectors.base import NormAlert, NormAsset, brief_error
+from scanner.connectors.base import NormAlert, NormAsset, NormVuln, brief_error
 from scanner.connectors.registry import build_connector
 
 logger = logging.getLogger(__name__)
@@ -35,6 +35,7 @@ def connector_from_config(cfg: ConnectorConfig):
                            cfg.base_url, cfg.config or {}, secrets)
 
 
+MAX_CVES_PER_FINDING = 50
 MAX_ERRORS_LISTED = 20
 BATCH_SIZE = 200
 
@@ -79,7 +80,8 @@ async def run_sync(db: Session, cfg: ConnectorConfig) -> Dict:
     source = (cfg.kind.value if hasattr(cfg.kind, "value") else cfg.kind).lower()
     connector = connector_from_config(cfg)
     touched: set = set()
-    stats = {"assets": 0, "alerts": 0, "software": 0, "skipped_no_key": 0, "errors_total": 0, "errors": []}
+    stats = {"assets": 0, "alerts": 0, "software": 0, "vulns": 0, "vulns_rejected": 0, "vulns_capped": 0,
+             "skipped_no_key": 0, "assets_touched": 0, "errors_total": 0, "errors": []}
 
     # Assets
     try:
@@ -121,6 +123,38 @@ async def run_sync(db: Session, cfg: ConnectorConfig) -> Dict:
 
     _apply_in_batches(db, alerts, _do_alert, stats, touched, "alert")
 
+    # Vulnerabilities (VM connectors)
+    try:
+        vulns: List[NormVuln] = await connector.fetch_vulns()
+    except Exception as e:
+        vulns = []
+        _add_error(stats, f"fetch_vulns: {brief_error(e)}")
+
+    def _do_vuln(nv: NormVuln):
+        keys = {"hostname": nv.hostname, "ip": nv.ip, "mac": nv.mac}
+        if not has_identity(keys):
+            return [("skipped_no_key", None, 1)]
+        ids = list(dict.fromkeys(nv.cves or ([nv.vuln_id] if nv.vuln_id else [])))
+        out = []
+        if len(ids) > MAX_CVES_PER_FINDING:
+            out.append(("vulns_capped", None, len(ids) - MAX_CVES_PER_FINDING))
+            ids = ids[:MAX_CVES_PER_FINDING]
+        a = upsert_asset(db, keys, source)
+        for vid in ids:
+            try:
+                row = upsert_vuln(db, a, vid, nv.cvss, nv.title or "", source, severity=nv.severity,
+                                  status=nv.status, external_id=nv.external_id,
+                                  seen_at=_parse_dt(nv.last_found))
+            except ValueError:
+                out.append(("vulns_rejected", None, 1))
+                continue
+            if row is not None:
+                out.append(("vulns", None, 1))
+        out.append(("assets_touched", a.id, 0))
+        return out
+
+    _apply_in_batches(db, vulns, _do_vuln, stats, touched, "vuln")
+
     # Recompute risk cho asset bị chạm
     from api.asset_models import Asset
     for aid in touched:
@@ -135,7 +169,7 @@ async def run_sync(db: Session, cfg: ConnectorConfig) -> Dict:
 
     cfg.last_sync_at = datetime.utcnow()
     cfg.last_sync_status = "error" if stats["errors_total"] and not touched else "ok"
-    summary = f"Đồng bộ {stats['assets']} asset, {stats['alerts']} alert"
+    summary = f"Đồng bộ {stats['assets']} asset, {stats['alerts']} alert, {stats['vulns']} vuln"
     if stats["skipped_no_key"]:
         summary += f", skipped {stats['skipped_no_key']} without host key"
     if stats["errors_total"]:

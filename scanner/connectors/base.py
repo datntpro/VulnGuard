@@ -7,6 +7,7 @@ Asset + risk scoring + MCP không cần biết vendor nào.
 
 Hành động (action) như cô lập host là DESTRUCTIVE → luôn qua approval gate ở lớp gọi.
 """
+import re
 import ssl
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional
@@ -59,6 +60,33 @@ class NormAlert:
     raw: Optional[Dict] = None
 
 
+@dataclass
+class NormVuln:
+    """Vendor-neutral vulnerability finding on one host (VM scanners: Tenable, Qualys, OpenVAS, Wazuh)."""
+    hostname: Optional[str] = None
+    ip: Optional[str] = None
+    mac: Optional[str] = None
+    asset_external_id: Optional[str] = None
+    vuln_id: Optional[str] = None              # CVE id, or a vendor id when the finding has no CVE
+    cves: List[str] = field(default_factory=list)
+    cvss: Optional[float] = None
+    severity: Optional[str] = None             # critical|high|medium|low|info
+    status: str = "OPEN"                       # OPEN|CLOSED
+    title: Optional[str] = None
+    external_id: Optional[str] = None          # plugin id / QID / NVT OID
+    first_found: Optional[Any] = None
+    last_found: Optional[Any] = None
+
+
+CVE_RE = re.compile(r"CVE-\d{4}-\d{4,7}", re.ASCII)   # use fullmatch
+_DEFAULT_CLOSED = ("closed", "fixed", "resolved")
+
+
+def norm_status(value: Any, closed_values=_DEFAULT_CLOSED) -> str:
+    """Map a vendor status text to OPEN|CLOSED (case/whitespace-insensitive; unknown → OPEN)."""
+    return "CLOSED" if str(value or "").strip().lower() in {str(c).lower() for c in closed_values} else "OPEN"
+
+
 class ConnectorError(Exception):
     pass
 
@@ -101,6 +129,8 @@ class BaseConnector:
     secret_fields: List[str] = []
     config_fields: List[str] = []
     supports_isolate: bool = False
+    # False for vulnerability-management connectors: their findings are vulnerabilities, not EDR alerts
+    emits_alerts: bool = True
 
     def __init__(self, base_url: Optional[str], config: Dict[str, Any], secrets: Dict[str, str]):
         self.base_url = (base_url or "").rstrip("/")
@@ -115,6 +145,9 @@ class BaseConnector:
         return []
 
     async def fetch_alerts(self) -> List[NormAlert]:
+        return []
+
+    async def fetch_vulns(self) -> List[NormVuln]:
         return []
 
     async def isolate_host(self, external_id: str) -> Dict[str, Any]:

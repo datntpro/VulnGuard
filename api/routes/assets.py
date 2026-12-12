@@ -41,8 +41,9 @@ def _asset_out(a: Asset, detail: bool = False) -> dict:
                          for s in a.software]
         d["vulns"] = [{"cve": v.cve, "title": v.title, "cvss_score": v.cvss_score, "epss": v.epss,
                        "kev": v.kev, "risk_score": v.risk_score, "severity": v.severity,
-                       "source": v.source, "status": v.status}
-                      for v in sorted(a.vulns, key=lambda x: x.risk_score or 0, reverse=True)]
+                       "source": v.source, "status": v.status, "external_id": v.external_id,
+                       "first_seen": v.first_seen, "last_seen": v.last_seen}
+                      for v in sorted(a.vulns, key=lambda x: (x.status != "OPEN", -(x.risk_score or 0)))]
         d["alerts"] = [{"source": al.source, "title": al.title, "severity": al.severity,
                         "status": al.status, "technique": al.technique, "detected_at": al.detected_at}
                        for al in a.alerts]

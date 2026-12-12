@@ -24,3 +24,7 @@ def test_band_thresholds():
     assert band(40) == "MEDIUM"
     assert band(10) == "LOW"
     assert band(0) == "INFO"
+
+
+def test_asset_risk_with_no_open_vulns_is_zero():
+    assert asset_risk([], 0)["score"] == 0.0

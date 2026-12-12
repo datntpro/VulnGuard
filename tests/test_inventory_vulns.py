@@ -1,0 +1,154 @@
+"""AssetVuln write path: validation, close rules, status-aware scoring, sync of NormVuln."""
+import pytest
+
+from api.asset_models import Asset, AssetAlert, AssetVuln
+from scanner.assets.scoring import band
+from scanner.assets.service import recompute_asset_risk, upsert_asset, upsert_vuln, valid_vuln_id
+from scanner.connectors.base import NormVuln, norm_status
+from tests._inventory import FakeConnector, fresh_db, run_sync_with
+
+KEV = "CVE-2021-44228"      # seeded as KEV in conftest
+OTHER = "CVE-2020-0001"
+
+
+def _asset(db, host="h1", **kw):
+    a = upsert_asset(db, {"hostname": host, **kw}, "test")
+    db.commit()
+    return a
+
+
+def test_upsert_creates_updates_and_reopens():
+    with fresh_db() as db:
+        a = _asset(db)
+        v = upsert_vuln(db, a, "cve-2021-44228", 9.8, "t", "qualys_vmdr", "Critical", external_id="QID-1")
+        assert v.cve == KEV and v.status == "OPEN" and v.severity == "critical" and v.kev
+        assert v.first_seen and v.last_seen and v.external_id == "QID-1"
+        upsert_vuln(db, a, KEV, 9.8, "t", "qualys_vmdr", status="Fixed")
+        assert v.status == "CLOSED" and v.closed_at is not None
+        upsert_vuln(db, a, KEV, 9.8, "t", "qualys_vmdr", status="active")
+        assert v.status == "OPEN" and v.closed_at is None
+        assert db.query(AssetVuln).count() == 1
+
+
+def test_close_by_other_source_is_ignored_but_open_takes_ownership():
+    with fresh_db() as db:
+        a = _asset(db)
+        upsert_vuln(db, a, KEV, 9.8, "t", "tenable_io")
+        assert upsert_vuln(db, a, KEV, 9.8, "t", "qualys_vmdr", status="CLOSED") is None
+        assert db.query(AssetVuln).one().status == "OPEN"
+        upsert_vuln(db, a, KEV, 9.8, "t", "qualys_vmdr", status="OPEN")
+        assert db.query(AssetVuln).one().source == "qualys_vmdr"
+        upsert_vuln(db, a, KEV, 9.8, "t", "qualys_vmdr", status="CLOSED")
+        assert db.query(AssetVuln).one().status == "CLOSED"
+
+
+@pytest.mark.parametrize("bad", ["CVE-2021-44228<script>", "СVE-2021-44228", "", None,
+                                 "QID-" + "9" * 60, "FOO-1", "CVE-21-1", "javascript:alert(1)"])
+def test_invalid_ids_rejected(bad):
+    with fresh_db() as db:
+        a = _asset(db)
+        with pytest.raises(ValueError):
+            upsert_vuln(db, a, bad, 5.0, "t", "x")
+        assert db.query(AssetVuln).count() == 0
+
+
+@pytest.mark.parametrize("ok", ["QID-100001", "TENABLE-156032", "OPENVAS-1.3.6.1.4.1.25623.1.0.1"])
+def test_vendor_ids_accepted(ok):
+    assert valid_vuln_id(ok) == ok
+
+
+def test_cvss_title_severity_are_normalised():
+    with fresh_db() as db:
+        a = _asset(db)
+        for i, bad in enumerate(["NaN", "1e309", "abc", None]):
+            v = upsert_vuln(db, a, f"CVE-2021-{1000 + i}", bad, "x" * 10000, "t", "weird")
+            assert v.cvss_score is None and len(v.title) == 500 and v.severity is None
+        assert upsert_vuln(db, a, "CVE-2021-2000", -5, "t", "t").cvss_score == 0.0
+        assert upsert_vuln(db, a, "CVE-2021-2001", 55, "t", "t").cvss_score == 10.0
+
+
+def test_status_normalisation():
+    assert norm_status("fixed ") == "CLOSED" and norm_status("Active") == "OPEN" and norm_status(None) == "OPEN"
+    assert norm_status("OBSOLETE", ("obsolete",)) == "CLOSED"
+
+
+def test_vendor_id_gets_no_epss_kev():
+    with fresh_db() as db:
+        a = _asset(db)
+        v = upsert_vuln(db, a, "QID-42", 5.0, "t", "qualys_vmdr")
+        assert v.epss is None and not v.kev
+
+
+def test_recompute_counts_only_open_vulns():
+    with fresh_db() as db:
+        a = _asset(db, criticality="HIGH", exposure="INTERNET")
+        upsert_vuln(db, a, KEV, 10.0, "kev", "qualys_vmdr", status="CLOSED")
+        upsert_vuln(db, a, OTHER, 5.0, "other", "qualys_vmdr")
+        recompute_asset_risk(db, a)
+        f = a.risk_factors
+        assert f["open_vuln_count"] == 1 and f["closed_vuln_count"] == 1 and f["top_cve"] == OTHER
+        open_only = a.risk_score
+        closed = [v for v in a.vulns if v.status == "CLOSED"][0]
+        assert closed.risk_score == 0
+        upsert_vuln(db, a, OTHER, 5.0, "other", "qualys_vmdr", status="CLOSED")
+        recompute_asset_risk(db, a)
+        assert a.risk_score == 0 and band(a.risk_score) == "INFO" and a.risk_score < open_only
+
+
+@pytest.mark.parametrize("status", ["Fixed", "CLOSED", "dismissed", "False_Positive", "Resolved"])
+def test_closed_alert_statuses_do_not_count(status):
+    with fresh_db() as db:
+        a = _asset(db)
+        db.add(AssetAlert(asset_id=a.id, title="x", status=status))
+        db.add(AssetAlert(asset_id=a.id, title="y", status="open"))
+        db.commit()
+        recompute_asset_risk(db, a)
+        assert a.active_alert_count == 1
+
+
+def test_fetch_vulns_end_to_end(monkeypatch):
+    vulns = [
+        NormVuln(hostname="e1", vuln_id=KEV, cves=[KEV, OTHER], cvss=9.0, severity="critical", title="a",
+                 external_id="p1"),
+        NormVuln(ip="10.1.1.1", vuln_id="QID-7", status="CLOSED", title="b"),
+        NormVuln(vuln_id="CVE-2021-1111"),                           # no host key
+        NormVuln(hostname="e1", cves=["not-a-cve", "CVE-2021-3333"], cvss=4.0),
+        NormVuln(hostname="e2", cves=[f"CVE-2021-{5000 + i}" for i in range(60)], cvss=3.0),
+    ]
+    with fresh_db() as db:
+        cfg = run_sync_with(db, "QUALYS_VMDR", FakeConnector(vulns=vulns, emits_alerts=False), monkeypatch)
+        st = cfg.last_sync_stats
+        assert cfg.last_sync_status == "ok" and "vuln" in cfg.last_sync_message
+        assert st["skipped_no_key"] == 1 and st["vulns_rejected"] == 1 and st["vulns_capped"] == 10
+        e1 = db.query(Asset).filter(Asset.hostname == "e1").one()
+        assert sorted(v.cve for v in e1.vulns) == sorted([KEV, OTHER, "CVE-2021-3333"])
+        assert len(db.query(Asset).filter(Asset.hostname == "e2").one().vulns) == 50
+        ip_asset = db.query(Asset).filter(Asset.ip == "10.1.1.1").one()
+        assert ip_asset.risk_score == 0 and ip_asset.vulns[0].status == "CLOSED"
+        assert e1.risk_score > 0
+
+
+def test_m0014_applies_twice_on_a_pre_fix_table(tmp_path):
+    """Legacy asset_vulns (no new columns, NULL/empty status) → migration adds columns once, normalises status."""
+    from sqlalchemy import create_engine, text
+    from api.pentest_migrations import m0014_asset_vuln_fields as m
+    eng = create_engine(f"sqlite:///{tmp_path}/legacy.db")
+    with eng.begin() as c:
+        c.execute(text("CREATE TABLE asset_vulns (id VARCHAR PRIMARY KEY, asset_id VARCHAR, cve VARCHAR(50), "
+                       "status VARCHAR(20))"))
+        c.execute(text("INSERT INTO asset_vulns VALUES ('1','a','CVE-2021-1','')"))
+        c.execute(text("INSERT INTO asset_vulns VALUES ('2','a','CVE-2021-2','CLOSED')"))
+
+    def run():
+        for ddl in m.DDL:
+            try:
+                with eng.begin() as c:
+                    c.execute(text(ddl))
+            except Exception as e:
+                assert "duplicate column" in str(e).lower()
+    run()
+    run()
+    with eng.connect() as c:
+        cols = {r[1] for r in c.execute(text("PRAGMA table_info(asset_vulns)"))}
+        assert {"external_id", "first_seen", "last_seen", "closed_at"} <= cols
+        assert [r[0] for r in c.execute(text("SELECT status FROM asset_vulns ORDER BY id"))] == ["OPEN", "CLOSED"]

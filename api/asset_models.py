@@ -23,6 +23,10 @@ def gen_id():
     return str(uuid.uuid4())
 
 
+VULN_OPEN = "OPEN"
+VULN_CLOSED = "CLOSED"
+
+
 class AssetType(str, enum.Enum):
     HOST = "HOST"
     SERVER = "SERVER"
@@ -116,7 +120,11 @@ class AssetVuln(Base):
     source = Column(String(50), nullable=True)           # edr|scan|manual
     severity = Column(String(10), nullable=True)
     risk_score = Column(Float, default=0.0)              # điểm rủi ro riêng của vuln này trên asset
-    status = Column(String(20), default="OPEN")
+    status = Column(String(20), default="OPEN", index=True)   # OPEN|CLOSED
+    external_id = Column(String(200), nullable=True)     # plugin id / QID / NVT OID
+    first_seen = Column(DateTime, nullable=True)
+    last_seen = Column(DateTime, nullable=True)
+    closed_at = Column(DateTime, nullable=True)
     created_at = Column(DateTime, server_default=func.now())
 
     asset = relationship("Asset", back_populates="vulns")
