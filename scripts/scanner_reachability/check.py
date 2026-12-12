@@ -25,14 +25,16 @@ sys.path.insert(0, os.getcwd())  # image WORKDIR=/app; `python script.py` does n
 SEMGREP_WATCH = ["/site-packages/mcp/", "/wcmatch/", "/opentelemetry/propagate",
                  "/opentelemetry/trace/propagation/tracecontext", "/opentelemetry/trace/span.py",
                  "/semgrep/core_runner.py"]  # last one = positive control (always executed by a scan)
-CHECKOV_WATCH = ["/soupsieve/", "/bs4/", "/ecdsa/", "/checkov/common/runners/runner_registry.py"]
+CHECKOV_WATCH = ["/soupsieve/", "/bs4/", "/ecdsa/", "/policy_sentry/util/policy_files.py",
+                 "/checkov/common/runners/runner_registry.py"]
 # RUN-time calls that make an ignore invalid. Local-context reads such as get_current_span /
 # get_span_context / is_valid are NOT header parsing and are allowed.
 SEMGREP_FORBIDDEN = re.compile(r"^(mcp/|wcmatch/)|:(from_header|extract)$")
 # wcmatch IS reached in registry mode (rule `paths:` globs, ~650 globmatch calls): documented in the
 # CVE-2026-132276 entry. It stays forbidden for the offline/bundled scan.
 SEMGREP_REGISTRY_FORBIDDEN = re.compile(r"^mcp/|:(from_header|extract)$")
-CHECKOV_FORBIDDEN = re.compile(r"^(soupsieve/|bs4/|ecdsa/)")
+# policy_files.py = the only policy_sentry code that parses a caller-supplied JSON file with orjson (orjson ignores)
+CHECKOV_FORBIDDEN = re.compile(r"^(soupsieve/|bs4/|ecdsa/|policy_sentry/util/policy_files\.py)")
 # Positive controls: code the tool certainly executes. If the probe sees no RUN call here it is vacuous.
 SEMGREP_CONTROL_RUN = "semgrep/core_runner.py"
 CHECKOV_CONTROL_RUN = "checkov/common/runners/runner_registry.py"

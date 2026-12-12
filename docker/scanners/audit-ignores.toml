@@ -188,3 +188,55 @@ evidence = "probe (positive control: checkov runner_registry RUN>0): 0 soupsieve
 added = 2026-11-28
 expires = 2027-02-26
 tracking = "#101"
+
+# ---------------------------------------------------------------- checkov: orjson 3.13.0
+# orjson is a hard dependency of policy-sentry (via cloudsplaining, imported by checkov's terraform IAM checks).
+# 3.13.0 is the latest release and no fixed version exists (checked 2026-12-12), and policy-sentry requires orjson,
+# so it cannot be dropped from the lock. Only two orjson call sites exist in checkov + cloudsplaining + policy-sentry:
+# policy_sentry/shared/iam_data.py (loads the bundled IAM definition at import) and
+# policy_sentry/util/policy_files.py get_actions_from_json_policy_file (loads a caller-supplied file; never called by
+# checkov or cloudsplaining). check.py fails if that second function runs during a checkov scan. Re-verify on a new orjson release.
+[[ignore]]
+id = "PYSEC-2026-4403"
+aliases = ["CVE-2026-111182", "GHSA-8w9h-qcf8-jg86"]
+lock = "checkov"
+package = "orjson"
+version = "3.13.0"
+reason = "orjson.loads() key hash collisions: not reachable with scanned data; loads() only reads policy_sentry's bundled IAM definition at import (iam_data.py), a file shipped in the package."
+evidence = "grep of checkov 3.4.14, cloudsplaining and policy-sentry sources: orjson is called only in policy_sentry/shared/iam_data.py (bundled data, import time) and policy_sentry/util/policy_files.py; probe (scripts/scanner_reachability/check.py) fails the build if policy_files.py code RUNs in a checkov scan. No fixed orjson release exists."
+added = 2026-12-12
+expires = 2027-03-12
+tracking = "#245"
+[[ignore]]
+id = "PYSEC-2026-4404"
+aliases = ["CVE-2026-111186", "GHSA-gxwc-9pfr-x84p"]
+lock = "checkov"
+package = "orjson"
+version = "3.13.0"
+reason = "orjson.dumps() heap overflow: not reachable with scanned data; nothing in checkov, cloudsplaining or policy_sentry calls orjson.dumps (only two orjson.loads call sites exist)."
+evidence = "grep of checkov 3.4.14, cloudsplaining and policy-sentry sources: orjson is called only in policy_sentry/shared/iam_data.py (bundled data, import time) and policy_sentry/util/policy_files.py; probe (scripts/scanner_reachability/check.py) fails the build if policy_files.py code RUNs in a checkov scan. No fixed orjson release exists."
+added = 2026-12-12
+expires = 2027-03-12
+tracking = "#245"
+[[ignore]]
+id = "PYSEC-2026-4405"
+aliases = ["CVE-2026-111189", "GHSA-xx49-6mph-j9xm"]
+lock = "checkov"
+package = "orjson"
+version = "3.13.0"
+reason = "orjson.loads() on a released memoryview: not reachable with scanned data; the two loads() calls receive bytes from Path.read_bytes(), never a memoryview."
+evidence = "grep of checkov 3.4.14, cloudsplaining and policy-sentry sources: orjson is called only in policy_sentry/shared/iam_data.py (bundled data, import time) and policy_sentry/util/policy_files.py; probe (scripts/scanner_reachability/check.py) fails the build if policy_files.py code RUNs in a checkov scan. No fixed orjson release exists."
+added = 2026-12-12
+expires = 2027-03-12
+tracking = "#245"
+[[ignore]]
+id = "PYSEC-2026-4406"
+aliases = ["CVE-2026-120506", "GHSA-x24x-6cph-g679"]
+lock = "checkov"
+package = "orjson"
+version = "3.13.0"
+reason = "orjson.dumps() nested-array overflow: not reachable with scanned data; nothing in checkov, cloudsplaining or policy_sentry calls orjson.dumps."
+evidence = "grep of checkov 3.4.14, cloudsplaining and policy-sentry sources: orjson is called only in policy_sentry/shared/iam_data.py (bundled data, import time) and policy_sentry/util/policy_files.py; probe (scripts/scanner_reachability/check.py) fails the build if policy_files.py code RUNs in a checkov scan. No fixed orjson release exists."
+added = 2026-12-12
+expires = 2027-03-12
+tracking = "#245"
