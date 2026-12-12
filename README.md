@@ -95,6 +95,7 @@ The Pentest Agent additionally uses **katana** (crawl), **nmap**, **ffuf**, **sq
 - **Listens on `127.0.0.1` by default** — to reach it from other machines on your LAN set `VULNGUARD_BIND=0.0.0.0` (Docker **and** native; `VULNGUARD_HOST` is a deprecated alias) with auth enabled, `ALLOWED_HOSTS` set and ideally TLS — see [LAN access](docs/wiki/LAN-Access.md). The app refuses to start on a non-loopback bind with `AUTH_ENABLED=false`; the pentest MITM proxy has its own `PENTEST_PROXY_BIND` (loopback).
 - **Auth + RBAC — first login depends on how you installed:**
   - **Native (`setup.sh`):** the ADMIN account is created automatically; the password is written to `storage/admin_credentials.txt` (chmod 600, **not printed to the terminal**). Read it, log in, change the password, delete the file.
+  - **Forgot the ADMIN password?** Reset it on the server with `python -m scripts.reset_admin_password --email <admin-email>` — see [`docs/ADMIN_PASSWORD_RESET.md`](docs/ADMIN_PASSWORD_RESET.md).
   - **Docker (`docker compose up`):** no ADMIN is pre-created — the login page shows a first-time **setup** form that asks for a **setup token**. Get it from `storage/setup_token`, or `docker exec vulnguard-api cat /app/storage/setup_token`, or set `VULNGUARD_SETUP_TOKEN`.
 - **Secrets encrypted at rest** (Fernet): cloud AI keys, connector credentials — only hints are shown, never raw values.
 - **Cloud AI is opt-in**; in hybrid/cloud mode only findings + redacted code context are sent (secrets and Vietnamese PII such as CCCD/phone/email/internal IPs are masked first).
@@ -193,6 +194,7 @@ GitHub Actions khép vòng: **`ci.yml`** chạy bộ test + **gate bảo mật B
 - **Chỉ nghe `127.0.0.1` mặc định** — mở cho máy khác trong LAN bằng `VULNGUARD_BIND=0.0.0.0` (dùng chung cho Docker và native; `VULNGUARD_HOST` là alias deprecated) cùng `ALLOWED_HOSTS=<ip/hostname LAN>`, auth bật và nên có TLS — xem [Truy cập từ máy khác trong LAN](docs/wiki/LAN-Access.md). App từ chối khởi động nếu bind LAN mà `AUTH_ENABLED=false`; proxy MITM của Pentest có `PENTEST_PROXY_BIND` riêng (mặc định loopback).
 - **Đăng nhập + RBAC — lần đầu khác nhau tuỳ cách cài:**
   - **Native (`setup.sh`):** tài khoản ADMIN được tạo tự động; mật khẩu ghi vào `storage/admin_credentials.txt` (chmod 600, **không in ra màn hình**). Đọc file, đăng nhập, đổi mật khẩu rồi xoá file.
+  - **Quên mật khẩu ADMIN?** Đặt lại ngay trên máy chủ bằng `python -m scripts.reset_admin_password --email <email-admin>` — xem [`docs/ADMIN_PASSWORD_RESET.md`](docs/ADMIN_PASSWORD_RESET.md).
   - **Docker (`docker compose up`):** **không** tạo sẵn ADMIN — trang đăng nhập hiện form **thiết lập lần đầu** yêu cầu **setup token**. Lấy token tại `storage/setup_token`, hoặc `docker exec vulnguard-api cat /app/storage/setup_token`, hoặc đặt `VULNGUARD_SETUP_TOKEN`.
 - **Secret mã hoá at-rest** (Fernet): key cloud AI, credential connector — chỉ hiện hint, không lộ raw.
 - **Cloud AI là opt-in**; chế độ hybrid/cloud chỉ gửi finding + ngữ cảnh code đã redact.

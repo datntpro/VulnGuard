@@ -78,3 +78,13 @@ Quản lý user (`/api/auth/users`): luôn phải còn ít nhất 1 ADMIN đang 
 ## Bắt đổi mật khẩu lần đầu
 
 Tài khoản do `scripts/bootstrap_admin.py` tạo, user do ADMIN tạo mới và user bị ADMIN đặt lại mật khẩu đều có `must_change_password=True`. API **chặn** mọi path (trừ `/api/auth/me`, `change-password`, `logout`, `logout-all`, `status`, `/api/features`, `/api/health`) bằng 403 `code: must_change_password` cho tới khi người dùng đổi mật khẩu; giao diện web hiện hộp đổi mật khẩu bắt buộc.
+
+## Quên mật khẩu ADMIN
+
+Khi ADMIN quên mật khẩu và không còn ADMIN nào đăng nhập được, đặt lại ngay trên máy chủ:
+
+```bash
+python -m scripts.reset_admin_password --email admin@vulnguard.local
+```
+
+Lệnh hỏi mật khẩu mới qua getpass (2 lần), kiểm chính sách mật khẩu, xoá cờ `must_change_password` và tăng `token_version` (thu hồi mọi phiên/token cũ). Fail-closed: email không tồn tại hoặc không phải ADMIN → không đổi gì. Chi tiết và lưu ý bảo mật: [`docs/ADMIN_PASSWORD_RESET.md`](../ADMIN_PASSWORD_RESET.md).
