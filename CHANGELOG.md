@@ -20,6 +20,9 @@
 ### Supply chain — relock review
 - The Relock pull request body now lists package names that are new in a lock file (a plain-text check in the write job), so a reviewer sees them before merging. The audit report calls packages whose resolved version trails PyPI "behind latest" instead of "capped upstream".
 
+### Supply chain — semgrep smoke scan in the API image (#246)
+- The API image build now runs a real offline semgrep scan (bundled rules, small fixture, as the app user) and fails unless it reports a finding and no errors; before, only `semgrep --version` was checked.
+
 ### Security — path policy: depth and symlinks (#209)
 - A directory chosen for a path scan is now walked (without following symlinks) and refused when, at any depth, it holds a symlink into the app storage or shows the storage under another path; before, installs without `/proc` looked 3 levels down only. A directory too large to check completely (more than 100,000 folders, or 5 seconds) is refused too: choose a narrower folder. The check runs outside the request loop, at most two at a time.
 - Bandit, checkov and detect-secrets no longer report from files they reach through a symlink.
