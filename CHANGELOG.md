@@ -5,6 +5,9 @@
 ### Supply chain — orjson advisories in the checkov lock (#245)
 - Four new orjson 3.13.0 advisories (no fixed release; orjson is required by policy-sentry) are recorded as expiring, evidenced ignores in `docker/scanners/audit-ignores.toml`. The reachability probe now records every orjson `loads`/`dumps` call and fails on any `dumps` or any `loads` other than policy-sentry's import-time IAM data load, with positive controls on an IAM-policy fixture. Review date: 2027-03-12.
 
+### Supply chain — semgrep smoke scan in the API image (#246)
+- The API image build now runs a real offline semgrep scan (bundled rules, small fixture, as the app user) and fails unless it reports a finding and no errors; before, only `semgrep --version` was checked.
+
 ### Security — path policy: depth and symlinks (#209)
 - A directory chosen for a path scan is now walked (without following symlinks) and refused when, at any depth, it holds a symlink into the app storage or shows the storage under another path; before, installs without `/proc` looked 3 levels down only. A directory too large to check completely (more than 100,000 folders, or 5 seconds) is refused too: choose a narrower folder. The check runs outside the request loop, at most two at a time.
 - Bandit, checkov and detect-secrets no longer report from files they reach through a symlink.
