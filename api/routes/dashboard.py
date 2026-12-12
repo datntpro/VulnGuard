@@ -103,7 +103,7 @@ def overview(db: Session = Depends(get_db)):
         if (a.risk_score or 0) > 0:
             top_risks.append({"type": "asset", "name": a.hostname or a.ip,
                               "risk_score": a.risk_score, "band": band(a.risk_score or 0),
-                              "detail": f"{a.active_alert_count or 0} cảnh báo EDR · {len(a.vulns)} CVE",
+                              "detail": f"{a.active_alert_count or 0} cảnh báo EDR · {sum(1 for v in a.vulns if v.status == 'OPEN')} CVE",
                               "id": a.id})
 
     # ── Xu hướng: scan 14 ngày gần nhất ──

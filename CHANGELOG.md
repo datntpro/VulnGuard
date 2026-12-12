@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+### Inventory — vulnerability records with status; scoring counts open vulnerabilities only
+- Asset vulnerabilities now carry a vendor id, first/last seen and closed time (migration `m0014`, additive). A closed vulnerability no longer contributes to asset risk, and the asset detail, MCP `get_asset`, dashboard and pentest context list/count open ones. Connectors can emit vendor-neutral findings (`fetch_vulns`), written by the sync with id validation (CVE or `QID-`/`TENABLE-`/`OPENVAS-` ids), CVSS clamping and a per-finding cap of 50 CVEs. A "fixed" report only closes a vulnerability that the same source reported. EDR alert statuses `fixed`/`dismissed`/`false_positive` no longer count as active. No connector is switched yet.
+
 ### Connectors — sync no longer sticks at `running`
 - Any failure in a connector sync now ends with status `error` and a readable message (the session is rolled back first), also on cancellation. Rows left at `running` by a restart are reset to `error` at start-up. Records with no hostname, IP or MAC are skipped and counted instead of creating `unknown:` assets, and a record that fails to save no longer aborts the batch: work is committed in batches of 200 and a failing batch is replayed record by record (at most 20 errors are listed in the message).
 

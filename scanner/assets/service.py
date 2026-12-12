@@ -5,6 +5,8 @@ dedup_key: ưu tiên mac → hostname(lower) → ip. Nhờ vậy cùng 1 máy đ
 đúng (nếu có mac/hostname). Observation thô từ connector được normalize rồi upsert.
 """
 import logging
+import math
+import re
 from datetime import datetime
 from typing import Dict, List, Optional
 
@@ -13,7 +15,9 @@ from sqlalchemy.orm import Session
 
 from api.asset_models import (
     Asset, AssetAlert, AssetSoftware, AssetVuln, AssetType, Criticality, Exposure,
+    VULN_CLOSED, VULN_OPEN,
 )
+from scanner.connectors.base import CVE_RE, norm_status
 from scanner.assets.scoring import asset_risk, band, score_vuln_row
 from scanner.intel.feeds import epss_for, is_kev
 
@@ -139,37 +143,99 @@ def upsert_alert(db: Session, asset: Asset, norm: Dict, source: str):
     db.flush()
 
 
+_VENDOR_ID_RE = re.compile(r"(QID|TENABLE|OPENVAS)-[A-Za-z0-9.\-]{1,40}", re.ASCII)
+_SEVERITIES = {"critical": "critical", "high": "high", "medium": "medium", "moderate": "medium",
+               "low": "low", "info": "info", "informational": "info", "untriaged": "info"}
+_CLOSED_ALERT = ("closed", "resolved", "fixed", "dismissed", "false_positive")
+
+
+def valid_vuln_id(vuln_id) -> Optional[str]:
+    """Canonical id: an uppercase CVE, or a vendor id (QID-/TENABLE-/OPENVAS-). None when invalid."""
+    v = str(vuln_id or "").strip()
+    if not v or len(v) > 50:
+        return None
+    if CVE_RE.fullmatch(v.upper()):
+        return v.upper()
+    return v if _VENDOR_ID_RE.fullmatch(v) else None
+
+
+def _clean_cvss(cvss) -> Optional[float]:
+    if isinstance(cvss, bool):
+        return None
+    try:
+        f = float(cvss)
+    except (TypeError, ValueError):
+        return None
+    return None if not math.isfinite(f) else max(0.0, min(10.0, f))
+
+
 def upsert_vuln(db: Session, asset: Asset, cve: str, cvss: Optional[float], title: str,
-                source: str, severity: Optional[str] = None) -> AssetVuln:
-    cve = cve.upper()
-    v = db.query(AssetVuln).filter(AssetVuln.asset_id == asset.id, AssetVuln.cve == cve).first()
-    if not v:
-        v = AssetVuln(asset_id=asset.id, cve=cve)
+                source: str, severity: Optional[str] = None, status: str = VULN_OPEN,
+                external_id: Optional[str] = None, seen_at: Optional[datetime] = None) -> Optional[AssetVuln]:
+    """Create/update one vulnerability row (unique per asset + id).
+
+    Raises ValueError for an invalid id. A CLOSED update closes the row only when the same source
+    owns it (or it is already closed): one scanner reporting "fixed" must not close a finding another
+    scanner still sees. An OPEN update from any source (re)opens the row and takes ownership.
+    Returns None when a CLOSED update is ignored.
+    """
+    vid = valid_vuln_id(cve)
+    if vid is None:
+        raise ValueError("invalid vulnerability id")
+    status = norm_status(status)
+    now = datetime.utcnow()
+    if seen_at is not None and seen_at <= now:       # a vendor timestamp in the future is not trusted
+        now = seen_at
+    v = db.query(AssetVuln).filter(AssetVuln.asset_id == asset.id, AssetVuln.cve == vid).first()
+    if v is None:
+        v = AssetVuln(asset_id=asset.id, cve=vid, status=VULN_OPEN, first_seen=now)
         db.add(v)
-    v.cvss_score = cvss if cvss is not None else v.cvss_score
-    v.title = (title or v.title or cve)[:500]
+    elif status == VULN_CLOSED and v.status != VULN_CLOSED and v.source != source:
+        return None
+    sev = _SEVERITIES.get(str(severity or "").strip().lower())
+    clean = _clean_cvss(cvss)
+    if clean is not None:
+        v.cvss_score = clean
+    v.title = (str(title) if title else (v.title or vid))[:500]
     v.source = source
-    v.severity = severity or v.severity
-    v.epss = epss_for(cve)
-    v.kev = is_kev(cve)
+    v.severity = sev or v.severity
+    if external_id:
+        v.external_id = str(external_id)[:200]
+    v.last_seen = now
+    if status == VULN_CLOSED:
+        if v.status != VULN_CLOSED:
+            v.closed_at = now
+        v.status = VULN_CLOSED
+    else:
+        v.status = VULN_OPEN
+        v.closed_at = None
+    if CVE_RE.fullmatch(vid):
+        v.epss = epss_for(vid)
+        v.kev = is_kev(vid)
     db.flush()
     return v
 
 
 def recompute_asset_risk(db: Session, asset: Asset) -> float:
-    """Enrich + chấm điểm từng vuln, rồi tổng hợp điểm asset. Trả risk_score."""
+    """Enrich + chấm điểm từng vuln MỞ, rồi tổng hợp điểm asset. Vuln đã đóng không tính. Trả risk_score."""
     active_alerts = db.query(AssetAlert).filter(
         AssetAlert.asset_id == asset.id,
-        AssetAlert.status.notin_(["closed", "resolved", "CLOSED", "RESOLVED"]),
+        func.lower(AssetAlert.status).notin_(_CLOSED_ALERT),
     ).count()
     asset.active_alert_count = active_alerts
     scores = []
+    closed = 0
     top = None   # factors của vuln rủi ro cao nhất — để giải thích threat/context trên asset
     for v in asset.vulns:
-        if v.epss is None:
-            v.epss = epss_for(v.cve)
-        if not v.kev:
-            v.kev = is_kev(v.cve)
+        if v.status != VULN_OPEN:
+            v.risk_score = 0.0
+            closed += 1
+            continue
+        if CVE_RE.fullmatch(v.cve or ""):
+            if v.epss is None:
+                v.epss = epss_for(v.cve)
+            if not v.kev:
+                v.kev = is_kev(v.cve)
         r = score_vuln_row(v, asset)
         v.risk_score = r["score"]
         scores.append(r["score"])
@@ -177,7 +243,8 @@ def recompute_asset_risk(db: Session, asset: Asset) -> float:
             top = (r["score"], v.cve, r["factors"])
     agg = asset_risk(scores, active_alerts)
     asset.risk_score = agg["score"]
-    factors = {**agg["factors"], "band": band(agg["score"]), "vuln_count": len(scores)}
+    factors = {**agg["factors"], "band": band(agg["score"]), "vuln_count": len(scores),
+               "open_vuln_count": len(scores), "closed_vuln_count": closed}
     if top:
         factors["top_cve"] = top[1]
         factors["threat_mult"] = top[2].get("threat_mult")

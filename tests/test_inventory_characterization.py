@@ -53,6 +53,9 @@ def test_qualys_fixed_detection_does_not_raise_risk(monkeypatch):
         run_sync_with(db, "QUALYS_VMDR", conn, monkeypatch)
         a = db.query(Asset).filter(Asset.hostname == "db-01.corp.local").one()
         assert a.risk_score == 0 and a.active_alert_count == 0
+        # active VM findings are vulnerabilities, not EDR alerts: no alert floor on the asset
+        b = db.query(Asset).filter(Asset.hostname == "app-01.corp.local").one()
+        assert b.active_alert_count == 0
 
 
 @_bug("B3", "PR-5")
