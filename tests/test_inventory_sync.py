@@ -9,7 +9,7 @@ from api.connector_models import ConnectorConfig
 from scanner.assets import service
 from scanner.connectors import sync
 from scanner.connectors.base import NormAlert, NormAsset
-from tests._inventory import FakeConnector, fresh_db, load_fixture, make_config, run_sync_with
+from tests._inventory import run_async, FakeConnector, fresh_db, load_fixture, make_config, run_sync_with
 
 
 def _sync_bg_with(db, monkeypatch, fake=None, run_sync=None):
@@ -34,7 +34,7 @@ def _status(db, cid):
 def test_exception_in_fetch_ends_in_error_status(monkeypatch):
     with fresh_db() as db:
         routes, cid = _sync_bg_with(db, monkeypatch, fake=FakeConnector(raises=RuntimeError("boom")))
-        asyncio.run(routes._sync_bg(cid))
+        run_async(routes._sync_bg(cid))
         status, msg = _status(db, cid)
         assert status == "error" and "boom" in msg
         assert cid not in routes._running
@@ -48,7 +48,7 @@ def test_failed_flush_then_exception_is_recorded(monkeypatch):
             session.add(Asset(dedup_key="host:dup"))
             session.flush()          # IntegrityError, session now needs rollback
         routes, cid = _sync_bg_with(db, monkeypatch, run_sync=bad_sync)
-        asyncio.run(routes._sync_bg(cid))
+        run_async(routes._sync_bg(cid))
         assert _status(db, cid)[0] == "error"
 
 
@@ -58,7 +58,7 @@ def test_cancelled_sync_ends_in_error_status(monkeypatch):
             raise asyncio.CancelledError()
         routes, cid = _sync_bg_with(db, monkeypatch, run_sync=cancelled)
         with pytest.raises(asyncio.CancelledError):
-            asyncio.run(routes._sync_bg(cid))
+            run_async(routes._sync_bg(cid))
         status, msg = _status(db, cid)
         assert status == "error" and "interrupted" in msg
 
@@ -119,7 +119,7 @@ def test_error_list_is_capped(monkeypatch):
     monkeypatch.setattr(service, "compute_dedup_key", lambda m, h, i: "host:same")
     with fresh_db() as db:
         fake = FakeConnector(assets=[NormAsset(hostname=f"n{i}") for i in range(60)])
-        stats = asyncio.run(_run(db, fake, monkeypatch))
+        stats = run_async(_run(db, fake, monkeypatch))
         assert stats["errors_total"] == 59 and len(stats["errors"]) == 20
 
 
