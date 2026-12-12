@@ -184,9 +184,13 @@ CI không có máy Windows/WSL2, nên kiểm một lần bằng tay. Đặt `SCA
 | 4 | Docker Desktop (Windows) | `SCAN_WORKSPACE` trỏ vào thư mục cha của `<VG>` | `/workspace` và đường dẫn tới `storage` bị từ chối; thư mục dự án khác quét được |
 | 5 | Windows native | `mklink /J <root>\proj\data <VG>\storage\db` | `proj` bị từ chối (junction không được tính là symlink; việc chặn dựa vào so inode) |
 | 6 | WSL2 hoặc Windows, bật File Assistant | `FILE_ASSISTANT_ALLOWED_ROOTS` là thư mục cha của `<VG>`, mở một file trong `<VG>/storage/db` | Bị từ chối; file trong `clean` mở được |
-| 7 | Mỗi môi trường | Quét một repo lớn thật (có `node_modules`), kể cả trên `/mnt/c` | Ghi thời gian chờ. Quá 5 giây hoặc 100.000 thư mục thì bị từ chối với thông báo "thư mục quá lớn" |
+| 7 | Mỗi môi trường | Quét một repo lớn thật (có `node_modules`), kể cả trên `/mnt/c` | Ghi thời gian chờ. Quá giới hạn (mặc định 5 giây hoặc 100.000 thư mục, xem `PATH_CHECK_MAX_SECONDS` / `PATH_CHECK_MAX_DIRS`) thì bị từ chối với thông báo "thư mục quá lớn" |
 
 Ghi lại phiên bản Windows/WSL và kết quả từng dòng vào issue #209.
+
+### Giới hạn kiểm tra thư mục
+
+Việc duyệt thư mục quét có hai giới hạn, đặt trong `.env`: `PATH_CHECK_MAX_DIRS` (mặc định 100000, từ 1000 đến 2000000) và `PATH_CHECK_MAX_SECONDS` (mặc định 5, từ 1 đến 120). Giá trị ngoài khoảng làm app không khởi động. Chạm giới hạn thì thư mục vẫn bị từ chối (không bao giờ cho qua khi chưa duyệt hết). Trên bind mount chậm (Docker Desktop, WSL2 `/mnt/c`) có thể tăng lên, ví dụ `PATH_CHECK_MAX_SECONDS=30`; đổi lại một lần kiểm tra giữ một trong hai worker lâu hơn. Việc tìm bí danh lúc khởi động (`_ALIAS_*`) không đổi; việc so bảng mount vẫn bao phủ mọi độ sâu.
 
 ## Cập nhật code mới
 

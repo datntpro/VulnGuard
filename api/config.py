@@ -28,6 +28,10 @@ class Settings(BaseSettings):
     coworker_url: str = "http://host.docker.internal:8765"
     coworker_timeout: int = 30
     max_scans_per_project: int = 5
+    # Bounds of the walk that checks a chosen scan directory for links into the app storage.
+    # A walk that hits a bound is refused (fail-closed). Out-of-range values stop start-up.
+    path_check_max_dirs: int = Field(100_000, ge=1_000, le=2_000_000)
+    path_check_max_seconds: float = Field(5.0, ge=1.0, le=120.0)
     max_crawls_per_domain: int = 5   # rolling — giống max_scans_per_project, cho domain sitemap crawl
     block_severity_threshold: Literal["CRITICAL", "HIGH", "MEDIUM", "LOW"] = "HIGH"
     app_env: str = "production"
