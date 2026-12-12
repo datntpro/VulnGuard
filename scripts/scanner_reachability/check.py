@@ -25,19 +25,35 @@ sys.path.insert(0, os.getcwd())  # image WORKDIR=/app; `python script.py` does n
 SEMGREP_WATCH = ["/site-packages/mcp/", "/wcmatch/", "/opentelemetry/propagate",
                  "/opentelemetry/trace/propagation/tracecontext", "/opentelemetry/trace/span.py",
                  "/semgrep/core_runner.py"]  # last one = positive control (always executed by a scan)
-CHECKOV_WATCH = ["/soupsieve/", "/bs4/", "/ecdsa/", "/checkov/common/runners/runner_registry.py"]
+CHECKOV_WATCH = ["/soupsieve/", "/bs4/", "/ecdsa/", "/policy_sentry/util/policy_files.py",
+                 "/cloudsplaining/scan/statement_detail.py", "@orjson",
+                 "/checkov/common/runners/runner_registry.py"]
 # RUN-time calls that make an ignore invalid. Local-context reads such as get_current_span /
 # get_span_context / is_valid are NOT header parsing and are allowed.
 SEMGREP_FORBIDDEN = re.compile(r"^(mcp/|wcmatch/)|:(from_header|extract)$")
 # wcmatch IS reached in registry mode (rule `paths:` globs, ~650 globmatch calls): documented in the
 # CVE-2026-132276 entry. It stays forbidden for the offline/bundled scan.
 SEMGREP_REGISTRY_FORBIDDEN = re.compile(r"^mcp/|:(from_header|extract)$")
-CHECKOV_FORBIDDEN = re.compile(r"^(soupsieve/|bs4/|ecdsa/)")
+# orjson (CVE ignores for orjson 3.13.0): any dumps() call is forbidden, and so is any loads() call except the one that
+# reads policy-sentry's own IAM definition at import time. policy_files.py (loads a caller-supplied file) is forbidden too.
+CHECKOV_FORBIDDEN = re.compile(r"^(soupsieve/|bs4/|ecdsa/|policy_sentry/util/policy_files\.py:get_actions_from_json_policy_file(?: x\d+)?$"
+                               r"|orjson\.dumps@|orjson\.loads@(?!policy_sentry/shared/iam_data\.py:load_iam_definition(?: x\d+)?$))")
+# Positive controls for the orjson guard: cloudsplaining's IAM analysis must really run on the terraform fixture, and
+# the one allowed orjson.loads must be seen, otherwise the orjson probe is vacuous.
+CHECKOV_TF_CONTROLS = ("cloudsplaining/scan/statement_detail.py",)
+# Module-level (import-time) orjson calls are checked too: only the policy-sentry IAM definition load is allowed.
+CHECKOV_FORBIDDEN_IMPORT = re.compile(r"^orjson\.(dumps@|loads@(?!policy_sentry/shared/iam_data\.py:load_iam_definition(?: x\d+)?$))")
+CHECKOV_ORJSON_CONTROL = "orjson.loads@policy_sentry/shared/iam_data.py:load_iam_definition"
 # Positive controls: code the tool certainly executes. If the probe sees no RUN call here it is vacuous.
 SEMGREP_CONTROL_RUN = "semgrep/core_runner.py"
 CHECKOV_CONTROL_RUN = "checkov/common/runners/runner_registry.py"
 
-TF = 'resource "aws_s3_bucket" "b" {\n  bucket = "probe-bucket"\n  acl    = "public-read"\n}\n'
+TF = (
+    'resource "aws_s3_bucket" "b" {\n  bucket = "probe-bucket"\n  acl    = "public-read"\n}\n'
+    # IAM policy: makes checkov run its cloudsplaining-based checks (policy_sentry/orjson path) in the probe
+    'resource "aws_iam_policy" "p" {\n  name   = "probe-policy"\n  policy = jsonencode({\n'
+    '    Version   = "2012-10-17"\n    Statement = [{ Effect = "Allow", Action = "*", Resource = "*" }]\n  })\n}\n'
+)
 
 
 class Captured(list):
@@ -99,7 +115,7 @@ def parse_probe(lines):
 
 
 def run_probed(argv, watch, forbidden, label, control_run, require_import=None, timeout=600,
-               cwd=None, extra_env=None):
+               cwd=None, extra_env=None, extra_controls=(), forbidden_import=None):
     """Run argv under the probe. Returns (ok, CompletedProcess). Fails when a forbidden call RUNs,
     or when a positive control is missing (the probe/scan would be vacuous)."""
     out = tempfile.NamedTemporaryFile(prefix="vgprobe-", suffix=".txt", delete=False)
@@ -131,12 +147,19 @@ def run_probed(argv, watch, forbidden, label, control_run, require_import=None, 
           f"IMPORT_keys={len(imports)} RUN_keys={len(runs)} forbidden={len(bad)}")
     for r in runs:
         print(f"    RUN {r}{'   <-- FORBIDDEN' if r in bad else ''}")
-    ok = not bad
+    bad_imp = [i for i in imports if forbidden_import and forbidden_import.search(i)]
+    for i in bad_imp:
+        print(f"    IMPORT {i}   <-- FORBIDDEN")
+    ok = not bad and not bad_imp
     if not any(control_run in r for r in runs):
         print(f"[{label}] FAIL: positive control missing - no RUN call in {control_run}; probe is vacuous or the tool did not run")
         ok = False
         print(f"    stdout tail: {p.stdout[-800:]!r}")
         print(f"    stderr tail: {p.stderr[-1500:]!r}")
+    for ctl in extra_controls:
+        if not any(ctl in r for r in runs + imports):
+            print(f"[{label}] FAIL: positive control missing - no call recorded for {ctl}; the guarded code path never ran")
+            ok = False
     if require_import and not any(ln.startswith(require_import) for ln in imports):
         print(f"[{label}] FAIL: expected IMPORT calls in {require_import}* (pysemgrep path not exercised); probe unproven")
         ok = False
@@ -223,8 +246,9 @@ def main():
             ok = False
         for argv in argvs:
             name = checkov_pass_name(argv)
+            ctls = (CHECKOV_ORJSON_CONTROL, *CHECKOV_TF_CONTROLS) if name == "terraform" else (CHECKOV_ORJSON_CONTROL,)
             good, p = run_probed(argv, CHECKOV_WATCH, CHECKOV_FORBIDDEN, f"checkov {name}",
-                                 CHECKOV_CONTROL_RUN)
+                                 CHECKOV_CONTROL_RUN, extra_controls=ctls, forbidden_import=CHECKOV_FORBIDDEN_IMPORT)
             ok &= good
             # Only the terraform pass has anything to report on this fixture; the other must still exit 0/1.
             if name == "terraform" and "failed_checks" not in p.stdout:

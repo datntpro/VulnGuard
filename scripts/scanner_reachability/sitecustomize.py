@@ -17,6 +17,9 @@ _WATCH = [w for w in os.environ.get("VG_PROBE_WATCH", "").split(",") if w]
 _OUT = os.environ.get("VG_PROBE_OUT")
 _RUN = {}
 _IMP = {}
+# "@orjson" in VG_PROBE_WATCH: also record every call into orjson's C functions (loads/dumps) with the calling
+# Python file, as `orjson.<fn>@<caller file>:<caller function>` (c_call events carry the builtin in `arg`).
+_ORJSON = "@orjson" in _WATCH
 
 
 def _is_import(frame):
@@ -29,6 +32,13 @@ def _is_import(frame):
 
 
 def _profile(frame, event, arg):
+    if event == "c_call":
+        if _ORJSON and getattr(arg, "__name__", "") in ("loads", "dumps") and "orjson" in (getattr(arg, "__module__", "") or ""):
+            code = frame.f_code
+            key = f"orjson.{arg.__name__}@{code.co_filename.split('site-packages/')[-1]}:{code.co_name}"
+            bucket = _IMP if _is_import(frame) else _RUN
+            bucket[key] = bucket.get(key, 0) + 1
+        return
     if event != "call":
         return
     code = frame.f_code

@@ -188,3 +188,61 @@ evidence = "probe (positive control: checkov runner_registry RUN>0): 0 soupsieve
 added = 2026-11-28
 expires = 2027-02-26
 tracking = "#101"
+
+# ---------------------------------------------------------------- checkov: orjson 3.13.0
+# orjson is a hard dependency of policy-sentry (via cloudsplaining, imported by checkov's terraform IAM checks).
+# 3.13.0 is the latest release and no fixed version exists (checked 2026-12-12), and policy-sentry requires orjson,
+# so it cannot be dropped from the lock. Only two orjson call sites exist in checkov + cloudsplaining + policy-sentry:
+# policy_sentry/shared/iam_data.py (loads the IAM definition at import: the bundled file, or $HOME/.policy_sentry/iam-definition.json
+# when that exists, which is a service-side path and never comes from the scanned repository) and
+# policy_sentry/util/policy_files.py get_actions_from_json_policy_file (loads a caller-supplied file; never called by
+# checkov or cloudsplaining). rdflib (pulled in by spdx-tools) also uses orjson opportunistically for loads/dumps in its
+# JSON-LD plugins, but it is only imported for checkov's SPDX output, and VulnGuard runs `--output json`.
+# The reachability probe (scripts/scanner_reachability/check.py) watches orjson itself: it fails the build on ANY
+# orjson.dumps call and on any orjson.loads call other than that one import-time IAM load, and its positive controls
+# require that load and cloudsplaining's IAM analysis to actually run on a terraform IAM-policy fixture.
+# Re-verify on a new orjson release.
+[[ignore]]
+id = "PYSEC-2026-4403"
+aliases = ["CVE-2026-111182", "GHSA-8w9h-qcf8-jg86"]
+lock = "checkov"
+package = "orjson"
+version = "3.13.0"
+reason = "orjson.loads() key hash collisions: not reachable with scanned data; loads() only reads policy_sentry's bundled IAM definition at import (iam_data.py), a file shipped in the package."
+evidence = "grep of checkov 3.4.14, cloudsplaining and policy-sentry sources: orjson is called only in policy_sentry/shared/iam_data.py (IAM definition, import time), policy_sentry/util/policy_files.py and, optionally, rdflib JSON-LD plugins (not imported with --output json); probe (scripts/scanner_reachability/check.py) records every orjson.loads/dumps call with its caller and fails if a dumps call or any loads other than the iam_data one occurs in either checkov pass, with positive controls (iam_data load seen, cloudsplaining statement_detail.py RUN on an IAM-policy fixture). No fixed orjson release exists."
+added = 2026-12-12
+expires = 2027-03-12
+tracking = "#245"
+[[ignore]]
+id = "PYSEC-2026-4404"
+aliases = ["CVE-2026-111186", "GHSA-gxwc-9pfr-x84p"]
+lock = "checkov"
+package = "orjson"
+version = "3.13.0"
+reason = "orjson.dumps() heap overflow: not reachable with scanned data; no dumps call occurs in a checkov scan (probe-enforced; no dumps call site in checkov, cloudsplaining or policy-sentry)."
+evidence = "grep of checkov 3.4.14, cloudsplaining and policy-sentry sources: orjson is called only in policy_sentry/shared/iam_data.py (IAM definition, import time), policy_sentry/util/policy_files.py and, optionally, rdflib JSON-LD plugins (not imported with --output json); probe (scripts/scanner_reachability/check.py) records every orjson.loads/dumps call with its caller and fails if a dumps call or any loads other than the iam_data one occurs in either checkov pass, with positive controls (iam_data load seen, cloudsplaining statement_detail.py RUN on an IAM-policy fixture). No fixed orjson release exists."
+added = 2026-12-12
+expires = 2027-03-12
+tracking = "#245"
+[[ignore]]
+id = "PYSEC-2026-4405"
+aliases = ["CVE-2026-111189", "GHSA-xx49-6mph-j9xm"]
+lock = "checkov"
+package = "orjson"
+version = "3.13.0"
+reason = "orjson.loads() on a released memoryview: not reachable with scanned data; the only loads() call that runs during a scan receives bytes from Path.read_bytes(), never a memoryview."
+evidence = "grep of checkov 3.4.14, cloudsplaining and policy-sentry sources: orjson is called only in policy_sentry/shared/iam_data.py (IAM definition, import time), policy_sentry/util/policy_files.py and, optionally, rdflib JSON-LD plugins (not imported with --output json); probe (scripts/scanner_reachability/check.py) records every orjson.loads/dumps call with its caller and fails if a dumps call or any loads other than the iam_data one occurs in either checkov pass, with positive controls (iam_data load seen, cloudsplaining statement_detail.py RUN on an IAM-policy fixture). No fixed orjson release exists."
+added = 2026-12-12
+expires = 2027-03-12
+tracking = "#245"
+[[ignore]]
+id = "PYSEC-2026-4406"
+aliases = ["CVE-2026-120506", "GHSA-x24x-6cph-g679"]
+lock = "checkov"
+package = "orjson"
+version = "3.13.0"
+reason = "orjson.dumps() nested-array overflow: not reachable with scanned data; no dumps call occurs in a checkov scan (probe-enforced)."
+evidence = "grep of checkov 3.4.14, cloudsplaining and policy-sentry sources: orjson is called only in policy_sentry/shared/iam_data.py (IAM definition, import time), policy_sentry/util/policy_files.py and, optionally, rdflib JSON-LD plugins (not imported with --output json); probe (scripts/scanner_reachability/check.py) records every orjson.loads/dumps call with its caller and fails if a dumps call or any loads other than the iam_data one occurs in either checkov pass, with positive controls (iam_data load seen, cloudsplaining statement_detail.py RUN on an IAM-policy fixture). No fixed orjson release exists."
+added = 2026-12-12
+expires = 2027-03-12
+tracking = "#245"
