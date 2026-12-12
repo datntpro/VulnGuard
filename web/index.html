@@ -6467,11 +6467,12 @@ function renderAssetDrawer(a) {
 
     <!-- Vulns -->
     <div class="separator"></div>
-    <label>Lỗ hổng (${vulns.length})</label>
+    <label>Lỗ hổng (${vulns.filter(v => v.status !== 'CLOSED').length} mở${vulns.some(v => v.status === 'CLOSED') ? ' · ' + vulns.filter(v => v.status === 'CLOSED').length + ' đã đóng' : ''})</label>
     ${vulns.length ? `<div class="table-wrap" style="margin-top:8px;"><table>
-      <thead><tr><th>CVE</th><th>CVSS</th><th>EPSS</th><th>KEV</th><th>Điểm</th><th>Mức</th></tr></thead>
-      <tbody>${vulns.map(v => `<tr>
+      <thead><tr><th>CVE</th><th>Trạng thái</th><th>CVSS</th><th>EPSS</th><th>KEV</th><th>Điểm</th><th>Mức</th></tr></thead>
+      <tbody>${vulns.map(v => `<tr${v.status === 'CLOSED' ? ' style="opacity:.55;"' : ''}>
         <td class="text-mono" style="color:var(--info);">${escHtml(v.cve)}</td>
+        <td class="text-sm">${v.status === 'CLOSED' ? 'Đã đóng' : 'Mở'}</td>
         <td>${v.cvss_score ?? '—'}</td>
         <td>${v.epss != null ? (v.epss * 100).toFixed(1) + '%' : '—'}</td>
         <td>${v.kev ? '<span class="badge badge-critical" title="Đang bị khai thác thực tế (CISA KEV)">KEV</span>' : '—'}</td>
