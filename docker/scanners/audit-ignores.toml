@@ -4,7 +4,7 @@
 #   * expires - added <= 120 days; an expired entry FAILS the gate (re-verify or bump the lock)
 #   * an ignore only applies while the lock still pins package==version (a bump re-opens it)
 #   * reachability argument is re-checked on every CI run by scripts/scanner_reachability/check.py
-# Re-verify on every semgrep/checkov bump (see .github/dependabot.yml). Do NOT add multi-`*`
+# Re-verify on every semgrep/checkov bump (bumps arrive through the Relock PR, see .github/workflows/relock.yml). Do NOT add multi-`*`
 # `paths:` globs to scanner/rules/*.yaml (wcmatch ReDoS argument below depends on it).
 
 # ---------------------------------------------------------------- semgrep: mcp 1.29.0

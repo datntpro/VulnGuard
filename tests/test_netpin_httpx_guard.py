@@ -25,9 +25,8 @@ def test_installed_httpx_is_within_verified_range():
     assert _v(httpx.__version__) < _v(HTTPX_VERIFIED_BELOW), httpx.__version__
 
 
-def test_dependabot_does_not_propose_httpx_minor_or_major():
+def test_dependabot_has_no_pip_entry_so_httpx_only_moves_through_relock():
     cfg = yaml.safe_load((ROOT / ".github/dependabot.yml").read_text())
-    pip = {u["directory"]: u for u in cfg["updates"] if u["package-ecosystem"] == "pip"}
-    # /api không còn trong dependabot: relock.yml bị chặn bởi cận trên trong api/requirements.in (test trên).
-    rule = next(i for i in pip["/"]["ignore"] if i["dependency-name"] == "httpx")
-    assert set(rule["update-types"]) == {"version-update:semver-minor", "version-update:semver-major"}
+    pip = [u["directory"] for u in cfg["updates"] if u["package-ecosystem"] == "pip"]
+    # httpx minor/major bumps are blocked by the `<0.30` cap in api/requirements.in (test above).
+    assert pip == [], pip

@@ -17,7 +17,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import relock  # noqa: E402
 
-# Same list as the `ignore` entries in .github/dependabot.yml: pinned upstream by checkov/semgrep.
+# Packages that checkov/semgrep pin upstream; relock resolves them within those pins and this report shows how far behind they are.
 IGNORED = ("importlib-metadata", "opentelemetry-*", "boto3", "botocore")
 PIN = re.compile(r"^([A-Za-z0-9][A-Za-z0-9._-]*)(?:\[[^\]]*\])?==([^\s;\\]+)", re.M)
 VERSION = re.compile(r"^(\d+(?:\.\d+)*)(?:(a|b|rc|\.post)(\d+))?")
