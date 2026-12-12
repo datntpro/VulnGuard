@@ -19,6 +19,16 @@ from scanner.connectors.base import BaseConnector, NormAlert, NormAsset
 FIXTURES = Path(__file__).parent / "fixtures" / "inventory"
 
 
+def run_async(coro):
+    """Run a coroutine on a private loop. ``asyncio.run`` would reset the thread's current event loop and break
+    other tests that call ``asyncio.get_event_loop()``."""
+    loop = asyncio.new_event_loop()
+    try:
+        return loop.run_until_complete(coro)
+    finally:
+        loop.close()
+
+
 def load_fixture(name: str):
     """JSON fixtures are returned parsed, everything else as text."""
     p = FIXTURES / name
@@ -84,6 +94,6 @@ def run_sync_with(db, kind: str, connector: BaseConnector, monkeypatch) -> Conne
     from scanner.connectors import sync
     cfg = make_config(db, kind)
     monkeypatch.setattr(sync, "connector_from_config", lambda _cfg: connector)
-    asyncio.run(sync.run_sync(db, cfg))
+    run_async(sync.run_sync(db, cfg))
     db.refresh(cfg)
     return cfg

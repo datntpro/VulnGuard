@@ -11,7 +11,7 @@ import pytest
 from api.asset_models import Asset
 from scanner.assets.service import upsert_asset
 from scanner.connectors.base import NormAlert, NormAsset
-from tests._inventory import FakeConnector, fresh_db, load_fixture, make_config, run_sync_with
+from tests._inventory import run_async, FakeConnector, fresh_db, load_fixture, make_config, run_sync_with
 
 
 def _bug(label, fixed_by):
@@ -29,7 +29,7 @@ def test_sync_status_never_stays_running_after_exception(monkeypatch):
         fake = FakeConnector(alerts=[NormAlert(external_id="1", title="a"), NormAlert(external_id="2", title="b")])
         monkeypatch.setattr(sync, "connector_from_config", lambda _c: fake)
         monkeypatch.setattr(routes, "SessionLocal", db.session_factory)
-        asyncio.run(routes._sync_bg(cid))
+        run_async(routes._sync_bg(cid))
         db.expire_all()
         assert db.get(type(cfg), cid).last_sync_status in ("ok", "error")
 
