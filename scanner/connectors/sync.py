@@ -135,6 +135,12 @@ async def run_sync(db: Session, cfg: ConnectorConfig) -> Dict:
         vulns = []
         _add_error(stats, f"fetch_vulns: {brief_error(e)}")
 
+    for w in getattr(connector, "warnings", None) or []:
+        _add_error(stats, w)
+    # Closed findings first: when two findings of one host map to the same id (one CVE, several QIDs or
+    # packages), an open one must win whatever the order the vendor returned them in.
+    vulns.sort(key=lambda v: str(v.status or "").strip().upper() != "CLOSED")
+
     def _do_vuln(nv: NormVuln):
         keys = {"hostname": nv.hostname, "ip": nv.ip, "mac": nv.mac}
         if not has_identity(keys):

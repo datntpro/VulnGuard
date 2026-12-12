@@ -168,6 +168,7 @@ class QualysConnector(BaseConnector):
         return parse_hosts_xml(await self._get(f"/api/2.0/fo/asset/host/?action=list&truncation_limit={lim}"))
 
     async def fetch_vulns(self) -> List[NormVuln]:
+        self.warnings = []
         lim = int(self.config.get("truncation_limit", 1000) or 1000)
         vulns = parse_detections_xml(await self._get(
             f"/api/2.0/fo/asset/host/vm/detection/?action=list&truncation_limit={lim}"
@@ -177,8 +178,14 @@ class QualysConnector(BaseConnector):
         batch = max(1, min(int(self.config.get("kb_batch", 300) or 300), 1000))
         kb: Dict[str, Dict[str, Any]] = {}
         for i in range(0, len(qids), batch):
-            ids = ",".join(q for q in qids[i:i + batch] if q.isdigit())
+            ids = ",".join(q for q in qids[i:i + batch] if q.isascii() and q.isdigit())
             if ids:
-                kb.update(parse_kb_xml(await self._get(
-                    f"/api/2.0/fo/knowledge_base/vuln/?action=list&details=Basic&ids={ids}")))
+                try:
+                    kb.update(parse_kb_xml(await self._get(
+                        f"/api/2.0/fo/knowledge_base/vuln/?action=list&details=Basic&ids={ids}")))
+                except Exception as e:
+                    # e.g. a subscription without KnowledgeBase API access: keep the findings with QID-<n> ids
+                    log.warning("[%s] knowledge base lookup failed: %s", __name__, e)
+                    self.warnings.append(f"knowledge base lookup failed ({describe_error(e)[:120]}); "
+                                         "findings in that batch keep QID ids without CVE/CVSS")
         return merge_kb(vulns, kb)

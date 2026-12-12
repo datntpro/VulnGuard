@@ -10,6 +10,7 @@ Dữ liệu:
              Indexer — nếu endpoint 404 thì bỏ qua, không làm hỏng sync)
 base_url ví dụ: https://wazuh-manager:55000
 """
+import logging
 import time
 from typing import Any, Dict, List, Optional
 
@@ -18,6 +19,8 @@ import httpx
 from scanner.connectors.base import (
     BaseConnector, ConnectorError, NormAsset, NormVuln, describe_error, norm_status,
 )
+
+log = logging.getLogger(__name__)
 
 _SEV = {"critical": "critical", "high": "high", "medium": "medium", "low": "low",
         "untriaged": "info", "informational": "info"}
@@ -49,9 +52,12 @@ def _num(v) -> Optional[float]:
 
 def parse_vuln(v: Dict[str, Any], agent: Dict[str, Any]) -> NormVuln:
     cve = v.get("cve") or v.get("id")
+    cve = cve if isinstance(cve, str) else None
     pkg = v.get("name") or v.get("package")
     version = v.get("version")
-    if pkg:
+    if not cve:
+        title = str(pkg or v.get("title") or "")[:200] or None
+    elif pkg:
         title = f"{cve}: {pkg} {version or ''}".strip()
     else:
         title = f"{cve}: {v.get('title')}" if v.get("title") else cve
@@ -62,7 +68,7 @@ def parse_vuln(v: Dict[str, Any], agent: Dict[str, Any]) -> NormVuln:
         severity=_SEV.get(str(v.get("severity", "")).lower()),
         status=norm_status(v.get("status") or v.get("condition"), ("obsolete",)),
         title=title, external_id=str(cve or "") or None,
-        first_found=v.get("detection_time"), last_found=v.get("published"),
+        first_found=v.get("detection_time"),
     )
 
 
@@ -127,8 +133,14 @@ class WazuhConnector(BaseConnector):
             if aid in ("000", None):
                 continue
             try:
-                for v in await self._get(f"/vulnerability/{aid}?limit=500"):
-                    out.append(parse_vuln(v, a))
+                items = await self._get(f"/vulnerability/{aid}?limit=500")
             except Exception:
                 continue
+            for v in items:
+                if not isinstance(v, dict):
+                    continue
+                try:
+                    out.append(parse_vuln(v, a))
+                except Exception:
+                    log.warning("[%s] skipped a malformed vulnerability item of agent %s", __name__, aid)
         return out

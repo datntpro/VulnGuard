@@ -205,3 +205,116 @@ def test_m0015_cleanup_moves_vm_alerts_and_junk_assets_once(tmp_path):
     run(eng)
     assert counts() == before                   # second boot changes nothing
     assert recompute_if_pending(eng) == 0
+
+
+# ── review fixes ──
+def _two_qids_one_cve(order):
+    def det(qid, status):
+        return (f"<DETECTION><QID>{qid}</QID><TYPE>Confirmed</TYPE><SEVERITY>5</SEVERITY>"
+                f"<STATUS>{status}</STATUS></DETECTION>")
+    parts = {"open": det(100, "Active"), "fixed": det(200, "Fixed")}
+    body = "".join(parts[k] for k in order)
+    return ("<OUT><HOST><IP>10.0.0.1</IP><DNS>dup-host</DNS><DETECTION_LIST>" + body +
+            "</DETECTION_LIST></HOST></OUT>")
+
+
+_KB_TWO_QIDS = ("<KB><VULN_LIST><VULN><QID>100</QID><CVE_LIST><CVE><ID>CVE-2021-44228</ID></CVE></CVE_LIST>"
+                "<CVSS><BASE>9.8</BASE></CVSS></VULN><VULN><QID>200</QID><CVE_LIST><CVE><ID>CVE-2021-44228</ID>"
+                "</CVE></CVE_LIST><CVSS><BASE>9.8</BASE></CVSS></VULN></VULN_LIST></KB>")
+
+
+@pytest.mark.parametrize("order", [("open", "fixed"), ("fixed", "open")])
+def test_qualys_open_finding_wins_over_fixed_for_the_same_cve(monkeypatch, order):
+    det = _two_qids_one_cve(order)
+    c = QualysConnector("https://q.invalid", {}, {"username": "u", "password": "p"})
+
+    async def fake_get(path):
+        return _KB_TWO_QIDS if "knowledge_base" in path else det
+    monkeypatch.setattr(c, "_get", fake_get)
+    with fresh_db() as db:
+        run_sync_with(db, "QUALYS_VMDR", c, monkeypatch)
+        a = db.query(Asset).filter(Asset.hostname == "dup-host").one()
+        assert [(v.cve, v.status) for v in a.vulns] == [("CVE-2021-44228", "OPEN")] and a.risk_score > 0
+
+
+@pytest.mark.parametrize("order", [("VALID", "OBSOLETE"), ("OBSOLETE", "VALID")])
+def test_wazuh_open_finding_wins_over_obsolete_for_the_same_cve(monkeypatch, order):
+    agent = {"id": "001", "name": "wz-dup", "ip": "10.0.0.2"}
+    items = [{"cve": "CVE-2021-44228", "name": f"pkg-{i}", "version": "1", "severity": "Critical",
+              "cvss3_score": "10", "status": st} for i, st in enumerate(order)]
+    with fresh_db() as db:
+        run_sync_with(db, "WAZUH", FakeConnector(vulns=[wazuh.parse_vuln(v, agent) for v in items],
+                                                 emits_alerts=False), monkeypatch)
+        a = db.query(Asset).filter(Asset.hostname == "wz-dup").one()
+        assert [(v.cve, v.status) for v in a.vulns] == [("CVE-2021-44228", "OPEN")]
+
+
+def test_qualys_kb_failure_keeps_the_findings(monkeypatch):
+    det = load_fixture("qualys_detections.xml")
+    c = QualysConnector("https://q.invalid", {}, {"username": "u", "password": "p"})
+
+    async def fake_get(path):
+        if "knowledge_base" in path:
+            raise RuntimeError("403 KnowledgeBase API not enabled")
+        return det
+    monkeypatch.setattr(c, "_get", fake_get)
+    with fresh_db() as db:
+        cfg = run_sync_with(db, "QUALYS_VMDR", c, monkeypatch)
+        assert cfg.last_sync_status == "ok" and cfg.last_sync_stats["vulns"] > 0
+        assert "knowledge base lookup failed" in cfg.last_sync_message
+        db01 = db.query(Asset).filter(Asset.hostname == "db-01.corp.local").one()
+        assert [(v.cve, v.status) for v in db01.vulns] == [("QID-100001", "CLOSED")]     # Fixed still closes
+
+
+def test_qualys_kb_ids_ascii_digits_only(monkeypatch):
+    from tests._inventory import run_async
+    calls = []
+    xml = ("<OUT><HOST><IP>10.0.0.1</IP><DETECTION_LIST><DETECTION><QID>١٢٣</QID><TYPE>Confirmed</TYPE>"
+           "<SEVERITY>3</SEVERITY></DETECTION></DETECTION_LIST></HOST></OUT>")
+
+    async def fake_get(path):
+        calls.append(path)
+        return xml
+    c = QualysConnector("https://q.invalid", {}, {"username": "u", "password": "p"})
+    monkeypatch.setattr(c, "_get", fake_get)
+    run_async(c.fetch_vulns())
+    assert not [p for p in calls if "knowledge_base" in p]
+
+
+def test_wazuh_malformed_item_does_not_drop_the_agent(monkeypatch):
+    from tests._inventory import run_async
+    w = wazuh.WazuhConnector("https://w.invalid", {}, {"username": "u", "password": "p"})
+
+    async def fake_get(path):
+        if path.startswith("/agents"):
+            return [{"id": "001", "name": "wz-1", "ip": "10.0.0.1"}]
+        return ["junk", {"cve": ["CVE-1"], "name": "x"}, {"cve": "CVE-2021-44228", "name": "log4j", "version": "2",
+                                                          "cvss3_score": "9.8", "detection_time": "2026-01-01T00:00:00Z",
+                                                          "published": "2021-12-10T00:00:00Z"}]
+    monkeypatch.setattr(w, "_get", fake_get)
+    out = run_async(w.fetch_vulns())
+    good = [v for v in out if v.vuln_id == "CVE-2021-44228"]
+    assert len(good) == 1 and good[0].last_found is None and good[0].first_found == "2026-01-01T00:00:00Z"
+    assert all(isinstance(v.vuln_id, (str, type(None))) for v in out)
+
+
+def test_m0015_failed_backup_copy_loses_nothing_and_retries(tmp_path, monkeypatch):
+    from api.pentest_migrations import m0015_inventory_vm_alerts_cleanup as m, run
+    eng = _legacy_db(tmp_path)
+    good = list(m.DDL)
+    idx = next(i for i, d in enumerate(good) if d.startswith("INSERT INTO asset_alerts_vm_backup"))
+    broken = list(good)
+    broken[idx] = "INSERT INTO asset_alerts_vm_backup SELECT * FROM no_such_table"
+    monkeypatch.setattr(m, "DDL", broken)
+    run(eng)                                                  # the copy fails (error is logged, boot continues)
+    with eng.connect() as c:
+        assert c.execute(text("SELECT COUNT(*) FROM asset_alerts")).scalar() == 6          # nothing deleted
+        assert c.execute(text("SELECT COUNT(*) FROM assets")).scalar() == 3
+        assert not c.execute(text("SELECT 1 FROM pentest_schema_migrations WHERE name LIKE 'm0015%' "
+                                  "OR name = 'inventory_recompute_pending'")).first()      # not marked done
+    monkeypatch.setattr(m, "DDL", good)
+    run(eng)                                                  # next boot completes the job
+    with eng.connect() as c:
+        assert c.execute(text("SELECT COUNT(*) FROM asset_alerts_vm_backup")).scalar() == 5
+        assert c.execute(text("SELECT COUNT(*) FROM asset_alerts")).scalar() == 1
+        assert c.execute(text("SELECT COUNT(*) FROM pentest_schema_migrations WHERE name = 'm0015_vm_alerts_cleanup'")).scalar() == 1
