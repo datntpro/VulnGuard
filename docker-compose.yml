@@ -45,6 +45,8 @@ services:
       # coworker_host/run.sh trên máy host. Để trống → Co-work gọi host sẽ bị 401.
       - VULNGUARD_COWORKER_TOKEN=${VULNGUARD_COWORKER_TOKEN:-}
       - MAX_SCANS_PER_PROJECT=${MAX_SCANS_PER_PROJECT:-5}
+      - PATH_CHECK_MAX_DIRS=${PATH_CHECK_MAX_DIRS:-100000}
+      - PATH_CHECK_MAX_SECONDS=${PATH_CHECK_MAX_SECONDS:-5}
       - APP_ENV=${APP_ENV:-production}
       # Chỉ tin X-Forwarded-For từ các IP này (uvicorn). Đặt IP reverse proxy trong .env nếu có.
       - FORWARDED_ALLOW_IPS=${FORWARDED_ALLOW_IPS:-127.0.0.1}

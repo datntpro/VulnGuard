@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+### Path policy: configurable walk bounds (#246)
+- The directory check for path scans now reads `PATH_CHECK_MAX_DIRS` (default 100000) and `PATH_CHECK_MAX_SECONDS` (default 5) so slow mounts (Docker Desktop, WSL2 `/mnt/c`) can raise them. Out-of-range values stop start-up. A walk that reaches a bound is still refused, and the message now points to these settings.
+
 ### Security — path policy: depth and symlinks (#209)
 - A directory chosen for a path scan is now walked (without following symlinks) and refused when, at any depth, it holds a symlink into the app storage or shows the storage under another path; before, installs without `/proc` looked 3 levels down only. A directory too large to check completely (more than 100,000 folders, or 5 seconds) is refused too: choose a narrower folder. The check runs outside the request loop, at most two at a time.
 - Bandit, checkov and detect-secrets no longer report from files they reach through a symlink.
