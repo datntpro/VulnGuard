@@ -91,7 +91,7 @@ def test_report_lists_vulnerabilities_and_capped_ignored_packages():
     assert "| `b.txt` | 0 | none |" in text
     assert "| `c.txt` | - | audit failed" in text
     ignored = text.split("### Dependabot-ignored")[1]
-    assert "| `boto3` | 1.0.0 | 1.5.0 | capped upstream | CVE-2026-1 | `a.txt`, `b.txt` |" in ignored
+    assert "| `boto3` | 1.0.0 | 1.5.0 | behind latest | CVE-2026-1 | `a.txt`, `b.txt` |" in ignored
     assert "| `opentelemetry-api` | 1.2.0 | 1.2.0 | latest | none | `a.txt` |" in ignored
     assert "requests" not in ignored
 
@@ -143,7 +143,7 @@ HASH = "    --hash=sha256:" + "0" * 64
 LOCK = f"{HEADER}a==1.0 \\\n{HASH}\n    # via -r a.in\n"
 
 
-def _publish(tmp_path, new_lock):
+def _publish(tmp_path, new_lock, base=LOCK):
     """Run the real `publish` script against a local remote with a stub `gh`; return (result, pushed)."""
     script = _yaml(".github/workflows/relock.yml")["jobs"]["publish"]["steps"][-1]["run"]
     env = {**os.environ, "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1",
@@ -156,12 +156,15 @@ def _publish(tmp_path, new_lock):
         return subprocess.run(["git", *args], cwd=work, env=env, check=True, capture_output=True).stdout
 
     (tmp_path / "bin").mkdir()
-    (tmp_path / "bin" / "gh").write_text("#!/bin/sh\nexit 0\n")
+    # stub gh: record the body file of `pr create` / `pr edit`
+    (tmp_path / "bin" / "gh").write_text(
+        '#!/bin/sh\nwhile [ $# -gt 0 ]; do\n  if [ "$1" = --body-file ]; then cat "$2" >> "$RUNNER_TEMP/gh-body.txt"; fi\n'
+        "  shift\ndone\nexit 0\n")
     (tmp_path / "bin" / "gh").chmod(0o755)
     work.mkdir()
     subprocess.run(["git", "init", "-q", "--bare", str(remote)], env=env, check=True)
     git("init", "-q", "-b", "main")
-    (work / "a.txt").write_bytes(LOCK.encode())
+    (work / "a.txt").write_bytes(base.encode())
     git("add", "a.txt")
     git("commit", "-q", "-m", "base")
     git("remote", "add", "origin", str(remote))
@@ -208,3 +211,34 @@ def test_publish_rejects_a_changed_header(tmp_path):
     result, pushed = _publish(tmp_path, LOCK.replace(HEADER.splitlines()[0], "# coding: utf-7"))
     assert result.returncode != 0 and not pushed
     assert "changes the header" in result.stdout, result.stdout + result.stderr
+
+
+def _body(tmp_path):
+    return (tmp_path / "gh-body.txt").read_text()
+
+
+def test_publish_lists_new_package_names_in_the_body(tmp_path):
+    new = LOCK.replace("a==1.0", "a==2.0") + f"newpkg[extra]==1.2.3 \\\n{HASH}\n"
+    result, pushed = _publish(tmp_path, new)
+    assert result.returncode == 0 and pushed, result.stdout + result.stderr
+    section = _body(tmp_path).split("### New packages (review before merge)")[1]
+    assert "a.txt: newpkg==1.2.3" in section
+    assert "a==2.0" not in section  # an upgrade of an existing pin is not listed
+
+
+def test_publish_reports_none_when_no_package_is_new(tmp_path):
+    result, pushed = _publish(tmp_path, LOCK.replace("a==1.0", "a==2.0"))
+    assert result.returncode == 0 and pushed, result.stdout + result.stderr
+    section = _body(tmp_path).split("### New packages (review before merge)")[1]
+    assert "none" in section and "a==" not in section
+
+
+def test_publish_handles_names_that_prefix_each_other(tmp_path):
+    # `foo-bar==1` sorts before `foo==1`; comm needs sorted names, and `foo` must not match `foo-bar`.
+    base = LOCK + f"foo-bar==1.0 \\\n{HASH}\nfoo-bar-baz==1.0 \\\n{HASH}\n"
+    new = base.replace("a==1.0", "a==2.0") + f"foo==1.0 \\\n{HASH}\nfoo.x==1.0 \\\n{HASH}\n"
+    result, pushed = _publish(tmp_path, new, base=base)
+    assert result.returncode == 0 and pushed, result.stdout + result.stderr
+    section = _body(tmp_path).split("### New packages (review before merge)")[1]
+    assert "a.txt: foo==1.0" in section and "a.txt: foo.x==1.0" in section
+    assert "foo-bar" not in section
