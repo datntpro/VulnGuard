@@ -133,6 +133,7 @@ class BaseConnector:
     emits_alerts: bool = True
 
     def __init__(self, base_url: Optional[str], config: Dict[str, Any], secrets: Dict[str, str]):
+        self.warnings: List[str] = []              # non-fatal problems of the last fetch (shown in the sync message)
         self.base_url = (base_url or "").rstrip("/")
         self.config = config or {}
         self.secrets = secrets or {}

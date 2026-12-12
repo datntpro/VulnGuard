@@ -104,11 +104,15 @@ async def run_sync(db: Session, cfg: ConnectorConfig) -> Dict:
     _apply_in_batches(db, assets, _do_asset, stats, touched, "asset")
 
     # Alerts — match/tạo asset theo host keys
-    try:
-        alerts: List[NormAlert] = await connector.fetch_alerts()
-    except Exception as e:
-        alerts = []
-        _add_error(stats, f"fetch_alerts: {brief_error(e)}")
+    alerts: List[NormAlert] = []
+    if getattr(connector, "emits_alerts", True):
+        try:
+            alerts = await connector.fetch_alerts()
+        except Exception as e:
+            _add_error(stats, f"fetch_alerts: {brief_error(e)}")
+    else:
+        # VM connectors report vulnerabilities (fetch_vulns), never EDR alerts
+        logger.info("connector %s does not emit alerts; fetch_alerts ignored", source)
 
     def _do_alert(al: NormAlert):
         keys = {"hostname": al.hostname, "ip": al.ip, "mac": al.mac}
@@ -130,6 +134,12 @@ async def run_sync(db: Session, cfg: ConnectorConfig) -> Dict:
     except Exception as e:
         vulns = []
         _add_error(stats, f"fetch_vulns: {brief_error(e)}")
+
+    for w in getattr(connector, "warnings", None) or []:
+        _add_error(stats, w)
+    # Closed findings first: when two findings of one host map to the same id (one CVE, several QIDs or
+    # packages), an open one must win whatever the order the vendor returned them in.
+    vulns.sort(key=lambda v: str(v.status or "").strip().upper() != "CLOSED")
 
     def _do_vuln(nv: NormVuln):
         keys = {"hostname": nv.hostname, "ip": nv.ip, "mac": nv.mac}

@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+### Inventory — Qualys, OpenVAS and Wazuh write vulnerabilities, not alerts
+- Qualys (with Knowledge Base CVE/CVSS lookup in batches), OpenVAS (GMP 22 `refs` and legacy `<cve>`) and Wazuh findings are stored as asset vulnerabilities with CVE, CVSS and status (Fixed/Obsolete close them); the sync ignores `fetch_alerts` for VM connectors, so only Trellix/Trend Micro raise the EDR alert floor. Tenable is muted for alerts too (its export arrives separately). Migration `m0015` moves existing VM rows from `asset_alerts` to `asset_alerts_vm_backup`, removes `unknown:` assets and recomputes all risk once at the next start. **Re-run each VM connector sync after upgrading.**
+
 ### Inventory — vulnerability records with status; scoring counts open vulnerabilities only
 - Asset vulnerabilities now carry a vendor id, first/last seen and closed time (migration `m0014`, additive). A closed vulnerability no longer contributes to asset risk, and the asset detail, MCP `get_asset`, dashboard and pentest context list/count open ones. Connectors can emit vendor-neutral findings (`fetch_vulns`), written by the sync with id validation (CVE or `QID-`/`TENABLE-`/`OPENVAS-` ids), CVSS clamping and a per-finding cap of 50 CVEs. A "fixed" report only closes a vulnerability that the same source reported. EDR alert statuses `fixed`/`dismissed`/`false_positive` no longer count as active. No connector is switched yet.
 

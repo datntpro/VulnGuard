@@ -4,17 +4,17 @@ Qualys VMDR connector (Vulnerability Management — cloud/on-prem).
 Auth: HTTP Basic (username/password) + header 'X-Requested-With'. API trả XML.
 base_url theo platform của bạn, vd https://qualysapi.qg2.apps.qualys.com
   - Asset ← GET /api/2.0/fo/asset/host/?action=list
-  - Alert ← GET /api/2.0/fo/asset/host/vm/detection/?action=list  (QID + severity 1..5)
+  - Vuln  ← GET /api/2.0/fo/asset/host/vm/detection/?action=list (+ knowledge base for CVE/CVSS)
 Severity Qualys 1..5 → info..critical.
 """
 import defusedxml.ElementTree as ET
 import logging
 from defusedxml import DefusedXmlException
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional
 
 import httpx
 
-from scanner.connectors.base import BaseConnector, ConnectorError, NormAlert, NormAsset, describe_error
+from scanner.connectors.base import BaseConnector, ConnectorError, NormAsset, NormVuln, describe_error, norm_status
 
 log = logging.getLogger(__name__)
 
@@ -48,38 +48,99 @@ def parse_hosts_xml(xml_text: str) -> List[NormAsset]:
     return out
 
 
-def parse_detections_xml(xml_text: str) -> List[NormAlert]:
-    """Pure: parse detection list → NormAlert (mỗi DETECTION là 1 lỗ hổng theo QID)."""
-    out = []
+def _safe_root(xml_text: str):
     try:
-        root = ET.fromstring(xml_text)
+        return ET.fromstring(xml_text)
     except DefusedXmlException as e:
         # DTD/entity bị từ chối: có thể là MITM hoặc server lạ → không im lặng.
         log.warning("[%s] phản hồi XML bị từ chối (DTD/entity): %s", __name__, e)
-        return out
     except ET.ParseError:
+        pass
+    return None
+
+
+_STATUS_OPEN = {"new", "active", "re-opened", "reopened"}
+
+
+def parse_detections_xml(xml_text: str) -> List[NormVuln]:
+    """Pure: detection list → NormVuln (one per HOST × DETECTION). TYPE=Info is skipped;
+    Fixed → CLOSED; New/Active/Re-Opened/unknown → OPEN. CVEs/CVSS come from the knowledge base (merge_kb)."""
+    out: List[NormVuln] = []
+    root = _safe_root(xml_text)
+    if root is None:
         return out
     for host in root.iter("HOST"):
-        ip = _txt(host, "IP")
-        dns = _txt(host, "DNS")
+        ip, dns, hid = _txt(host, "IP"), _txt(host, "DNS"), _txt(host, "ID")
         for d in host.iter("DETECTION"):
+            qid = (_txt(d, "QID") or "").strip()
+            dtype = (_txt(d, "TYPE") or "").strip()
+            if not qid or dtype.lower() == "info":
+                continue
             sev = _txt(d, "SEVERITY")
-            out.append(NormAlert(
-                external_id=_txt(d, "QID"),
-                title=f"QID {_txt(d, 'QID')}",
-                severity=_SEV.get(str(sev), "info"),
-                status=_txt(d, "STATUS") or "OPEN",
-                hostname=dns, ip=ip,
-                raw={"type": _txt(d, "TYPE"), "last_found": _txt(d, "LAST_FOUND_DATETIME")},
+            potential = dtype.lower() == "potential"
+            out.append(NormVuln(
+                hostname=dns, ip=ip, asset_external_id=hid,
+                vuln_id=f"QID-{qid}", severity=_SEV.get(str(sev), "info"),
+                status=norm_status(_txt(d, "STATUS"), ("fixed",)),
+                title=f"QID {qid}" + (" (potential)" if potential else ""),
+                external_id=f"QID-{qid}",
+                first_found=_txt(d, "FIRST_FOUND_DATETIME"), last_found=_txt(d, "LAST_FOUND_DATETIME"),
             ))
     return out
+
+
+def _num(v) -> Optional[float]:
+    try:
+        f = float(str(v).strip())
+    except (TypeError, ValueError):
+        return None
+    return f if f == f and abs(f) != float("inf") else None
+
+
+def parse_kb_xml(xml_text: str) -> Dict[str, Dict[str, Any]]:
+    """Pure: knowledge-base list → {qid: {cves, cvss, title}} (CVSS v3 base preferred over v2)."""
+    out: Dict[str, Dict[str, Any]] = {}
+    root = _safe_root(xml_text)
+    if root is None:
+        return out
+    for v in root.iter("VULN"):
+        qid = (_txt(v, "QID") or "").strip()
+        if not qid:
+            continue
+        cves = []
+        cl = v.find("CVE_LIST")
+        if cl is not None:
+            cves = [(c.findtext("ID") or "").strip() for c in cl.findall("CVE")]
+        cvss = None
+        for tag in ("CVSS_V3", "CVSS"):
+            el = v.find(tag)
+            if el is not None:
+                cvss = _num(el.findtext("BASE"))
+                if cvss is not None:
+                    break
+        out[qid] = {"cves": [c for c in cves if c], "cvss": cvss, "title": _txt(v, "TITLE")}
+    return out
+
+
+def merge_kb(vulns: List[NormVuln], kb: Dict[str, Dict[str, Any]]) -> List[NormVuln]:
+    """Attach CVE list / CVSS / title from the KB; a QID without CVE keeps its QID-<n> id."""
+    for nv in vulns:
+        info = kb.get((nv.external_id or "").replace("QID-", "", 1))
+        if not info:
+            continue
+        nv.cves = list(info["cves"])
+        nv.cvss = info["cvss"]
+        if info.get("title"):
+            nv.title = info["title"] + (" (potential)" if (nv.title or "").endswith("(potential)") else "")
+    return vulns
 
 
 class QualysConnector(BaseConnector):
     kind = "QUALYS_VMDR"
     secret_fields = ["username", "password"]
-    config_fields = ["truncation_limit"]
+    config_fields = ["truncation_limit", "kb_batch"]
     supports_isolate = False
+    emits_alerts = False
 
     def _auth(self):
         u, p = self.secrets.get("username"), self.secrets.get("password")
@@ -106,7 +167,25 @@ class QualysConnector(BaseConnector):
         lim = int(self.config.get("truncation_limit", 1000) or 1000)
         return parse_hosts_xml(await self._get(f"/api/2.0/fo/asset/host/?action=list&truncation_limit={lim}"))
 
-    async def fetch_alerts(self) -> List[NormAlert]:
+    async def fetch_vulns(self) -> List[NormVuln]:
+        self.warnings = []
         lim = int(self.config.get("truncation_limit", 1000) or 1000)
-        return parse_detections_xml(
-            await self._get(f"/api/2.0/fo/asset/host/vm/detection/?action=list&truncation_limit={lim}"))
+        vulns = parse_detections_xml(await self._get(
+            f"/api/2.0/fo/asset/host/vm/detection/?action=list&truncation_limit={lim}"
+            "&status=New,Active,Re-Opened,Fixed&show_igs=0"))
+        qids = sorted({(v.external_id or "")[4:] for v in vulns if v.external_id},
+                      key=lambda q: (len(q), q))
+        batch = max(1, min(int(self.config.get("kb_batch", 300) or 300), 1000))
+        kb: Dict[str, Dict[str, Any]] = {}
+        for i in range(0, len(qids), batch):
+            ids = ",".join(q for q in qids[i:i + batch] if q.isascii() and q.isdigit())
+            if ids:
+                try:
+                    kb.update(parse_kb_xml(await self._get(
+                        f"/api/2.0/fo/knowledge_base/vuln/?action=list&details=Basic&ids={ids}")))
+                except Exception as e:
+                    # e.g. a subscription without KnowledgeBase API access: keep the findings with QID-<n> ids
+                    log.warning("[%s] knowledge base lookup failed: %s", __name__, e)
+                    self.warnings.append(f"knowledge base lookup failed ({describe_error(e)[:120]}); "
+                                         "findings in that batch keep QID ids without CVE/CVSS")
+        return merge_kb(vulns, kb)
