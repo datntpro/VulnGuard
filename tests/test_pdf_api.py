@@ -472,14 +472,17 @@ def test_disk_caps_evict_oldest_first(monkeypatch):
     monkeypatch.setattr(px, "MAX_BYTES_PER_USER", 3000)
     monkeypatch.setattr(px, "MAX_BYTES_TOTAL", 10**9)
     monkeypatch.setattr(px, "_JOBS", {})          # leftover jobs from other tests must not count toward the caps
+    # test_r2_periodic_timer_runs leaves a real sweeper thread running; it calls the module-level _sweep, which would
+    # delete a freshly written file as an orphan (its job is not registered yet). Mute it for this test.
+    monkeypatch.setattr(px, "_sweep", lambda now=None: None)
     d = px.jobs_dir()
     base = time.time() - 10                       # recent, so a running sweep never treats them as expired
     jobs = []
     for i in range(4):
         j = px.Job(id=uuid4().hex, user="capuser", kind="scan", rid="x", options={}, status="done", finished=base + i)
         j.path = d / f"{j.id}.pdf"
-        j.path.write_bytes(b"x" * 1000)
         px._JOBS[j.id] = j
+        j.path.write_bytes(b"x" * 1000)
         jobs.append(j)
     px.enforce_disk_caps(jobs[-1])
     alive = [j.path.exists() for j in jobs]
