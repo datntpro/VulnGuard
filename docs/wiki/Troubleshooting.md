@@ -105,9 +105,9 @@ Chế độ `--http` bắt buộc `VULNGUARD_MCP_TOKEN` và header `Authorizatio
 
 ## TLS certificate rejected (connectors, SCM, AI endpoints, SMTP)
 
-Since the image moved to Python 3.13, outbound HTTPS with certificate verification on uses strict X.509 checks (`VERIFY_X509_STRICT`, `VERIFY_X509_PARTIAL_CHAIN`). A certificate or private CA that older Python accepted can now be rejected, for example a CA without Authority/Subject Key Identifier or with `basicConstraints` not marked critical. The error then reads "the certificate does not meet strict X.509 rules" and names the OpenSSL reason.
+Since the image moved to Python 3.13, outbound HTTPS with certificate verification on uses strict X.509 checks (`VERIFY_X509_STRICT`, `VERIFY_X509_PARTIAL_CHAIN`). A certificate or private CA that older Python accepted can now be rejected, for example a CA without Authority/Subject Key Identifier or with `basicConstraints` not marked critical. For connectors (Wazuh, FortiNAC, ...) the error then reads "the certificate does not meet strict X.509 rules" and names the OpenSSL reason. SCM, AI endpoints and SMTP get the same stricter check but still show the raw OpenSSL error.
 
-Fix the certificate, not the check: reissue the CA/leaf with `basicConstraints=critical,CA:TRUE`, `subjectKeyIdentifier=hash` and `authorityKeyIdentifier=keyid` (OpenSSL `x509v3_config`), then install the CA bundle as before. VulnGuard has no setting that turns verification off for these clients and none is planned for this error.
+Fix the certificate, not the check: reissue the CA/leaf with `basicConstraints=critical,CA:TRUE`, `subjectKeyIdentifier=hash` and `authorityKeyIdentifier=keyid` (OpenSSL `x509v3_config`). A private CA that is not strict-compliant must be reissued. Connectors trust only the bundled public CA list, so adding custom CA trust for them is not supported yet. VulnGuard has no setting that turns verification off for these clients and none is planned for this error.
 
 ## PDF không xuất được
 
