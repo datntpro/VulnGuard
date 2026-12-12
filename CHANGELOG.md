@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+### Tests — asset inventory harness
+- Shared test harness (`tests/_inventory.py`), vendor fixtures under `tests/fixtures/inventory/` and strict-xfail characterization tests for the known inventory bugs (sync stuck at `running`, vulnerability data stored as alerts, IP-only merges, overwritten user fields, asset RBAC). Test-only change.
+
 ### Platform — API image on Python 3.13 (supersedes #257)
 - `api/Dockerfile` now uses `python:3.13-slim`. The four scanner locks (`docker/scanners/*.txt`) are compiled for Python 3.13 on Linux (same versions; `typing-extensions` drops out of the pip-audit lock), and CI runs the tests and the scanner venvs on 3.13. Native installs still support Python 3.11+; other images and workflows stay on 3.12. Dependabot no longer proposes Python minor bumps for the image on its own.
 - **On-prem note (private CAs):** Python 3.13 verifies TLS certificates more strictly (`VERIFY_X509_STRICT`). The check applies to every outbound HTTPS client with verification on (connectors, SCM, AI endpoints, SMTP). A certificate or private CA that lacks Authority/Subject Key Identifier, or has `basicConstraints` not marked critical, can now fail. For connectors (Wazuh, FortiNAC, ...) the error says the certificate does not meet strict X.509 rules and points to the Troubleshooting page; SCM, AI and SMTP still show the raw OpenSSL error. A private CA that is not strict-compliant must be reissued. Connectors trust only the bundled public CA list, and adding custom CA trust for them is not supported yet. Verification is not relaxed and there is no option to disable it.

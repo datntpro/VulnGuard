@@ -1,0 +1,23 @@
+[
+  {"asset": {"uuid": "a1111111-0000-0000-0000-000000000001", "hostname": "web-01", "fqdn": "web-01.corp.local",
+             "ipv4": "10.0.1.10", "mac_address": "AA-BB-CC-00-00-01"},
+   "plugin": {"id": 156032, "name": "Apache Log4j < 2.15.0 RCE", "cve": ["CVE-2021-44228"],
+              "cvss3_base_score": 10.0, "cvss_base_score": 9.3},
+   "severity": "critical", "state": "OPEN"},
+  {"asset": {"uuid": "a1111111-0000-0000-0000-000000000001", "hostname": "web-01", "fqdn": "web-01.corp.local",
+             "ipv4": "10.0.1.10", "mac_address": "AA-BB-CC-00-00-01"},
+   "plugin": {"id": 10001, "name": "Example OpenSSL issue", "cve": ["CVE-2022-0778"],
+              "cvss3_base_score": 7.5, "cvss_base_score": 5.0},
+   "severity": "high", "state": "REOPENED"},
+  {"asset": {"uuid": "a2222222-0000-0000-0000-000000000002", "hostname": "db-01",
+             "ipv4": "10.0.1.20"},
+   "plugin": {"id": 10002, "name": "Example old kernel", "cve": ["CVE-2020-0001"],
+              "cvss3_base_score": 6.5, "cvss_base_score": 4.6},
+   "severity": "medium", "state": "FIXED"},
+  {"asset": {"uuid": "a3333333-0000-0000-0000-000000000003", "ipv4": "10.0.1.30"},
+   "plugin": {"id": 10003, "name": "SSL certificate expired", "cve": [], "cvss_base_score": 5.0},
+   "severity": "medium", "state": "OPEN"},
+  {"asset": {},
+   "plugin": {"id": 10004, "name": "Record with no asset keys", "cve": ["CVE-2021-0001"], "cvss3_base_score": 5.0},
+   "severity": "medium", "state": "OPEN"}
+]

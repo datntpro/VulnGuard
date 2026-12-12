@@ -1,0 +1,6 @@
+{"data": [
+  {"id": "t-1", "attributes": {"threatName": "Example Ransomware", "severity": "s5", "status": "open",
+                              "hostName": "edr-01", "ipAddress": "10.0.5.10", "mitreTechniqueId": "T1486"}},
+  {"id": "t-2", "attributes": {"threatName": "Example Dropper", "severity": "s3", "status": "closed",
+                              "hostName": "edr-02", "ipAddress": "10.0.5.20", "mitreTechniqueId": "T1204"}}
+]}
