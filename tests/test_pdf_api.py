@@ -471,10 +471,12 @@ def test_html_report_pdf_link_uses_async_aware_flow():
 def test_disk_caps_evict_oldest_first(monkeypatch):
     monkeypatch.setattr(px, "MAX_BYTES_PER_USER", 3000)
     monkeypatch.setattr(px, "MAX_BYTES_TOTAL", 10**9)
+    monkeypatch.setattr(px, "_JOBS", {})          # leftover jobs from other tests must not count toward the caps
     d = px.jobs_dir()
+    base = time.time() - 10                       # recent, so a running sweep never treats them as expired
     jobs = []
     for i in range(4):
-        j = px.Job(id=uuid4().hex, user="capuser", kind="scan", rid="x", options={}, status="done", finished=1000.0 + i)
+        j = px.Job(id=uuid4().hex, user="capuser", kind="scan", rid="x", options={}, status="done", finished=base + i)
         j.path = d / f"{j.id}.pdf"
         j.path.write_bytes(b"x" * 1000)
         px._JOBS[j.id] = j

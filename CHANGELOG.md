@@ -14,6 +14,9 @@
 ### Security — knowledge-base signing dependency
 - The KB signing job now installs `cryptography` 50.0.2 (was 46.0.3, which had known advisories). The pin is a range, `>=50.0.2,<51`, so the weekly relock keeps the newest 50.x; 51 stays deferred. CI now runs pip-audit on the signing lock too.
 
+### Tests — PDF disk cap test (#246)
+- `test_disk_caps_evict_oldest_first` no longer depends on other jobs in the process or on a background sweep: it uses its own job table and recent timestamps.
+
 ### Security — path policy: depth and symlinks (#209)
 - A directory chosen for a path scan is now walked (without following symlinks) and refused when, at any depth, it holds a symlink into the app storage or shows the storage under another path; before, installs without `/proc` looked 3 levels down only. A directory too large to check completely (more than 100,000 folders, or 5 seconds) is refused too: choose a narrower folder. The check runs outside the request loop, at most two at a time.
 - Bandit, checkov and detect-secrets no longer report from files they reach through a symlink.
