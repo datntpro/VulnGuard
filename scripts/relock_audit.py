@@ -103,7 +103,7 @@ def render(locks, reports, latest=pypi_latest):
         if top is None:
             status = "unknown"
         else:
-            status = "capped upstream" if version_key(version) < version_key(top) else "latest"
+            status = "behind latest" if version_key(version) < version_key(top) else "latest"
         lines.append(f"| `{name}` | {version} | {top or '?'} | {status} | "
                      f"{', '.join(sorted(found.get((name, version), ()))) or 'none'} | "
                      f"{', '.join(f'`{p}`' for p in pinned[name, version])} |")
