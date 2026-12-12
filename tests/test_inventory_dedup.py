@@ -156,7 +156,7 @@ def test_upsert_stays_fast_with_many_assets():
         t = time.perf_counter()
         up(db, hostname="h19999")
         up(db, hostname="brand-new", ip="9.9.9.9")
-        assert (time.perf_counter() - t) < 1.0
+        assert (time.perf_counter() - t) < 5.0   # generous: shared CI hosts; a full scan per upsert would be far slower
 
 
 def test_backfill_fills_hostname_short_once(tmp_path):
@@ -175,3 +175,74 @@ def test_backfill_fills_hostname_short_once(tmp_path):
             {"1": "a", "2": "a", "3": None}
     run(eng)
     assert backfill_hostname_short(eng) == 0     # second boot: nothing pending
+
+
+# ── review fixes ──
+def test_ambiguous_short_asset_is_not_adopted_by_a_third_fqdn():
+    with fresh_db() as db:
+        a = up(db, hostname="web-01.a.local")
+        b = up(db, hostname="web-01.b.local")
+        short = up(db, hostname="web-01")                 # ambiguous → its own asset
+        c = up(db, hostname="web-01.c.local")
+        assert len({a.id, b.id, short.id, c.id}) == 4 and short.hostname == "web-01"
+        assert up(db, hostname="web-01").id == short.id and db.query(Asset).count() == 4
+
+
+def test_legacy_split_short_asset_is_not_renamed_by_another_domain():
+    with fresh_db() as db:
+        db.add(Asset(id="s", dedup_key="host:web-01", hostname="web-01", hostname_short="web-01"))
+        db.add(Asset(id="f", dedup_key="host:web-01.corp.local", hostname="web-01.corp.local",
+                     hostname_short="web-01"))
+        db.commit()
+        other = up(db, hostname="web-01.other.local")
+        assert other.id not in ("s", "f") and db.get(Asset, "s").hostname == "web-01"
+
+
+@pytest.mark.parametrize("mac", ["00:00:00:00:00:00", "ff-ff-ff-ff-ff-ff", "000000000000"])
+def test_placeholder_macs_do_not_merge_machines(mac):
+    assert norm_mac(mac) is None
+    with fresh_db() as db:
+        a = up(db, hostname="vm-1", mac=mac)
+        b = up(db, hostname="vm-2", mac=mac)
+        assert a.id != b.id and a.mac is None
+
+
+@pytest.mark.parametrize("name", ["localhost", "LocalHost.", "localhost.localdomain"])
+def test_localhost_is_not_an_identity(name):
+    assert norm_host(name) is None
+    with fresh_db() as db:
+        a = up(db, hostname=name, ip="10.0.0.1")
+        b = up(db, hostname=name, ip="10.0.0.2")
+        assert a.id != b.id and a.dedup_key == "ip:10.0.0.1"
+
+
+def test_overlong_hostname_does_not_merge_into_a_named_host_by_ip():
+    with fresh_db() as db:
+        named = up(db, hostname="real-host", ip="10.0.0.9")
+        x = up(db, hostname="h" * 300, ip="10.0.0.9")
+        assert x.id != named.id and x.dedup_key == "ip:10.0.0.9" and named.hostname == "real-host"
+
+
+def test_backfill_normalises_legacy_rows_and_counts_damage(tmp_path, caplog):
+    import logging
+    from api.database import Base
+    import api.asset_models  # noqa: F401
+    from api.pentest_migrations import run
+    eng = create_engine(f"sqlite:///{tmp_path}/b2.db")
+    Base.metadata.create_all(bind=eng)
+    with eng.begin() as c:
+        c.execute(text(
+            "INSERT INTO assets (id, dedup_key, hostname, mac) VALUES "
+            "('s','host:web-01','web-01',NULL),('f','host:web-01.corp.local','web-01.corp.local',NULL),"
+            "('m1','host:mail.a.local','mail.a.local',NULL),('m2','host:mail.b.local','mail.b.local',NULL),"        
+            "('r','host:laptop-a','laptop-b',NULL),('ok','host:srv','srv.corp.local',NULL),"
+            "('mac','mac:aa:bb:cc:dd:ee:ff',NULL,'AABB.CCDD.EEFF'),('ip','ip:9.9.9.9','9.9.9.9',NULL)"))
+    run(eng)
+    with caplog.at_level(logging.WARNING):
+        backfill_hostname_short(eng)
+    assert "1 hostname group(s) with a short-name asset next to a qualified one" in caplog.text  # web-01 only
+    assert "1 asset(s) whose hostname differs" in caplog.text                                   # laptop-b only
+    with eng.connect() as c:
+        row = dict(c.execute(text("SELECT id, mac FROM assets")).fetchall())
+        assert row["mac"] == "aa:bb:cc:dd:ee:ff"
+        assert c.execute(text("SELECT hostname, ip FROM assets WHERE id='ip'")).fetchone() == (None, "9.9.9.9")

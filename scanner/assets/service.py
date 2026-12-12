@@ -26,6 +26,9 @@ logger = logging.getLogger(__name__)
 
 
 MAX_HOSTNAME_LEN = 253
+# Placeholder identities every machine can report: treated as missing, never as a merge key
+_PLACEHOLDER_HOSTS = {"localhost", "localhost.localdomain", "localhost.local"}
+_PLACEHOLDER_MACS = {"00:00:00:00:00:00", "ff:ff:ff:ff:ff:ff"}
 _HEX12 = re.compile(r"[0-9a-f]{12}")
 
 
@@ -34,7 +37,10 @@ def norm_mac(v) -> Optional[str]:
     if not isinstance(v, str):
         return None
     h = re.sub(r"[\s:.\-]", "", v).lower()
-    return ":".join(h[i:i + 2] for i in range(0, 12, 2)) if _HEX12.fullmatch(h) else None
+    if not _HEX12.fullmatch(h):
+        return None
+    mac = ":".join(h[i:i + 2] for i in range(0, 12, 2))
+    return None if mac in _PLACEHOLDER_MACS else mac
 
 
 def norm_ip(v) -> Optional[str]:
@@ -55,9 +61,19 @@ def norm_host(v) -> Optional[str]:
     if not h or len(h) > MAX_HOSTNAME_LEN or norm_ip(h):
         return None
     try:
-        return h.encode("idna").decode("ascii").lower()
+        out = h.encode("idna").decode("ascii").lower()
     except UnicodeError:
-        return h.lower()
+        out = h.lower()
+    return None if out in _PLACEHOLDER_HOSTS else out
+
+
+def invalid_hostname(v) -> bool:
+    """A hostname was given but is unusable (too long, ...): it must still block an IP-only merge into a named
+    host. Blank values, IP-looking values and placeholders such as `localhost` are plain "missing"."""
+    if not isinstance(v, str):
+        return False
+    h = v.strip().rstrip(".").strip()
+    return bool(h) and norm_host(v) is None and not norm_ip(h) and h.lower() not in _PLACEHOLDER_HOSTS
 
 
 def short_name(h: Optional[str]) -> Optional[str]:
@@ -104,10 +120,10 @@ def _enum_val(enum_cls, v, default):
 
 
 def _lc(a: Asset) -> str:
-    return (a.hostname or "").strip().rstrip(".").lower()
+    return norm_host(a.hostname) or (a.hostname or "").strip().rstrip(".").lower()
 
 
-def _find_existing(db: Session, mac, hostname, ip) -> Optional[Asset]:
+def _find_existing(db: Session, mac, hostname, ip, named: bool = False) -> Optional[Asset]:
     """Match an observation to an asset. Arguments are already normalised (see _keys).
 
     1. MAC: strongest, a hostname change on a known MAC is a rename.
@@ -129,6 +145,9 @@ def _find_existing(db: Session, mac, hostname, ip) -> Optional[Asset]:
         exact = [a for a in cands if _lc(a) == hostname or a.dedup_key == "host:" + hostname]
         if "." in hostname:
             loose = [a for a in cands if _lc(a) == short]          # short-only assets
+            if loose and any("." in _lc(a) and _lc(a) != hostname and short_name(_lc(a)) == short for a in cands):
+                # another domain already holds this label: a short-only asset is ambiguous, never adopt it
+                loose = []
         else:
             loose = [a for a in cands if "." in _lc(a) and short_name(_lc(a)) == hostname]
         for group in (exact, loose):
@@ -145,7 +164,7 @@ def _find_existing(db: Session, mac, hostname, ip) -> Optional[Asset]:
         cands = db.query(Asset).filter((Asset.ip == ip) | (Asset.dedup_key == "ip:" + ip)).all()
         if mac:
             cands = [a for a in cands if not (a.mac and norm_mac(a.mac) not in (None, mac))]
-        if hostname:
+        if hostname or named:
             cands = [a for a in cands if not _lc(a)]
             return cands[0] if len(cands) == 1 else None
         if len(cands) == 1:
@@ -161,7 +180,7 @@ def upsert_asset(db: Session, norm: Dict, source: str) -> Asset:
     mac, host, ip, display = _keys(norm)
     if not (mac or host or ip):
         raise ValueError("no identity key")
-    asset = _find_existing(db, mac, host, ip)
+    asset = _find_existing(db, mac, host, ip, named=invalid_hostname(norm.get("hostname")))
     if not asset:
         key = compute_dedup_key(mac, host, ip)
         asset = db.query(Asset).filter(Asset.dedup_key == key).first()     # key already taken: reuse, never duplicate
@@ -354,34 +373,54 @@ def recompute_all(db: Session) -> int:
 
 
 def backfill_hostname_short(engine) -> int:
-    """Fill assets.hostname_short once (ledger mark `inventory_hostname_backfill_pending`). Existing duplicate
-    pairs (FQDN + short name already split by the old merge rules) are only counted and logged, never merged."""
+    """One-time normalisation of existing rows (ledger mark `inventory_hostname_backfill_pending`): fill
+    `hostname_short`, store MACs in the canonical form and move a hostname that is really an IP address into `ip`.
+    Existing damage from the old merge rules is only COUNTED and logged, never repaired automatically:
+    (a) FQDN + short-only rows sharing a first label, (b) rows renamed by the old IP merge (the dedup key
+    names another host than the stored hostname)."""
     from sqlalchemy import text
     with engine.connect() as conn:
         if not conn.execute(text("SELECT 1 FROM pentest_schema_migrations "
                                  "WHERE name = 'inventory_hostname_backfill_pending'")).first():
             return 0
-    n = 0
+    n = split = renamed = 0
+    groups: Dict[str, List[Asset]] = {}
     with Session(bind=engine) as db:
-        for a in db.query(Asset).filter(Asset.hostname.isnot(None), Asset.hostname_short.is_(None)).all():
-            a.hostname_short = short_name(norm_host(a.hostname))
-            n += 1
+        for a in db.query(Asset).filter((Asset.hostname.isnot(None)) | (Asset.mac.isnot(None))).all():
+            if a.mac and norm_mac(a.mac) and norm_mac(a.mac) != a.mac:
+                a.mac = norm_mac(a.mac)
+            if a.hostname and norm_ip(a.hostname.strip().rstrip(".")):
+                if not a.ip:
+                    a.ip = norm_ip(a.hostname.strip().rstrip("."))
+                a.hostname = None
+            if a.hostname:
+                h = norm_host(a.hostname)
+                if a.hostname_short is None:
+                    a.hostname_short = short_name(h)
+                    n += 1
+                if h:
+                    groups.setdefault(short_name(h), []).append(a)
+                    key = (a.dedup_key or "")
+                    if key.startswith("host:") and key[5:] not in (h, short_name(h)):
+                        renamed += 1
+        for members in groups.values():
+            if any("." not in norm_host(m.hostname) for m in members) and \
+                    any("." in norm_host(m.hostname) for m in members):
+                split += 1
         db.commit()
     with engine.connect() as conn:
-        pairs = conn.execute(text("SELECT COUNT(*) FROM (SELECT hostname_short FROM assets "
-                                  "WHERE hostname_short IS NOT NULL GROUP BY hostname_short "
-                                  "HAVING COUNT(*) > 1) t")).scalar()
         conn.execute(text("DELETE FROM pentest_schema_migrations "
                           "WHERE name = 'inventory_hostname_backfill_pending'"))
         conn.commit()
-    logger.warning("[Startup] inventory: hostname_short filled for %s asset(s); %s hostname group(s) with more "
-                   "than one asset (review manually, not merged automatically)", n, pairs)
+    logger.warning("[Startup] inventory: hostname_short filled for %s asset(s); to review manually (not merged "
+                   "automatically): %s hostname group(s) with a short-name asset next to a qualified one, "
+                   "%s asset(s) whose hostname differs from the host they were created for", n, split, renamed)
     return n
 
 
 def recompute_if_pending(engine) -> int:
-    """After the m0015 cleanup (or the m0016 backfill) every asset risk is recomputed once. The ledger mark
-    `inventory_recompute_pending` is removed afterwards. Never raises (must not block boot)."""
+    """Run the one-time m0016 normalisation, then (after the m0015 cleanup) recompute every asset risk once. The
+    ledger marks are removed afterwards. Never raises (must not block boot)."""
     from sqlalchemy import text
     try:
         backfill_hostname_short(engine)

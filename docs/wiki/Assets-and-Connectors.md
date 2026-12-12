@@ -55,8 +55,9 @@ Asset từ các connector được gộp theo hostname / IP / MAC, kèm software
 Quy tắc gộp (theo thứ tự): **MAC** (chuẩn hoá `aa:bb:cc:dd:ee:ff`) → **hostname** → **IP**.
 - Hostname so khớp không phân biệt hoa/thường, bỏ dấu chấm cuối; tên ngắn (`web-01`) và FQDN (`web-01.corp.local`) là một asset nếu chỉ có một ứng viên; hai FQDN khác nhau không bao giờ gộp; nhiều ứng viên thì dùng IP để chọn, không chọn được thì tạo asset mới. Tên đầy đủ không bị thay bằng tên ngắn.
 - IP chỉ gộp khi quan sát **không có hostname** hoặc asset đó chưa có hostname, và không khác MAC. Hai máy dùng chung một IP (DHCP) vẫn là hai asset; quan sát chỉ có IP mà IP đó thuộc nhiều asset có tên thì dùng/tạo asset `ip:<địa chỉ>`.
-- Hostname thực chất là địa chỉ IP được coi là IP; hostname dài quá 253 ký tự bị coi là không hợp lệ.
-- Asset đã bị gộp sai hoặc tách đôi (FQDN + tên ngắn) bởi bản cũ **không** tự sửa; log khởi động ghi số nhóm hostname có nhiều asset để xử lý thủ công (xoá + sync lại).
+- Hostname thực chất là địa chỉ IP được coi là IP; hostname dài quá 253 ký tự bị coi là không hợp lệ (không bao giờ gộp theo IP vào máy đã có tên); `localhost`, MAC toàn số 0 và MAC broadcast không bao giờ là khoá định danh.
+- Asset đã bị gộp sai hoặc tách đôi (FQDN + tên ngắn) bởi bản cũ **không** tự sửa; log khởi động ghi hai số để xử lý thủ công (xoá + sync lại): số nhóm có asset tên ngắn đứng cạnh asset FQDN, và số asset bị đổi tên bởi lỗi gộp IP cũ.
+- Khớp theo hostname bỏ qua MAC khác: máy cài lại/thay NIC cùng tên vẫn là một asset và MAC được cập nhật.
 - Hạn chế: connector (do ADMIN cấu hình, được tin cậy) báo hostname giả vẫn gộp vào host đó.
 
 | Method | Path | Mô tả |
