@@ -538,7 +538,7 @@ class ZipLimitExceeded(ValueError):
 def _precheck_central_directory(src, max_files: int) -> None:
     """Đếm record trong central directory MÀ KHÔNG dựng ZipInfo, tại ĐÚNG vị trí zipfile.ZipFile
     sẽ parse: dùng chính zipfile._EndRecData (Zip64, fast path, comment) + công thức start_dir
-    của ZipFile._RealGetContents (CPython 3.12; CI/Docker dùng 3.12). Không tin số entry khai báo. Mọi bất thường → fail closed."""
+    của ZipFile._RealGetContents (giống hệt trong CPython 3.11–3.13; Docker dùng 3.13). Không tin số entry khai báo. Mọi bất thường → fail closed."""
     import struct
     import zipfile
     opened = None

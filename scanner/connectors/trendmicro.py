@@ -12,7 +12,7 @@ from typing import Any, Dict, List, Optional
 
 import httpx
 
-from scanner.connectors.base import BaseConnector, ConnectorError, NormAlert, NormAsset, NormSoftware
+from scanner.connectors.base import BaseConnector, ConnectorError, NormAlert, NormAsset, NormSoftware, describe_error
 
 
 def _sev(v: Optional[str]) -> Optional[str]:
@@ -106,7 +106,7 @@ class TrendMicroConnector(BaseConnector):
             return {"ok": r.status_code == 200, "message": f"HTTP {r.status_code}",
                     "detail": r.text[:300]}
         except Exception as e:
-            return {"ok": False, "message": str(e)[:300], "detail": ""}
+            return {"ok": False, "message": describe_error(e)[:300], "detail": ""}
 
     async def fetch_assets(self) -> List[NormAsset]:
         path = self.config.get("endpoints_path", "/v3.0/endpointSecurity/endpoints")

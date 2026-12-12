@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Platform — API image on Python 3.13 (supersedes #257)
+- `api/Dockerfile` now uses `python:3.13-slim`. The four scanner locks (`docker/scanners/*.txt`) are compiled for Python 3.13 on Linux (same versions; `typing-extensions` drops out of the pip-audit lock), and CI runs the tests and the scanner venvs on 3.13. Native installs still support Python 3.11+; other images and workflows stay on 3.12. Dependabot no longer proposes Python minor bumps for the image on its own.
+- **On-prem note (private CAs):** Python 3.13 verifies TLS certificates more strictly (`VERIFY_X509_STRICT`). A connector (Wazuh, FortiNAC, ...), SCM, AI or SMTP endpoint whose certificate or private CA lacks Authority/Subject Key Identifier, or has `basicConstraints` not marked critical, can now fail. The error says the certificate does not meet strict X.509 rules and points to the Troubleshooting page. Reissue the certificate; verification is not relaxed and there is no option to disable it.
+
 ### Supply chain — orjson advisories in the checkov lock (#245)
 - Four new orjson 3.13.0 advisories (no fixed release; orjson is required by policy-sentry) are recorded as expiring, evidenced ignores in `docker/scanners/audit-ignores.toml`. The reachability probe now records every orjson `loads`/`dumps` call and fails on any `dumps` or any `loads` other than policy-sentry's import-time IAM data load, with positive controls on an IAM-policy fixture. Review date: 2027-03-12.
 

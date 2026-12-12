@@ -10,7 +10,7 @@ from typing import Any, Dict, List, Optional
 
 import httpx
 
-from scanner.connectors.base import BaseConnector, ConnectorError, NormAsset
+from scanner.connectors.base import BaseConnector, ConnectorError, NormAsset, describe_error
 
 
 def _exposure_from_vlan(vlan: Optional[str], cfg: Dict) -> Optional[str]:
@@ -72,7 +72,7 @@ class FortiNACConnector(BaseConnector):
             return {"ok": bool(tok), "message": "Đăng nhập FortiNAC thành công" if tok else "Không lấy được token",
                     "detail": ""}
         except Exception as e:
-            return {"ok": False, "message": str(e)[:300], "detail": ""}
+            return {"ok": False, "message": describe_error(e)[:300], "detail": ""}
 
     async def fetch_assets(self) -> List[NormAsset]:
         path = self.config.get("host_path", "/api/v2/host")

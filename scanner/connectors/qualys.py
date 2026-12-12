@@ -14,7 +14,7 @@ from typing import Any, Dict, List
 
 import httpx
 
-from scanner.connectors.base import BaseConnector, ConnectorError, NormAlert, NormAsset
+from scanner.connectors.base import BaseConnector, ConnectorError, NormAlert, NormAsset, describe_error
 
 log = logging.getLogger(__name__)
 
@@ -100,7 +100,7 @@ class QualysConnector(BaseConnector):
             n = len(parse_hosts_xml(xml))
             return {"ok": True, "message": f"Kết nối Qualys OK ({n}+ host)", "detail": ""}
         except Exception as e:
-            return {"ok": False, "message": str(e)[:300], "detail": ""}
+            return {"ok": False, "message": describe_error(e)[:300], "detail": ""}
 
     async def fetch_assets(self) -> List[NormAsset]:
         lim = int(self.config.get("truncation_limit", 1000) or 1000)

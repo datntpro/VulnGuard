@@ -15,7 +15,7 @@ from api.connector_models import ConnectorConfig
 from scanner.assets.service import (
     compute_dedup_key, recompute_asset_risk, replace_software, upsert_alert, upsert_asset,
 )
-from scanner.connectors.base import NormAlert, NormAsset
+from scanner.connectors.base import NormAlert, NormAsset, describe_error
 from scanner.connectors.registry import build_connector
 
 logger = logging.getLogger(__name__)
@@ -46,7 +46,7 @@ async def run_sync(db: Session, cfg: ConnectorConfig) -> Dict:
         assets: List[NormAsset] = await connector.fetch_assets()
     except Exception as e:
         assets = []
-        stats["errors"].append(f"fetch_assets: {e}")
+        stats["errors"].append(f"fetch_assets: {describe_error(e)}")
     for na in assets:
         try:
             a = upsert_asset(db, _norm_asset_dict(na), source)
@@ -65,7 +65,7 @@ async def run_sync(db: Session, cfg: ConnectorConfig) -> Dict:
         alerts: List[NormAlert] = await connector.fetch_alerts()
     except Exception as e:
         alerts = []
-        stats["errors"].append(f"fetch_alerts: {e}")
+        stats["errors"].append(f"fetch_alerts: {describe_error(e)}")
     for al in alerts:
         try:
             a = upsert_asset(db, {"hostname": al.hostname, "ip": al.ip, "mac": al.mac}, source)

@@ -11,6 +11,7 @@ from api.connector_models import ConnectorConfig, ConnectorKind
 from api.database import SessionLocal, get_db
 from api.routes.auth import require_admin
 from api.security import decrypt_secret, encrypt_secret, mask_secret
+from scanner.connectors.base import describe_error
 from scanner.connectors.registry import REGISTRY, describe
 
 router = APIRouter(prefix="/api/connectors", tags=["connectors"])
@@ -121,7 +122,7 @@ async def test_connector(cid: str, _=Depends(require_admin), db: Session = Depen
     try:
         return await connector_from_config(c).test_connection()
     except Exception as e:
-        return {"ok": False, "message": str(e)[:300], "detail": ""}
+        return {"ok": False, "message": describe_error(e)[:300], "detail": ""}
 
 
 _running: set = set()

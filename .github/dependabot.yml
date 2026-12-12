@@ -8,6 +8,10 @@ updates:
   - package-ecosystem: docker
     directory: "/api"
     schedule: { interval: weekly }
+    # A new Python minor needs the scanner locks and CI moved with it: do it as a deliberate PR.
+    ignore:
+      - dependency-name: "python"
+        update-types: ["version-update:semver-minor"]
   - package-ecosystem: github-actions
     directory: "/"
     schedule: { interval: weekly }

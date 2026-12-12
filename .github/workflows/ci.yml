@@ -18,20 +18,20 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
-      # #101 PR-A: semgrep từ lock (venv cô lập, Python 3.11 như image) để test rule bundled CHẠY thật.
-      # Đặt TRƯỚC setup-python 3.12 (cái cuối thắng cho `python`/`pip`).
+      # #101 PR-A: semgrep từ lock (venv cô lập, Python 3.13 như image) để test rule bundled CHẠY thật.
+      # Đặt TRƯỚC setup-python test (cái cuối thắng cho `python`/`pip`).
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
-        id: py311
+        id: py313
         with:
-          python-version: "3.11"
+          python-version: "3.13"
       - name: Install semgrep from the scanner lock (isolated venv, same as the image)
         run: |
-          "${{ steps.py311.outputs.python-path }}" -m venv "$RUNNER_TEMP/semgrep"
+          "${{ steps.py313.outputs.python-path }}" -m venv "$RUNNER_TEMP/semgrep"
           "$RUNNER_TEMP/semgrep/bin/pip" install -q --require-hashes -r docker/scanners/semgrep.txt
           echo "$RUNNER_TEMP/semgrep/bin" >> "$GITHUB_PATH"
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         with:
-          python-version: "3.12"
+          python-version: "3.13"
           cache: pip
       - name: Install dependencies
         run: |
@@ -41,14 +41,14 @@ jobs:
           python -m playwright install --with-deps chromium
       - name: Audit dependencies (pip-audit trên lockfile)
         run: |
-          python -m venv "$RUNNER_TEMP/pipaudit"
+          "${{ steps.py313.outputs.python-path }}" -m venv "$RUNNER_TEMP/pipaudit"
           "$RUNNER_TEMP/pipaudit/bin/pip" install -q --require-hashes -r docker/scanners/pip-audit.txt
           "$RUNNER_TEMP/pipaudit/bin/pip-audit" -r api/requirements.txt --require-hashes --disable-pip
           # the KB signing job holds KB_SIGNING_KEY: a known advisory in its lock fails CI, not only the relock report
           "$RUNNER_TEMP/pipaudit/bin/pip-audit" -r .github/kb-sign-requirements.txt --require-hashes --disable-pip
       - name: Audit scanner lockfiles (docker/scanners/*.txt) with expiring, evidenced ignores
         # #101 PR-C: blocking. Ignores live in docker/scanners/audit-ignores.toml (expiry <= 120 days).
-        # Needs Python >= 3.11 (tomllib): this job runs 3.12.
+        # Needs Python >= 3.11 (tomllib): this job runs 3.13.
         run: python scripts/audit_scanner_locks.py --pip-audit "$RUNNER_TEMP/pipaudit/bin/pip-audit"
       - name: PDF engine self-test (native, same check as Docker build / setup.py --check)
         run: python -m scanner.pdf.selftest
