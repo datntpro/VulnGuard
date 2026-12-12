@@ -50,9 +50,8 @@ _STORAGE_TREE_MAX = 2_000
 _ALIAS_MAX_DEPTH = 3
 _ALIAS_MAX_DIRS = 20_000
 _ALIAS_MAX_SECONDS = 5.0
-# Bounds of the walk below a selected directory (_storage_reached_from).
-_TREE_MAX_DIRS = 100_000
-_TREE_MAX_SECONDS = 5.0
+# Bounds of the walk below a selected directory (_storage_reached_from) come from
+# settings.path_check_max_dirs / settings.path_check_max_seconds (defaults 100,000 / 5 s).
 
 
 class PathNotAllowed(ValueError):
@@ -374,18 +373,21 @@ def _storage_reached_from(top: str) -> str | None:
     storage = _storage_forms(linked)
     storage += [f for a in storage_aliases() for f in _forms(a)]
     level, seen = [top], 0
-    deadline = time.monotonic() + _TREE_MAX_SECONDS
+    # One read per call: a later settings change cannot widen a walk already running.
+    max_dirs = settings.path_check_max_dirs
+    max_seconds = settings.path_check_max_seconds
+    deadline = time.monotonic() + max_seconds
 
     def in_time():   # per directory (empty ones too) and per entry (one directory may be huge)
         if time.monotonic() > deadline:
-            raise _CheckIncomplete(f"over {_TREE_MAX_SECONDS} seconds")
+            raise _CheckIncomplete(f"over {max_seconds} seconds")
 
     while level:
         below = []
         for d in level:
             seen += 1
-            if seen > _TREE_MAX_DIRS:
-                raise _CheckIncomplete(f"more than {_TREE_MAX_DIRS} directories")
+            if seen > max_dirs:
+                raise _CheckIncomplete(f"more than {max_dirs} directories")
             in_time()
             try:
                 with os.scandir(d) as entries:
@@ -483,7 +485,8 @@ def resolve_under_roots(path: str, roots: list[str],
         except _CheckIncomplete as e:
             logger.warning("[path-policy] scan of %r refused: not checked completely (%s)", real, e)
             raise PathNotAllowed("thư mục quá lớn để kiểm tra hết — hãy chọn thư mục dự án "
-                                 "hẹp hơn", public) from None
+                                 "hẹp hơn, hoặc nhờ quản trị viên tăng PATH_CHECK_MAX_SECONDS / "
+                                 "PATH_CHECK_MAX_DIRS", public) from None
         if entry:
             logger.warning("[path-policy] scan of %r refused: %r leads to the app storage",
                            real, entry)

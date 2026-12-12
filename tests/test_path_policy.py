@@ -1120,7 +1120,7 @@ def test_padded_tree_with_a_link_beyond_the_bound_is_refused(links, monkeypatch,
     deep = os.path.join(proj, "d19", "y", "z")
     os.makedirs(deep)
     os.symlink(os.path.join(storage, "db", "x.db"), os.path.join(deep, "leak.py"))
-    monkeypatch.setattr(path_policy, "_TREE_MAX_DIRS", 5)
+    monkeypatch.setattr(path_policy.settings, "path_check_max_dirs", 5)
     assert "quá lớn" in _refused(proj, root)
     assert any("not checked completely" in r.getMessage() for r in caplog.records)
     c, h = _client()
@@ -1153,7 +1153,7 @@ def test_time_bound_applies_to_empty_directories(links, monkeypatch):
     # the 50 entries are listed in time; the clock passes the bound among the empty directories
     ticks = iter(range(10_000))
     monkeypatch.setattr(path_policy, "time", SimpleNamespace(monotonic=lambda: next(ticks)))
-    monkeypatch.setattr(path_policy, "_TREE_MAX_SECONDS", 60)
+    monkeypatch.setattr(path_policy.settings, "path_check_max_seconds", 60)
     assert "quá lớn" in _refused(proj, root)
     assert next(ticks) < 70
 
@@ -1312,3 +1312,59 @@ def test_mounted_copy_of_a_symlinked_storage_subfolder_refused(monkeypatch, tmp_
     table.write_text(table.read_text() + f"99 1 0:60 /r {target} rw - fakeowner src rw\n")
     for bad in (ws, os.path.join(ws, "copy")):
         assert "STORAGE_DIR" in _refused(bad, ws), bad
+
+
+def test_walk_bound_defaults_match_previous_constants():
+    from api.config import Settings
+    s = Settings()
+    assert s.path_check_max_dirs == 100_000
+    assert s.path_check_max_seconds == 5.0
+
+
+@pytest.mark.parametrize("name,value", [
+    ("PATH_CHECK_MAX_DIRS", "0"), ("PATH_CHECK_MAX_DIRS", "-5"),
+    ("PATH_CHECK_MAX_DIRS", "999"), ("PATH_CHECK_MAX_DIRS", "2000001"),
+    ("PATH_CHECK_MAX_SECONDS", "0"), ("PATH_CHECK_MAX_SECONDS", "-1"),
+    ("PATH_CHECK_MAX_SECONDS", "0.5"), ("PATH_CHECK_MAX_SECONDS", "121"),
+])
+def test_walk_bound_settings_reject_out_of_range(monkeypatch, name, value):
+    from pydantic import ValidationError
+    from api.config import Settings
+    monkeypatch.setenv(name, value)
+    with pytest.raises(ValidationError):
+        Settings()
+
+
+def test_walk_dir_bound_is_configurable_and_fail_closed(links, monkeypatch):
+    root, _ = links
+    proj = os.path.join(root, "bound")
+    for i in range(10):
+        os.makedirs(os.path.join(proj, f"d{i}"))
+    # 1 top + 10 children = 11 directories examined
+    monkeypatch.setattr(path_policy.settings, "path_check_max_dirs", 10)
+    assert "quá lớn" in _refused(proj, root)
+    monkeypatch.setattr(path_policy.settings, "path_check_max_dirs", 11)
+    assert resolve_under_roots(proj, [root], "dir")
+
+
+def test_raised_seconds_bound_lets_a_slow_walk_finish(links, monkeypatch):
+    root, _ = links
+    proj = os.path.join(root, "slowwalk")
+    for i in range(5):
+        os.makedirs(os.path.join(proj, f"d{i}"))
+    path_policy.storage_aliases()
+    ticks = iter(range(10_000))   # every look at the clock is one second later
+    monkeypatch.setattr(path_policy, "time", SimpleNamespace(monotonic=lambda: next(ticks)))
+    monkeypatch.setattr(path_policy.settings, "path_check_max_seconds", 5.0)
+    assert "quá lớn" in _refused(proj, root)
+    monkeypatch.setattr(path_policy.settings, "path_check_max_seconds", 120.0)
+    assert resolve_under_roots(proj, [root], "dir")
+
+
+def test_incomplete_refusal_names_the_settings(links, monkeypatch):
+    root, _ = links
+    proj = os.path.join(root, "hint")
+    os.makedirs(os.path.join(proj, "a"))
+    monkeypatch.setattr(path_policy.settings, "path_check_max_dirs", 1)
+    msg = _refused(proj, root)
+    assert "PATH_CHECK_MAX_SECONDS" in msg and "PATH_CHECK_MAX_DIRS" in msg
