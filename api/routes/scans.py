@@ -2,6 +2,7 @@ import asyncio
 import csv
 import io
 import json
+import math
 import os
 import shutil
 from concurrent.futures import ThreadPoolExecutor
@@ -405,11 +406,51 @@ _path_check_pool = ThreadPoolExecutor(_PATH_CHECK_WORKERS, thread_name_prefix="v
 _path_check_locks: dict[str, asyncio.Lock] = {}
 
 
+_path_check_pending: dict[str, int] = {}   # per user: checks running or waiting (event loop only)
+
+
 async def _check_scan_path(path: str, roots: list[str], user_id) -> str:
     from api.services.path_policy import resolve_under_roots
-    async with _path_check_locks.setdefault(str(user_id), asyncio.Lock()):
-        return await asyncio.get_running_loop().run_in_executor(
+    key = str(user_id)
+    if (_path_check_pending.get(key, 0) >= settings.path_check_max_queued_per_user):
+        raise HTTPException(
+            429, "đang kiểm tra thư mục khác, thử lại sau",
+            headers={"Retry-After": str(math.ceil(settings.path_check_max_seconds))})
+    if sum(_path_check_pending.values()) >= settings.path_check_max_queued_total:
+        raise HTTPException(
+            503, "hệ thống đang kiểm tra quá nhiều thư mục, thử lại sau",
+            headers={"Retry-After": str(math.ceil(settings.path_check_max_seconds))})
+    _path_check_pending[key] = _path_check_pending.get(key, 0) + 1
+
+    def free():   # event loop only
+        n = _path_check_pending.get(key, 0) - 1
+        if n > 0:
+            _path_check_pending[key] = n
+        else:
+            _path_check_pending.pop(key, None)
+
+    lock = _path_check_locks.setdefault(key, asyncio.Lock())
+    try:
+        await lock.acquire()
+    except BaseException:   # cancelled while waiting: nothing was submitted
+        free()
+        raise
+    try:
+        fut = asyncio.get_running_loop().run_in_executor(
             _path_check_pool, resolve_under_roots, path, roots, "dir")
+    except BaseException:
+        lock.release()
+        free()
+        raise
+
+    def release(_):
+        lock.release()
+        free()
+
+    # The slot belongs to the walk, not to the request: if the client goes away the slot stays
+    # held until the walk ends, so disconnect-and-retry cannot stack jobs in the pool queue.
+    fut.add_done_callback(release)
+    return await asyncio.shield(fut)
 
 
 def _get_project_lock(project_id: str) -> asyncio.Lock:
