@@ -227,6 +227,22 @@ def test_dependabot_covers_docker_and_actions():
     assert "package-ecosystem: docker" in d and "package-ecosystem: github-actions" in d
 
 
+def test_kb_sign_lock_is_capped_below_51_and_not_exact():
+    spec = [ln for ln in _code_lines(".github/kb-sign-requirements.in") if ln.strip()]
+    assert len(spec) == 1 and spec[0].startswith("cryptography")
+    assert "==" not in spec[0] and "<51" in spec[0]
+    m = re.search(r">=\s*(\d+)\.(\d+)\.(\d+)", spec[0])
+    assert m and tuple(map(int, m.groups())) >= (50, 0, 2), spec[0]
+    pins = {n: v for n, v, _ in _lock_entries(".github/kb-sign-requirements.txt")}
+    assert pins["cryptography"].startswith("50."), pins
+    assert "--hash=sha256:" in _read(".github/kb-sign-requirements.txt")
+
+
+def test_ci_audits_the_kb_sign_lock():
+    ci = _read(".github/workflows/ci.yml")
+    assert re.search(r"pip-audit\"? -r \.github/kb-sign-requirements\.txt --require-hashes", ci)
+
+
 def test_uvicorn_single_worker_and_forwarded_ips_in_image():
     d = _read("api/Dockerfile")
     assert "FORWARDED_ALLOW_IPS=127.0.0.1" in d
