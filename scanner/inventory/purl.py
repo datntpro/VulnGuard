@@ -12,15 +12,25 @@ from packageurl import PackageURL
 
 MAX_PURL = 500
 _CTRL = re.compile(r"[\x00-\x1f\x7f-\x9f\u200e\u200f\u202a-\u202e\u2066-\u2069]")
-_PEP503 = re.compile(r"[-_.]+")
 
 # purl distro qualifier ("debian-12", "ubuntu-22.04", "alpine-3.19") -> OSV ecosystem
+_PEP503 = re.compile(r"[-_.]+")
+_REL = re.compile(r"[0-9]{1,4}", re.ASCII)               # distro major release: 1-4 ASCII digits
+_UBU = re.compile(r"[0-9]{2}\.[0-9]{2}", re.ASCII)
+_ALP = re.compile(r"v?[0-9]{1,3}\.[0-9]{1,3}(\.[0-9]{1,3})?", re.ASCII)
+
+
+def _major(v: str) -> Optional[str]:
+    m = v.split(".")[0]
+    return m if _REL.fullmatch(m) else None
+
+
 _DISTRO = {
-    "debian": lambda v: f"Debian:{v.split('.')[0]}" if v.split(".")[0].isdigit() else None,
-    "ubuntu": lambda v: f"Ubuntu:{v}" if re.fullmatch(r"\d{2}\.\d{2}", v) else None,
-    "alpine": lambda v: "Alpine:v" + ".".join(v.lstrip("v").split(".")[:2]) if re.fullmatch(r"v?\d+\.\d+(\.\d+)?", v) else None,
-    "rocky": lambda v: f"Rocky Linux:{v.split('.')[0]}" if v.split(".")[0].isdigit() else None,
-    "almalinux": lambda v: f"AlmaLinux:{v.split('.')[0]}" if v.split(".")[0].isdigit() else None,
+    "debian": lambda v: f"Debian:{_major(v)}" if _major(v) else None,
+    "ubuntu": lambda v: f"Ubuntu:{v[:5]}" if _UBU.fullmatch(v[:5]) and (len(v) == 5 or v[5] == ".") else None,
+    "alpine": lambda v: "Alpine:v" + ".".join(v.lstrip("v").split(".")[:2]) if _ALP.fullmatch(v) else None,
+    "rocky": lambda v: f"Rocky Linux:{_major(v)}" if _major(v) else None,
+    "almalinux": lambda v: f"AlmaLinux:{_major(v)}" if _major(v) else None,
 }
 _ALIASES = {"rockylinux": "rocky", "rocky-linux": "rocky", "alma": "almalinux", "almalinux-os": "almalinux"}
 
@@ -48,7 +58,9 @@ def _distro_ecosystem(distro: str) -> Optional[str]:
             name, ver = d[:i], d[i + 1:]
             name = _ALIASES.get(name, name)
             if name in _DISTRO and ver:
-                return _DISTRO[name](ver)
+                eco = _DISTRO[name](ver)
+                if eco:
+                    return eco                  # else keep looking: "rocky-linux-9" splits again at the 2nd "-"
     return None
 
 

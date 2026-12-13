@@ -82,6 +82,7 @@ PKG_PAGE = 500                      # Wazuh API maximum page size
 DEFAULT_MAX_PACKAGES = 5000
 _VER = re.compile(r"^(\d+(?:\.\d+)?)")
 _PKG_FORMATS = {"deb", "rpm", "apk"}
+_AGENT_ID = re.compile(r"[0-9]{3,8}", re.ASCII)
 _SRC_RPM = re.compile(r"^(.+)-[^-]+-[^-]+\.src\.rpm$")
 
 
@@ -104,7 +105,8 @@ def parse_package(p: Dict[str, Any], plat: str, ver: Optional[str]) -> Optional[
     arch = p.get("architecture")
     src = p.get("source") if isinstance(p.get("source"), str) else None
     if src:
-        m = _SRC_RPM.match(src.strip())
+        src = re.sub(r"\s*\(.*\)\s*$", "", src.strip()[:300])        # dpkg "Source: name (version)" form
+        m = _SRC_RPM.match(src)
         src = m.group(1) if m else src
     epoch = str(p.get("epoch") or "").strip()
     if fmt == "rpm" and version and epoch.isdigit() and epoch != "0" and not re.match(r"^\d+:", version):
@@ -176,7 +178,9 @@ class WazuhConnector(BaseConnector):
             if a.get("id") in ("000", None):
                 continue
             na = parse_agent(a)
-            if want_pkgs:
+            if want_pkgs and not _AGENT_ID.fullmatch(str(a.get("id"))):
+                self.warnings.append("an agent with an unexpected id was skipped for packages")
+            elif want_pkgs:
                 try:
                     na.software, was_capped = await self._fetch_packages(str(a["id"]), a.get("os") or {}, cap)
                     capped += 1 if was_capped else 0
@@ -210,8 +214,11 @@ class WazuhConnector(BaseConnector):
         out: List[NormSoftware] = []
         offset = 0
         while offset < cap:
+            self._saw_404 = False
             page = await self._get(f"/syscollector/{agent_id}/packages?limit={PKG_PAGE}&offset={offset}"
-                                   "&select=name,version,vendor,architecture,format,source")
+                                   "&select=name,version,vendor,architecture,format,source,epoch")
+            if self._saw_404:                       # endpoint missing: not the same as an empty package list
+                raise RuntimeError("syscollector packages endpoint not found")
             for p in page:
                 if isinstance(p, dict):
                     sw = parse_package(p, plat, ver)

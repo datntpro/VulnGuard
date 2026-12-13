@@ -142,6 +142,8 @@ def _software_row(row: Dict) -> Dict:
         if p is None:
             raise ValueError("purl: không đúng dạng pkg:<type>/<name>")
         purl = p.to_string()
+        if len(purl) > 500:
+            raise ValueError("purl: quá dài sau khi chuẩn hoá")
     cpe = _text(row.get("cpe"), "cpe", 300)
     if cpe:
         from scanner.inventory import cpe as cpe_mod

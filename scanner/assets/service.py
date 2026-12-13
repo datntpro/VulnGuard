@@ -417,6 +417,9 @@ def replace_software(db: Session, asset: Asset, items: List[Dict], source: str):
             purl_s = p.to_string()
             eco, pkg = purl_mod.to_osv(p)
             src_name = purl_mod.source_package(p)
+            # Postgres rejects values longer than the column (SQLite does not): drop the identity of such a row
+            if len(purl_s) > 500 or len(pkg or "") > 300 or len(eco or "") > 40:
+                purl_s = eco = pkg = src_name = None
         src_name = _clean_sw(it.get("source_name"), 300) or src_name
         db.add(AssetSoftware(asset_id=asset.id, name=name, version=_clean_sw(it.get("version"), 100),
                              vendor=_clean_sw(it.get("vendor"), 200), cpe=cpe_mod.parse(it.get("cpe")),

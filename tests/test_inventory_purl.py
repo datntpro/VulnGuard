@@ -89,3 +89,41 @@ def test_replace_software_normalises_and_caps():
         assert len(b.version) == 100 and b.purl is None and b.ecosystem is None and b.cpe is None
         replace_software(db, a, [{"name": "n%d" % i} for i in range(MAX_SOFTWARE_PER_ASSET + 5)], "wazuh")
         assert db.query(AssetSoftware).count() == MAX_SOFTWARE_PER_ASSET
+
+
+@pytest.mark.parametrize("distro,eco", [
+    ("rocky-linux-9", "Rocky Linux:9"), ("rockylinux-9.3", "Rocky Linux:9"), ("rocky-9.3", "Rocky Linux:9"),
+    ("almalinux-os-9", "AlmaLinux:9"), ("alma-9", "AlmaLinux:9"), ("almalinux-8.9", "AlmaLinux:8"),
+    ("ubuntu-22.04.3", "Ubuntu:22.04"), ("ubuntu-22.04", "Ubuntu:22.04"), ("ubuntu-jammy", None),
+    ("debian-12.4", "Debian:12"), ("debian-" + "9" * 40, None), ("debian-\u0661\u0662", None),
+    ("alpine-3.19.1", "Alpine:v3.19"), ("alpine-v3.19", "Alpine:v3.19"), ("alpine-edge", None),
+])
+def test_distro_aliases_and_ascii_release(distro, eco):
+    p = purl.parse(f"pkg:deb/x/curl@1?distro={distro}")
+    assert purl.to_osv(p)[0] == eco
+
+
+def test_identity_never_exceeds_column_sizes():
+    """SQLite stores any length; Postgres raises DataError. Assert against the declared column sizes."""
+    from sqlalchemy import inspect as sa_inspect
+    limits = {c.name: c.type.length for c in AssetSoftware.__table__.columns if getattr(c.type, "length", None)}
+    long_ns, long_name = "a" * 200, "b" * 250
+    items = [
+        {"name": "n1", "version": "1", "purl": f"pkg:npm/%40{long_ns}/{long_name}@1.0.0"},          # pkg_name > 300
+        {"name": "n2", "version": "1", "purl": "pkg:deb/debian/x@1?distro=debian-" + "9" * 400},    # release digits
+        {"name": "n3", "version": "1", "purl": "pkg:generic/" + "c" * 480 + "@1"},                  # near the purl cap
+        {"name": "n4", "version": "1", "purl": "pkg:pypi/" + "d" * 480 + "?" + "q=" + "%41" * 10},
+        {"name": "n5", "version": "1", "purl": "pkg:npm/%40" + "e" * 100 + "/" + "f" * 150 + "@1"},
+    ]
+    with fresh_db() as db:
+        a = upsert_asset(db, {"hostname": "h-long"}, "wazuh")
+        replace_software(db, a, items, "wazuh")
+        rows = db.query(AssetSoftware).all()
+        assert len(rows) == 5
+        for r in rows:
+            for col, n in limits.items():
+                v = getattr(r, col, None)
+                assert v is None or len(v) <= n, (r.name, col, len(v), n)
+        big = {r.name: r for r in rows}
+        assert big["n1"].pkg_name is None and big["n1"].purl is None             # identity dropped, row kept
+        assert big["n2"].ecosystem is None

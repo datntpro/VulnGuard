@@ -88,3 +88,37 @@ def test_hostile_package_items_are_cleaned(monkeypatch):
                                  for s in sw], "wazuh")
         names = sorted(r.name for r in db.query(AssetSoftware))
         assert names == ["evil", "ok"] and all("\n" not in (r.source_name or "") for r in db.query(AssetSoftware))
+
+
+def test_epoch_is_requested_and_source_cleaned(monkeypatch):
+    seen = []
+    items = [{"name": "bash", "version": "5.1.8-1.el9", "format": "rpm", "architecture": "x86_64",
+              "source": "bash-5.1.8-1.el9.src.rpm", "epoch": "1"},
+             {"name": "libssl3", "version": "3.0.11-1", "format": "deb", "source": "openssl (3.0.11-1)"},
+             {"name": "x", "version": "1", "format": "deb", "source": "y" * 5000}]
+
+    def pk(path):
+        seen.append(path)
+        return items
+    w, _ = _conn(monkeypatch, [("/agents", AGENTS[:2]), ("/syscollector/001/packages", pk)])
+    sw = {s.name: s for s in run_async(w.fetch_assets())[0].software}
+    assert "epoch" in seen[0].split("select=")[1].split(",")
+    assert sw["bash"].version == "1:5.1.8-1.el9"
+    assert sw["libssl3"].source_name == "openssl" and "upstream=openssl" in sw["libssl3"].purl
+    assert len(sw["x"].source_name or "") <= 300
+
+
+def test_missing_packages_endpoint_and_odd_agent_id_warn(monkeypatch):
+    w = wazuh.WazuhConnector("https://w.invalid", {}, {"username": "u", "password": "p"})
+
+    async def fake_get(path):
+        if path.startswith("/agents"):
+            return [{"id": "001", "name": "a"}, {"id": "../../x", "name": "b"}, {"id": "002", "name": "c"}]
+        if path.startswith("/syscollector/001/packages"):
+            w._saw_404 = True
+            return []
+        return [{"name": "p", "version": "1", "format": "deb"}]
+    monkeypatch.setattr(w, "_get", fake_get)
+    assets = {a.hostname: a for a in run_async(w.fetch_assets())}
+    assert assets["a"].software == [] and len(assets["c"].software) == 1 and assets["b"].software == []
+    assert any("1 agent" in m for m in w.warnings) and any("unexpected id" in m for m in w.warnings)
