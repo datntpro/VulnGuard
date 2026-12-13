@@ -25,9 +25,9 @@ def test_make_kb(tmp_path):
     assert store.lookup_package("PyPI", "Django", p)[0]["fixed"] == "3.2.20"
     assert store.lookup_epss("CVE-2024-1", p)["epss"] == 0.5
     assert store.lookup_kev("CVE-2024-1", p)["due_date"] == "2026-01-22"
-    if not hasattr(store, "set_ranges"):
-        with pytest.raises(NotImplementedError):
-            make_kb(tmp_path / "x", ranges=[{"cve": "CVE-2024-1"}])
+    p2 = make_kb(tmp_path / "x", ranges=[{"adv_id": "A", "cve": "CVE-2024-1", "ecosystem": "PyPI", "package": "django",
+                                          "range_type": "ECOSYSTEM", "introduced": "0", "fixed": "3.2.20"}])
+    assert store.lookup_ranges("PyPI", "django", p2)[0]["fixed"] == "3.2.20"
 
 
 def test_freeze_now(monkeypatch):

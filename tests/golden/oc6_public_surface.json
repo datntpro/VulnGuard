@@ -83,6 +83,8 @@
   "GET /api/assets/{asset_id}",
   "PATCH /api/assets/{asset_id}",
   "DELETE /api/assets/{asset_id}",
+  "POST /api/assets/rematch",
+  "GET /api/assets/rematch",
   "POST /api/assets/recompute",
   "GET /api/assets/{asset_id}/links",
   "POST /api/assets/{asset_id}/links",
@@ -303,6 +305,7 @@
    "/api/assets/{asset_id}/software": "29957565fca71d54",
    "/api/assets/summary": "4686890d7b085751",
    "/api/assets/{asset_id}": "c1fc37958767056b",
+   "/api/assets/rematch": "37e783cbc1c281b6",
    "/api/assets/recompute": "284ee5278a14d6ee",
    "/api/assets/{asset_id}/links": "9f7c46519a288f45",
    "/api/assets/{asset_id}/links/{link_id}": "efab39b97697c31a",
@@ -539,6 +542,6 @@
    "Workflow": "f9d6c7cee120d963"
   },
   "rest": "ace9f937674a12fa",
-  "whole": "0d4704d05f99cb1c"
+  "whole": "8293145e6158b2f3"
  }
 }

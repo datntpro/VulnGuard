@@ -254,6 +254,12 @@ def test_invalid_ids_rejected(bad):
         assert db.query(AssetVuln).count() == 0
 
 
+def test_ghsa_ids_are_accepted_and_canonicalised():
+    assert valid_vuln_id("GHSA-CFGH-2345-WXRV") == "GHSA-cfgh-2345-wxrv"
+    for bad in ("GHSA-abcd-2345", "GHSA-aaaa-bbbb-cccc", "GHSA-cfgh-2345-wxrv-1", "ghsa_abcd_2345_wxyz"):
+        assert valid_vuln_id(bad) is None
+
+
 @pytest.mark.parametrize("ok", ["QID-100001", "TENABLE-156032", "OPENVAS-1.3.6.1.4.1.25623.1.0.1"])
 def test_vendor_ids_accepted(ok):
     assert valid_vuln_id(ok) == ok

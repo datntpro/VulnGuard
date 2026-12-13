@@ -140,6 +140,9 @@ class AssetVuln(Base):
     closed_at = Column(DateTime, nullable=True)
     # {source: {"status": "OPEN|CLOSED", "last_seen": iso, "external_id": str|None}}; the row is OPEN while any
     # reporter says OPEN. `source` above stays the most recent OPEN reporter (display / back-compat).
+    match_method = Column(String(30), nullable=True)     # purl_range | advisory_fixed | cpe_range (matcher findings)
+    confidence = Column(String(10), nullable=True)       # exact | probable
+    evidence = Column(JSON, nullable=True)               # {purl, installed, fixed, ecosystem, ...}
     reporters = Column(JSON(none_as_null=True), nullable=True)
     rep_version = Column(Integer, nullable=True, default=0)   # compare-and-set counter for reporters/status
     # Remediation (human decisions; connectors and reconcile never write these)

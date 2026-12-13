@@ -123,8 +123,8 @@ def make_kb(tmp_path, advisories=None, ranges=None, epss=None, kev=None) -> str:
 
     ``advisories`` rows use the ``advisory`` columns (``id`` and ``package``/``ecosystem`` required, the rest optional),
     ``epss`` = [{cve, epss, percentile, score_date}], ``kev`` = [{cve, date_added, ...}].
-    ``ranges`` is reserved for the KB v2 ``affected_range`` table and needs ``store.set_ranges`` (not present before
-    that PR); passing it earlier raises so a test cannot silently run against a KB without ranges.
+    ``ranges`` = rows of the KB v2 ``affected_range`` table (adv_id, cve, ecosystem, package, range_type, introduced, fixed,
+    last_affected, versions_json).
     """
     from pathlib import Path
     from scanner.knowledge import store
@@ -137,11 +137,18 @@ def make_kb(tmp_path, advisories=None, ranges=None, epss=None, kev=None) -> str:
         store.set_epss(path, list(epss))
     if kev:
         store.set_kev(path, list(kev))
+    eco_counts: dict = {}
+    for r in ranges or []:
+        b = str(r.get("ecosystem") or "").split(":")[0]
+        eco_counts[b] = eco_counts.get(b, 0) + 1
+    for r in advisories or []:
+        b = {"pypi": "PyPI", "npm": "npm", "debian": "Debian"}.get(str(r.get("ecosystem") or ""), str(r.get("ecosystem") or ""))
+        eco_counts[b] = eco_counts.get(b, 0) + 1
     if ranges:
-        setter = getattr(store, "set_ranges", None)
-        if setter is None:
-            raise NotImplementedError("KB v2 ranges are not available yet (store.set_ranges)")
-        setter(path, list(ranges))
+        store.bulk_insert_ranges(path, [{"source_package": None, **r} for r in ranges])
+        store.set_meta(path, version="2026.12.01", schema_version=2)
+    if eco_counts:
+        store.set_meta(path, ecosystems=eco_counts)
     return path
 
 

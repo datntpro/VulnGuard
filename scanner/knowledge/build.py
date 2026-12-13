@@ -11,6 +11,7 @@ import datetime
 import io
 import json
 import os
+import re
 import zipfile
 from typing import Any, Dict, List
 from urllib.parse import quote
@@ -118,10 +119,30 @@ def ingest_kev(dest_path: str, _fetch=None) -> int:
     return len(rows)
 
 
+_CVE = re.compile(r"CVE-\d{4}-\d{4,10}", re.ASCII)
+MAX_CVES_PER_RECORD = 20
+
+
+def record_cves(rec: Dict[str, Any]) -> List[str]:
+    """CVE ids of an OSV record: `aliases` (language ecosystems) plus `upstream` (distro records: Debian, Ubuntu,
+    Alpine, Alma, Rocky carry their CVEs there and have no aliases). Order kept, duplicates and non-CVE ids dropped."""
+    out: List[str] = []
+    for k in ("aliases", "upstream"):
+        for v in rec.get(k) or []:
+            if not isinstance(v, str):
+                continue
+            u = v.strip().upper()
+            # aliases keep the historical lenient check (CVE- prefix); upstream carries other ids, so it is strict
+            ok = u.startswith("CVE-") if k == "aliases" else bool(_CVE.fullmatch(u))
+            if ok and u not in out:
+                out.append(u)
+    return out[:MAX_CVES_PER_RECORD]
+
+
 def parse_osv(rec: Dict[str, Any]) -> List[Dict[str, Any]]:
     """Pure: 1 OSV record → list advisory rows."""
     aliases = rec.get("aliases") or []
-    cve = next((a for a in aliases if a.upper().startswith("CVE-")), None)
+    cve = next(iter(record_cves(rec)), None)
     ghsa = next((a for a in aliases if a.upper().startswith("GHSA-")), None)
     dbs = rec.get("database_specific") or {}
     severity_label = (dbs.get("severity") or "").upper() or None
@@ -167,12 +188,43 @@ def _s(v, n=200):
     return str(v)[:n] if v is not None else None
 
 
+def _ordered_events(eco: str, events: List[Any]) -> List[Dict[str, Any]]:
+    """Events as dicts in version order. OSV promises sorted events but files in the wild are not always; sort with
+    the ecosystem's comparator (stable: `introduced` before `fixed`/`last_affected` of the same version) and keep
+    the file order when any version cannot be compared."""
+    evs = [e for e in events if isinstance(e, dict)]
+    try:
+        from functools import cmp_to_key
+        from scanner.inventory import versions as V
+
+        def ver(e):
+            for k in ("introduced", "fixed", "last_affected", "limit"):
+                if k in e:
+                    return str(e[k]), 0 if k == "introduced" else 1
+            return None, 1
+
+        def cmp(a, b):
+            (va, ka), (vb, kb) = ver(a), ver(b)
+            if va is None or vb is None:
+                raise ValueError
+            if va == vb:
+                return ka - kb
+            if va == "0" or vb == "0":
+                return -1 if va == "0" else 1
+            c = V.compare(eco, va, vb)
+            if c is None:
+                raise ValueError
+            return c
+        return sorted(evs, key=cmp_to_key(cmp))
+    except Exception:                               # unknown ecosystem / unparseable / packaging not installed (CI)
+        return evs
+
+
 def parse_osv_ranges(rec: Dict[str, Any]) -> List[Dict[str, Any]]:
     """Pure: 1 OSV record → affected_range rows (KB v2). One row per interval of an ECOSYSTEM/SEMVER range
     (events read in order: `introduced` opens, `fixed` / `last_affected` closes; a trailing open interval has no
     upper bound), one VERSIONS row per `versions` list. GIT ranges are skipped. Ecosystem keeps the release."""
-    aliases = rec.get("aliases") or []
-    cve = next((a.upper() for a in aliases if isinstance(a, str) and a.upper().startswith("CVE-")), None)
+    cves = record_cves(rec)
     adv = _s(rec.get("id"), 200)
     rows: List[Dict[str, Any]] = []
     for aff in rec.get("affected") or []:
@@ -183,21 +235,18 @@ def parse_osv_ranges(rec: Dict[str, Any]) -> List[Dict[str, Any]]:
         from scanner.inventory.names import canonical_ecosystem, normalize_name
         eco = canonical_ecosystem(eco)
         name = normalize_name(eco, name)
-        base = {"adv_id": adv, "cve": cve, "ecosystem": eco, "package": name, "source_package": None}
+        base = {"adv_id": adv, "cve": None, "ecosystem": eco, "package": name, "source_package": None}
         n = 0
+        first = len(rows)
         for rng in aff.get("ranges") or []:
             rtype = str(rng.get("type") or "").upper()
             if rtype not in ("ECOSYSTEM", "SEMVER"):
                 continue
             cur = None
-            for ev in (rng.get("events") or [])[:MAX_EVENTS_PER_RANGE]:
-                if not isinstance(ev, dict):
-                    continue
+            for ev in _ordered_events(eco, (rng.get("events") or [])[:MAX_EVENTS_PER_RANGE]):
                 if "introduced" in ev:
-                    if cur is not None and n < MAX_RANGES_PER_AFFECTED:      # previous interval never closed
-                        rows.append({**base, "range_type": rtype, "introduced": cur, "fixed": None,
-                                     "last_affected": None, "versions_json": None}); n += 1
-                    cur = _s(ev["introduced"]) or "0"
+                    if cur is None:                 # a second `introduced` while one is open is a no-op (OSV)
+                        cur = _s(ev["introduced"]) or "0"
                 elif ("fixed" in ev or "last_affected" in ev) and n < MAX_RANGES_PER_AFFECTED:
                     rows.append({**base, "range_type": rtype, "introduced": cur or "0",
                                  "fixed": _s(ev.get("fixed")), "last_affected": _s(ev.get("last_affected")),
@@ -210,6 +259,9 @@ def parse_osv_ranges(rec: Dict[str, Any]) -> List[Dict[str, Any]]:
         if vers:
             rows.append({**base, "range_type": "VERSIONS", "introduced": None, "fixed": None, "last_affected": None,
                          "versions_json": json.dumps(vers[:MAX_VERSIONS_PER_AFFECTED], ensure_ascii=False)})
+        if cves:                                             # one row per CVE of the record (a DSA names several)
+            mine = rows[first:]
+            rows[first:] = [{**r, "cve": c} for r in mine for c in cves]
     return rows
 
 

@@ -8,6 +8,7 @@ import ipaddress
 import logging
 import math
 import re
+import threading
 import unicodedata
 from datetime import datetime, timedelta
 from typing import Dict, List, Optional
@@ -386,6 +387,8 @@ def is_stale(asset: Asset, now: Optional[datetime] = None, stale_days: Optional[
     return latest is not None and latest < now - timedelta(days=days)
 
 
+# One bulk risk/match pass at a time: manual /recompute, /rematch and the post-KB-update job wait for each other.
+BULK_LOCK = threading.Lock()
 MAX_SOFTWARE_PER_ASSET = 20000
 _SW_CTRL = re.compile(r"[\x00-\x1f\x7f-\x9f\u200e\u200f\u202a-\u202e\u2066-\u2069]")
 
@@ -397,14 +400,15 @@ def _clean_sw(v, n: int) -> Optional[str]:
     return t[:n] or None
 
 
-def replace_software(db: Session, asset: Asset, items: List[Dict], source: str):
+def replace_software(db: Session, asset: Asset, items: List[Dict], source: str) -> bool:
     """Replace the software rows of `asset` that came from `source`. Names/versions are cleaned of control and
     bidi characters and capped; the list is capped at MAX_SOFTWARE_PER_ASSET (extra rows are dropped, logged).
     Each row gets a canonical PURL, OSV ecosystem and normalised package name when derivable; a CPE is stored
     only when it parses (wildcard vendor/product rejected)."""
     from scanner.inventory import cpe as cpe_mod, purl as purl_mod
-    db.query(AssetSoftware).filter(AssetSoftware.asset_id == asset.id,
-                                   AssetSoftware.source == source).delete()
+    q = db.query(AssetSoftware).filter(AssetSoftware.asset_id == asset.id, AssetSoftware.source == source)
+    before = sorted((r.name, r.version or "", r.purl or "", r.cpe or "") for r in q.all())
+    q.delete()
     if len(items) > MAX_SOFTWARE_PER_ASSET:
         logger.warning("software list of %s capped at %s of %s rows", asset.id, MAX_SOFTWARE_PER_ASSET, len(items))
     for it in items[:MAX_SOFTWARE_PER_ASSET]:
@@ -425,6 +429,10 @@ def replace_software(db: Session, asset: Asset, items: List[Dict], source: str):
                              vendor=_clean_sw(it.get("vendor"), 200), cpe=cpe_mod.parse(it.get("cpe")),
                              purl=purl_s, ecosystem=eco, pkg_name=pkg, source_name=src_name, source=source))
     db.flush()
+    after = sorted((r.name, r.version or "", r.purl or "", r.cpe or "")
+                   for r in db.query(AssetSoftware).filter(AssetSoftware.asset_id == asset.id,
+                                                           AssetSoftware.source == source).all())
+    return before != after                              # True when the package list actually changed
 
 
 def upsert_alert(db: Session, asset: Asset, norm: Dict, source: str):
@@ -447,6 +455,7 @@ def upsert_alert(db: Session, asset: Asset, norm: Dict, source: str):
 
 
 _VENDOR_ID_RE = re.compile(r"(QID|TENABLE|OPENVAS)-[A-Za-z0-9.\-]{1,40}", re.ASCII)
+_GHSA_RE = re.compile(r"ghsa(-[2-9cfghjmpqrvwx]{4}){3}", re.ASCII)
 _SEVERITIES = {"critical": "critical", "high": "high", "medium": "medium", "moderate": "medium",
                "low": "low", "info": "info", "informational": "info", "untriaged": "info"}
 NOT_REPORTED = "closed:not_reported"       # alert the vendor stopped reporting (reconcile)
@@ -454,12 +463,14 @@ _CLOSED_ALERT = ("closed", "resolved", "fixed", "dismissed", "false_positive", N
 
 
 def valid_vuln_id(vuln_id) -> Optional[str]:
-    """Canonical id: an uppercase CVE, or a vendor id (QID-/TENABLE-/OPENVAS-). None when invalid."""
+    """Canonical id: an uppercase CVE, a GHSA id, or a vendor id (QID-/TENABLE-/OPENVAS-). None when invalid."""
     v = str(vuln_id or "").strip()
     if not v or len(v) > 50:
         return None
     if CVE_RE.fullmatch(v.upper()):
         return v.upper()
+    if _GHSA_RE.fullmatch(v.lower()):
+        return "GHSA" + v[4:].lower()                      # advisory ids without a CVE (matcher findings)
     return v if _VENDOR_ID_RE.fullmatch(v) else None
 
 
@@ -606,13 +617,17 @@ def _upsert_vuln_once(db, asset, cve, cvss, title, source, severity, status, ext
     if clean is not None and (v.cvss_score is None or not source.startswith(MATCHER_SOURCE)
                               or all(k.startswith(MATCHER_SOURCE) for k in rep)):
         v.cvss_score = clean
-    v.title = (str(title) if title else (v.title or vid))[:500]
-    v.severity = sev or v.severity
+    # a matcher report on a row a scanner also reports must not rewrite what the scanner wrote (title, severity,
+    # external id, display source): its own external id lives in its reporter entry
+    shared = source.startswith(MATCHER_SOURCE) and any(not k.startswith(MATCHER_SOURCE) for k in rep)
+    if not shared:
+        v.title = (str(title) if title else (v.title or vid))[:500]
+        v.severity = sev or v.severity
     ext = str(external_id)[:200] if external_id else (rep.get(source) or {}).get("external_id")
-    if external_id:
+    if external_id and not shared:
         v.external_id = ext
     rep[source] = {"status": status, "last_seen": _iso(now), "external_id": ext}
-    if status == VULN_OPEN:
+    if status == VULN_OPEN and not shared:
         v.source = source
     v.last_seen = now
     _apply_reporters(v, rep, now)

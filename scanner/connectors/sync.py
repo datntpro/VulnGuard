@@ -117,6 +117,7 @@ def _apply_phase_db(db: Session, cfg_id: str, source: str, assets: List[NormAsse
                     scopes: tuple = (None, None, None), force_reconcile: bool = False,
                     claim: Optional[str] = None) -> Dict:
     touched: set = set()
+    sw_changed: set = set()          # assets whose package list changed in this run -> software matcher
     seen_vulns: set = set()          # (asset_id, vuln id) reported in this run, any status
     seen_alerts: set = set()         # (asset_id, alert external id)
     vuln_scope, alert_scope, since = scopes
@@ -129,8 +130,9 @@ def _apply_phase_db(db: Session, cfg_id: str, source: str, assets: List[NormAsse
             return [("skipped_no_key", None, 1)]
         a = upsert_asset(db, d, source)
         if na.software:
-            replace_software(db, a, [{"name": s.name, "version": s.version, "vendor": s.vendor, "cpe": s.cpe,
-                                      "purl": s.purl, "source_name": s.source_name} for s in na.software], source)
+            if replace_software(db, a, [{"name": s.name, "version": s.version, "vendor": s.vendor, "cpe": s.cpe,
+                                         "purl": s.purl, "source_name": s.source_name} for s in na.software], source):
+                sw_changed.add(a.id)
         return [("assets", a.id, 1), ("software", None, len(na.software))]
 
     _apply_in_batches(db, assets, _do_asset, stats, touched, "asset")
@@ -226,6 +228,9 @@ def _apply_phase_db(db: Session, cfg_id: str, source: str, assets: List[NormAsse
             db.rollback()
             _add_error(stats, f"risk: {brief_error(e)}")
 
+    if sw_changed:
+        _match_changed(db, sorted(sw_changed), stats)
+
     cfg = db.get(ConnectorConfig, cfg_id)
     if cfg is None:               # deleted while syncing: the assets stay, there is no status row to update
         return stats
@@ -237,6 +242,8 @@ def _apply_phase_db(db: Session, cfg_id: str, source: str, assets: List[NormAsse
         summary += ", truncated at max_records (some findings not imported)"
     if stats["reconciled"] or stats["alerts_reconciled"]:
         summary += f", closed {stats['reconciled']} vuln(s) and {stats['alerts_reconciled']} alert(s) no longer reported"
+    if stats.get("sw_matched") or stats.get("sw_closed"):
+        summary += f", software matcher: {stats.get('sw_matched', 0)} finding(s), {stats.get('sw_closed', 0)} closed"
     summary += "".join(", " + n for n in reconcile_notes)
     if stats["skipped_no_key"]:
         summary += f", skipped {stats['skipped_no_key']} without host key"
@@ -257,6 +264,22 @@ def _apply_phase_db(db: Session, cfg_id: str, source: str, assets: List[NormAsse
         if res.rowcount != 1:
             logger.warning("connector %s: sync result dropped, the claim belongs to another run", cfg_id)
     return stats
+
+
+def _match_changed(db: Session, asset_ids: List[str], stats: Dict) -> None:
+    """Run the software matcher for assets whose package list changed (batches of 50 per commit)."""
+    from scanner.inventory.matcher import BATCH_ASSETS, match_assets
+    from scanner.knowledge.reader import get_reader
+    kb = get_reader()
+    try:
+        for i in range(0, len(asset_ids), BATCH_ASSETS):
+            r = match_assets(db, asset_ids[i:i + BATCH_ASSETS], kb)
+            db.commit()
+            stats["sw_matched"] = stats.get("sw_matched", 0) + r["matched"]
+            stats["sw_closed"] = stats.get("sw_closed", 0) + r["closed"]
+    except Exception as e:
+        db.rollback()
+        _add_error(stats, f"software matcher: {brief_error(e)}")
 
 
 # ── Reconcile ─────────────────────────────────────────────────────────────────────────────────────────
