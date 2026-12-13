@@ -1,0 +1,2 @@
+hostname,ip,mac,name,version,vendor,purl,cpe
+web-01.example.internal,10.0.0.10,,openssl,3.0.11,OpenSSL,,

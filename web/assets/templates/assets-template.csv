@@ -1,0 +1,2 @@
+hostname,ip,mac,asset_type,os,os_version,criticality,exposure,owner,tags
+web-01.example.internal,10.0.0.10,,SERVER,Debian,12,HIGH,INTERNAL,team-web,prod;pci

@@ -212,6 +212,40 @@ def _find_existing(db: Session, mac, hostname, ip, named: bool = False) -> Optio
     return None
 
 
+# sources written by people (not connectors); their criticality/exposure/owner/tags count as user-set
+SOURCE_MANUAL = "manual"
+SOURCE_CSV = "csv_import"
+USER_SOURCES = (SOURCE_MANUAL, SOURCE_CSV)
+USER_FIELDS = ("criticality", "exposure", "owner", "tags")
+
+
+def find_asset(db: Session, norm: Dict) -> Optional[Asset]:
+    """The existing asset an observation would be merged into by ``upsert_asset``, without writing anything."""
+    mac, host, ip, _ = _keys(norm)
+    if not (mac or host or ip):
+        return None
+    return _find_existing(db, mac, host, ip, named=invalid_hostname(norm.get("hostname")))
+
+
+def upsert_user_asset(db: Session, norm: Dict, source: str) -> Asset:
+    """``upsert_asset`` for a human decision (manual create, CSV import): the values given for criticality,
+    exposure, owner and tags are written even over an earlier lock, tags are added to the existing ones, and the
+    given fields become user-set so connectors do not overwrite them."""
+    given = {f for f in USER_FIELDS if norm.get(f) not in (None, "", [])}
+    asset = upsert_asset(db, {k: v for k, v in norm.items() if k not in USER_FIELDS}, source)
+    if "criticality" in given:
+        asset.criticality = _enum_val(Criticality, norm["criticality"], asset.criticality or Criticality.MEDIUM)
+    if "exposure" in given:
+        asset.exposure = _enum_val(Exposure, norm["exposure"], asset.exposure or Exposure.UNKNOWN)
+    if "owner" in given:
+        asset.owner = cap_owner(norm["owner"]) or asset.owner
+    if "tags" in given:
+        asset.tags = cap_tags(asset.tags or [], norm["tags"])
+    asset.user_set_fields = sorted(set(asset.user_set_fields or []) | given)
+    db.flush()
+    return asset
+
+
 def upsert_asset(db: Session, norm: Dict, source: str) -> Asset:
     """norm: dict chuẩn hoá {hostname, ip, mac, asset_type, os, os_version, criticality,
     exposure, vlan, switch_port, nac_status, edr_agent_present, edr_health, owner, tags}."""

@@ -75,6 +75,8 @@
   "GET /api/pentest/engagements/{eng_id}/test-accounts",
   "DELETE /api/pentest/engagements/{eng_id}/test-accounts",
   "GET /api/assets/export.csv",
+  "POST /api/assets",
+  "POST /api/assets/import",
   "GET /api/assets",
   "GET /api/assets/summary",
   "GET /api/assets/{asset_id}",
@@ -293,7 +295,8 @@
    "/api/pentest/internal/traffic": "7608dc67b7fa7219",
    "/api/pentest/engagements/{eng_id}/test-accounts": "0f5b5bffe6efd8c3",
    "/api/assets/export.csv": "1ada6695c43fe93d",
-   "/api/assets": "536666a0e92ba5cc",
+   "/api/assets": "6bf8566f03b93c57",
+   "/api/assets/import": "684e5c1b77405c59",
    "/api/assets/summary": "4686890d7b085751",
    "/api/assets/{asset_id}": "c1fc37958767056b",
    "/api/assets/recompute": "284ee5278a14d6ee",
@@ -420,6 +423,7 @@
    "ApplyRequest": "89928b487f184d30",
    "ApprovalDecision": "7c0fefd3b36ae975",
    "ApprovedAction": "026323f8a3c5cf75",
+   "AssetCreate": "770130d12dabea30",
    "AssetPatch": "684b212a4495f37e",
    "AssetType": "b3a747082b0741ca",
    "AutonomyMode": "3b8f7ad788296769",
@@ -527,6 +531,6 @@
    "WebScanCreate": "9a67c06565d40357"
   },
   "rest": "ace9f937674a12fa",
-  "whole": "9b01bb4a5fd3015c"
+  "whole": "861010e8867dd428"
  }
 }

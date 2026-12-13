@@ -15,6 +15,7 @@ ADMIN_ONLY_CALLS = [
     ("POST", "/api/ai/test"),
     ("DELETE", "/api/assets/x"),
     ("POST", "/api/assets/recompute"),
+    ("POST", "/api/assets/import"),
 ]
 
 

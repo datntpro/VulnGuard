@@ -175,3 +175,17 @@ class AssetLink(Base):
     match_all_tags = Column(Boolean, default=False)
     created_by = Column(String(200), nullable=True)
     created_at = Column(DateTime, server_default=func.now())
+
+
+class AssetImport(Base):
+    """One CSV/SBOM import (dry runs included): who, which file (sha256, sanitised name) and the counts."""
+    __tablename__ = "asset_imports"
+
+    id = Column(String, primary_key=True, default=gen_id)
+    kind = Column(String(20), nullable=False)             # assets|software|cyclonedx
+    filename = Column(String(200), nullable=True)
+    sha256 = Column(String(64), nullable=True)
+    actor = Column(String(300), nullable=True)
+    dry_run = Column(Boolean, default=True)
+    counts = Column(JSON, nullable=True)
+    created_at = Column(DateTime, server_default=func.now())
