@@ -141,7 +141,8 @@ def test_matcher_batch_failure_keeps_the_version_unprocessed(tmp_path, monkeypat
 def test_refresh_intel_keeps_values_for_a_cve_the_kb_does_not_know(tmp_path, monkeypatch):
     from scanner.intel import feeds
     from scanner.knowledge import reader, store
-    kb = make_kb(tmp_path, epss=[{"cve": "CVE-2024-0100", "epss": 0.4, "percentile": 0.5, "score_date": "2026-12-01"}])
+    kb = make_kb(tmp_path, epss=[{"cve": "CVE-2024-0100", "epss": 0.4, "percentile": 0.5, "score_date": "2026-12-01"}],
+                 kev=[{"cve": "CVE-2099-0001"}])             # the build has KEV rows, so "not listed" lowers the flag
     store.set_meta(kb, version="v1")
     monkeypatch.setattr(store, "kb_path", lambda: kb)
     reader.reset_thread_cache()

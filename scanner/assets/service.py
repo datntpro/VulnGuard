@@ -23,7 +23,7 @@ from api.asset_models import (
 )
 from scanner.connectors.base import CVE_RE, norm_status
 from scanner.assets.scoring import asset_risk, band, score_vuln_row
-from scanner.intel.feeds import epss_for, is_kev
+from scanner.intel.feeds import epss_for, is_kev, kev_known
 
 logger = logging.getLogger(__name__)
 
@@ -682,6 +682,13 @@ def backfill_vuln_reporters(engine) -> int:
     return n
 
 
+def _unconfirmed_binary_match(v) -> bool:
+    """A finding only the matcher's binary-name fallback reports (no scanner confirms it): too weak to raise risk."""
+    if getattr(v, "match_method", None) != "binary_name":
+        return False
+    return not any(k != "vg_match" and (x or {}).get("status") == VULN_OPEN for k, x in (v.reporters or {}).items())
+
+
 def recompute_asset_risk(db: Session, asset: Asset, refresh_intel: bool = False,
                          active_alerts: Optional[int] = None) -> float:
     """Enrich + chấm điểm từng vuln MỞ, rồi tổng hợp điểm asset. Vuln đã đóng không tính. Trả risk_score.
@@ -711,11 +718,18 @@ def recompute_asset_risk(db: Session, asset: Asset, refresh_intel: bool = False,
             excluded.append({"cve": v.cve, "reason": v.workflow_status,
                              "until": v.accepted_until.isoformat() if v.accepted_until else None})
             continue
+        if _unconfirmed_binary_match(v):                  # shown as probable, never scored: v.risk_score stays 0
+            v.risk_score = 0.0
+            continue
         if CVE_RE.fullmatch(v.cve or ""):
             if refresh_intel:
                 e = epss_for(v.cve)
                 if e is not None:                          # the KB knows this CVE: its values are authoritative
-                    v.epss, v.kev = e, is_kev(v.cve)
+                    v.epss = e
+                    if is_kev(v.cve):
+                        v.kev = True
+                    elif kev_known():                      # lower the flag only when the KB really carries KEV rows
+                        v.kev = False
                 elif is_kev(v.cve):                        # not in the KB's EPSS table: never wipe what another
                     v.kev = True                           # reporter set; only add what the KB can confirm
             else:

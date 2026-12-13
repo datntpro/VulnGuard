@@ -65,7 +65,8 @@ class AssetCreate(BaseModel):
 
 # ── single create ────────────────────────────────────────────────────────────
 @router.post("", status_code=201)
-def create_asset(payload: AssetCreate, request: Request, merge: bool = False, db: Session = Depends(get_db)):
+def create_asset(payload: AssetCreate, request: Request, merge: bool = False, override_locks: bool = False,
+                 db: Session = Depends(get_db)):
     norm = payload.model_dump(exclude_none=True)
     norm = {k: (v.value if hasattr(v, "value") else v) for k, v in norm.items() if v not in ("", [])}
     if not has_identity(norm):
@@ -74,9 +75,11 @@ def create_asset(payload: AssetCreate, request: Request, merge: bool = False, db
     if existing and not merge:
         return _conflict(existing.id)
     try:
-        # only an ADMIN may overwrite what a user already set by hand (the CSV import needs an explicit override_locks=true;
-        # here an ADMIN's merge is the explicit act, and the fields kept for others are returned as locked_fields_kept)
-        r = upsert_user_asset(db, norm, SOURCE_MANUAL, override_locks=_is_admin(request) and bool(existing))
+        # Fields a person set by hand are kept on a merge. Only an ADMIN who also passes override_locks=true (the same
+        # explicit opt-in as the CSV import) overwrites them; anyone else's flag is ignored. The fields kept are
+        # returned as locked_fields_kept.
+        r = upsert_user_asset(db, norm, SOURCE_MANUAL,
+                              override_locks=bool(override_locks and merge and existing and _is_admin(request)))
         a = r["asset"]
         recompute_asset_risk(db, a)
         db.commit()

@@ -245,7 +245,13 @@ def test_inventory_p1_flow(kbs, monkeypatch, tmp_path):
         assert admin.patch(f"/api/assets/{web.id}", json={"owner": "ciso-office"}).status_code == 200
         r = analyst.post("/api/assets", params={"merge": "true"}, json={"hostname": "web-01.corp.local", "owner": "someone-else"})
         assert r.status_code == 201 and r.json()["owner"] == "ciso-office" and r.json()["locked_fields_kept"] == ["owner"]
+        r = analyst.post("/api/assets", params={"merge": "true", "override_locks": "true"},
+                         json={"hostname": "web-01.corp.local", "owner": "someone-else"})
+        assert r.json()["owner"] == "ciso-office"                       # the flag never lets a non-ADMIN override
         r = admin.post("/api/assets", params={"merge": "true"}, json={"hostname": "web-01.corp.local", "owner": "someone-else"})
+        assert r.json()["owner"] == "ciso-office" and r.json()["locked_fields_kept"] == ["owner"]   # ADMIN merge alone keeps locks
+        r = admin.post("/api/assets", params={"merge": "true", "override_locks": "true"},
+                       json={"hostname": "web-01.corp.local", "owner": "someone-else"})
         assert r.json()["owner"] == "someone-else"
 
 

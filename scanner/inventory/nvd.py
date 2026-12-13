@@ -108,9 +108,12 @@ def _retry_after(r: "httpx.Response", attempt: int) -> float:
     return max(0.0, min(v, MAX_WAIT))
 
 
-def _get(c: httpx.Client, key: str, params: Dict[str, Any]) -> "httpx.Response":
+def _get(c: httpx.Client, key: str, params: Dict[str, Any], wait_cap: Optional[float] = None) -> "httpx.Response":
     """One NVD request with the rate limiter and a bounded retry (429/503, honouring Retry-After). The key is only
-    ever put in the header; network errors are reduced to the exception class."""
+    ever put in the header; network errors are reduced to the exception class. `wait_cap` bounds the TOTAL time
+    slept between retries (an interactive caller): when the next wait would exceed it, the last answer is returned
+    as is instead of sleeping."""
+    waited = 0.0
     for attempt in range(RETRIES + 1):
         _limiter.wait()
         try:
@@ -119,15 +122,21 @@ def _get(c: httpx.Client, key: str, params: Dict[str, Any]) -> "httpx.Response":
             raise NvdError(f"network error ({type(e).__name__})") from None
         if r.status_code in (429, 503) or (r.status_code == 403 and r.headers.get("Retry-After")):
             if attempt < RETRIES:
-                time.sleep(_retry_after(r, attempt))
+                delay = _retry_after(r, attempt)
+                if wait_cap is not None and waited + delay > wait_cap:
+                    return r
+                waited += delay
+                time.sleep(delay)
                 continue
         return r
     return r
 
 
-def query_cpe(key: str, cpe23: str, client: Optional[httpx.Client] = None, budget: Optional[List[int]] = None):
+def query_cpe(key: str, cpe23: str, client: Optional[httpx.Client] = None, budget: Optional[List[int]] = None,
+              wait_cap: Optional[float] = None):
     """CVEs NVD lists for one CPE name (vulnerable configurations only). Returns (cves, truncated).
-    Raises NvdError with a safe message. `budget` is a one-element list of remaining requests (decremented)."""
+    Raises NvdError with a safe message. `budget` is a one-element list of remaining requests (decremented).
+    `wait_cap` limits the total retry wait in seconds (None: the default backoff)."""
     own = client is None
     c = client or httpx.Client(timeout=20, trust_env=False, follow_redirects=False)
     cves: List[Dict[str, Any]] = []
@@ -139,7 +148,7 @@ def query_cpe(key: str, cpe23: str, client: Optional[httpx.Client] = None, budge
                     raise NvdBudget("request budget of this run is used up")
                 budget[0] -= 1
             r = _get(c, key, {"cpeName": cpe23, "isVulnerable": "", "resultsPerPage": PAGE_SIZE,
-                                  "startIndex": page * PAGE_SIZE})
+                                  "startIndex": page * PAGE_SIZE}, wait_cap)
             if r.status_code in (401, 403):
                 raise NvdError(f"NVD refused the request (HTTP {r.status_code}): wrong API key or rate limit exceeded")
             if r.status_code == 429:

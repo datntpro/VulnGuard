@@ -1,5 +1,6 @@
 """Asset routes: RBAC, audit events, input limits (inventory P0 PR-7)."""
 import logging
+import time
 
 import pytest
 from fastapi.testclient import TestClient
@@ -99,9 +100,9 @@ def test_admin_recompute_audited(caplog):
     _asset("rt-recompute-01")
     c, h, _ = _client(UserRole.ADMIN)
     r = c.post("/api/assets/recompute", headers=h)
-    assert r.status_code == 200
+    assert r.status_code == 202 and r.json()["started"] is True
     lines = _audit_lines(caplog)
-    assert len(lines) == 1 and lines[0].startswith("asset.recompute ") and f"count='{r.json()['recomputed']}'" in lines[0]
+    assert lines[0].startswith("asset.recompute ") and "outcome='started'" in lines[0]
 
 
 @pytest.mark.parametrize("body", [

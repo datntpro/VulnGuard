@@ -17,7 +17,8 @@ A finding is an asset vulnerability reported by the source ``vg_match`` (P1-4 mu
 while the matcher still sees the package affected, and the matcher closes only its own report when the package is
 upgraded/removed or the advisory disappears - and only after a complete evaluation (no cap, no truncated KB query, no
 unparseable range) and, for installed packages, only if the KB covers the ecosystem. Debian/Ubuntu/Alpine advisories are keyed by source package, so the
-row's ``source_name`` is tried before its own name.
+row's ``source_name`` is used instead of its own name; only when the KB has no row at all under the source name is the
+binary name tried, as a ``probable`` hit with ``match_method=binary_name`` (see `_binary_fallback`).
 """
 import json
 import logging
@@ -118,7 +119,7 @@ from scanner.inventory.nvd import specific_cpe  # noqa: E402
 def _lookup_names(sw) -> List[str]:
     base = (sw.ecosystem or "").split(":")[0]
     if sw.source_name and base in _SOURCE_KEYED:
-        return [normalize_name(sw.ecosystem, sw.source_name)]
+        return [normalize_name(sw.ecosystem, sw.source_name)]       # the binary name is a fallback: _binary_fallback
     names: List[str] = []
     for n in (sw.source_name, sw.pkg_name):
         if n:
@@ -126,6 +127,32 @@ def _lookup_names(sw) -> List[str]:
             if n not in names:
                 names.append(n)
     return names
+
+
+def _source_version(sw) -> Optional[str]:
+    """Version of the source package when the PURL says it (`upstream=name@version`), else None."""
+    if not sw.purl:
+        return None
+    from scanner.inventory import purl as purl_mod
+    p = purl_mod.parse(sw.purl)
+    q = p.qualifiers if p is not None and isinstance(p.qualifiers, dict) else {}
+    up = str(q.get("upstream") or "")
+    return up.split("@", 1)[1].strip() or None if "@" in up else None
+
+
+def _binary_fallback(sw) -> Optional[str]:
+    """Binary package name to try when a source-keyed distro package (Debian/Ubuntu/Alpine) has NO KB row under its
+    source name. Rule (kept narrow on purpose): only then, only when it differs from the source name, only when the
+    PURL names the source version and it equals the binary's version (so "-defaults"/meta binaries, which carry their
+    own version, never qualify), and every hit is `probable` with match_method `binary_name`. Such hits are shown but
+    never scored (see `recompute_asset_risk`). A source name the KB knows is never widened with the binary name."""
+    base = (sw.ecosystem or "").split(":")[0]
+    if sw.source_name and base in _SOURCE_KEYED and sw.pkg_name:
+        b = normalize_name(sw.ecosystem, sw.pkg_name)
+        sv = _source_version(sw)
+        if b != normalize_name(sw.ecosystem, sw.source_name) and sv and sv == sw.version:
+            return b
+    return None
 
 
 def _match_software(cache: MatchCache, sw) -> Tuple[List[Dict], int, bool, int]:
@@ -141,8 +168,14 @@ def _match_software(cache: MatchCache, sw) -> Tuple[List[Dict], int, bool, int]:
     out: List[Dict] = []
     unparse = no_id = 0
     truncated = False
-    for n in _lookup_names(sw):
+    names = [(n, False) for n in _lookup_names(sw)]
+    fb = _binary_fallback(sw)
+    if fb is not None and not cache.rows(sw.ecosystem, names[0][0])[0]:
+        names.append((fb, True))
+    for n, fallback in names:
         rows, conf, method, trunc = cache.rows(sw.ecosystem, n)
+        if fallback:
+            conf, method = "probable", "binary_name"
         truncated = truncated or trunc
         for r in rows:
             hit = _affected(sw.ecosystem, version, r)

@@ -196,6 +196,15 @@ def is_kev(cve: str) -> bool:
     return c in _kev_set()
 
 
+def kev_known() -> bool:
+    """True when the active intel source actually holds KEV rows, i.e. a CVE missing from it is really not exploited.
+    A KB built after a failed KEV download has none: then "not in KEV" says nothing and must not clear a flag."""
+    r = _kb()
+    if r is not None:
+        return r.has_kev
+    return bool(_kev_set())
+
+
 def enrich(cve: str) -> Dict:
     return {"cve": (cve or "").upper(), "epss": epss_for(cve), "kev": is_kev(cve)}
 

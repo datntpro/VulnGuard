@@ -29,6 +29,7 @@ class KBReader:
         self.conn.row_factory = sqlite3.Row
         self._v2: Optional[bool] = None
         self._intel: Optional[bool] = None
+        self._kev: Optional[bool] = None
         self._meta: Optional[Dict[str, Any]] = None
 
     def close(self) -> None:
@@ -81,6 +82,13 @@ class KBReader:
             self._intel = bool(self._q("SELECT 1 FROM epss LIMIT 1") or self._q("SELECT 1 FROM kev LIMIT 1"))
         return self._intel
 
+    @property
+    def has_kev(self) -> bool:
+        """True when the KB build actually contains KEV rows (a build whose KEV download failed has none)."""
+        if getattr(self, "_kev", None) is None:
+            self._kev = bool(self._q("SELECT 1 FROM kev LIMIT 1"))
+        return self._kev
+
     def epss(self, cve: str) -> Optional[float]:
         rows = self._q("SELECT epss FROM epss WHERE cve=?", (cve,))
         return rows[0]["epss"] if rows else None
@@ -97,12 +105,12 @@ class KBReader:
     def ranges(self, ecosystem: str, package: str) -> List[Dict[str, Any]]:
         from scanner.inventory.names import canonical_ecosystem
         return [dict(r) for r in self._q("SELECT * FROM affected_range WHERE ecosystem=? AND package=? ORDER BY rowid LIMIT ?",
-                                         (canonical_ecosystem(ecosystem), package, MAX_ROWS))]
+                                         (canonical_ecosystem(ecosystem), package, self.MAX_ROWS))]
 
     def advisories(self, base_ecosystem: str, package: str) -> List[Dict[str, Any]]:
         """v1 `advisory` rows of a package (ecosystem without release, lower case, as the builder stores it)."""
         return [dict(r) for r in self._q("SELECT * FROM advisory WHERE ecosystem=? AND package=? ORDER BY rowid LIMIT ?",
-                                         (base_ecosystem.lower(), package.lower(), MAX_ROWS))]
+                                         (base_ecosystem.lower(), package.lower(), self.MAX_ROWS))]
 
     def cve_info(self, cve: str) -> Dict[str, Any]:
         """Best severity label / CVSS of an id from the advisory table ({} when unknown)."""
