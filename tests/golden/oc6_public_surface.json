@@ -144,6 +144,11 @@
   "GET /api/settings/sonarqube",
   "PUT /api/settings/sonarqube",
   "POST /api/settings/sonarqube/test",
+  "GET /api/settings/nvd",
+  "PUT /api/settings/nvd",
+  "POST /api/settings/nvd/test",
+  "POST /api/settings/nvd/refresh",
+  "GET /api/settings/nvd/refresh",
   "GET /api/settings/smtp",
   "PUT /api/settings/smtp",
   "POST /api/settings/smtp/test",
@@ -352,6 +357,9 @@
    "/api/settings/report-branding/logo": "7f49a3e7fffb250f",
    "/api/settings/sonarqube": "3120f096573a2ab3",
    "/api/settings/sonarqube/test": "05e2299073c9a7bf",
+   "/api/settings/nvd": "548001b2654511ae",
+   "/api/settings/nvd/test": "629d1d3cb6c58ea9",
+   "/api/settings/nvd/refresh": "c149ad54c0a8907d",
    "/api/settings/smtp": "5c9d111531d8511f",
    "/api/settings/smtp/test": "220e9cf25ffdf804",
    "/api/settings/report-branding/logo-image": "8c48ebe3170c27c5",
@@ -484,6 +492,7 @@
    "MessageCreate": "528167cf466427ed",
    "MessageOut": "e3d0b27502253b7f",
    "MessageRole": "8deeb8e18d7e56d9",
+   "NvdUpdate": "c3e4fe782ef451d1",
    "PdfJobIn": "f3c38376a5412799",
    "PdfJobOptions": "22902062babd4257",
    "ProjectCreate": "d9f0ddd4ef5e052a",
@@ -542,6 +551,6 @@
    "Workflow": "f9d6c7cee120d963"
   },
   "rest": "ace9f937674a12fa",
-  "whole": "8f148bb032d7cb6f"
+  "whole": "97f733d1cceb7dc1"
  }
 }

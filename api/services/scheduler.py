@@ -90,7 +90,8 @@ _last_nvd = None
 
 
 async def _nvd_tick():
-    """Every 6 h (only with an NVD API key in Settings): fetch the CPE answers that are missing or stale, then rematch."""
+    """Every 6 h (only with an NVD API key in Settings): start the CPE cache refresh + matcher as a single-flight
+    background job. The loop never waits for it (it can take many minutes under the NVD rate limit)."""
     global _last_nvd
     from datetime import timedelta
     from api.services import runtime_settings as rt
@@ -101,19 +102,9 @@ async def _nvd_tick():
         return
     _last_nvd = now
     from api.database import engine
-    from scanner.assets.service import BULK_LOCK
-    from scanner.inventory import matcher, nvd
-
-    def run():
-        key = rt.nvd_api_key()
-        st = nvd.refresh_cache(engine, key) if key else None
-        if st and st["fetched"]:
-            with BULK_LOCK:
-                matcher.run_matcher(engine, None)
-        return st
-    st = await asyncio.to_thread(run)
-    if st:
-        logger.info("[scheduler] NVD: %s CPE fetched, %s pending", st["fetched"], st["pending"])
+    from scanner.assets import jobs
+    from scanner.inventory import nvd
+    jobs.start("nvd_refresh", nvd.run_refresh, engine)
 
 
 async def _connector_tick():

@@ -6,6 +6,11 @@ and a version, the KB's affected ranges are tested with the ecosystem's own vers
 * KB v2 (``affected_range``): exact match -> ``confidence=exact``, ``match_method=purl_range``.
 * KB v1 (``advisory`` introduced/fixed only; ecosystems without a release): ``confidence=probable``,
   ``match_method=advisory_fixed``.
+* CPE (only when an NVD API key is configured in Settings): a software row whose CPE names a version is looked up in the
+  NVD answer cache (`nvd_cpe_cache`, filled by `scanner.inventory.nvd.refresh_cache`); hits are ``probable`` with
+  ``match_method=cpe_range``. Without a key, or without a cached answer, the CPE is stored but never matched. A CPE
+  finding is closed when the package is gone, when the key was removed, or when a valid NVD answer no longer lists it
+  - never because NVD was unreachable or answered 404 (no valid answer).
 * Rows without version/ecosystem are only counted as ``possible`` (never written).
 
 A finding is an asset vulnerability reported by the source ``vg_match`` (P1-4 multi-reporter rows): it stays OPEN
@@ -41,8 +46,13 @@ _SEV_NAME = {"CRITICAL": "critical", "HIGH": "high", "MODERATE": "medium", "MEDI
 class MatchCache:
     """Per-run memo: many hosts share (ecosystem, package, version)."""
 
-    def __init__(self, kb):
+    def __init__(self, kb, nvd: Optional[bool] = None):
         self.kb = kb
+        if nvd is None:
+            from api.services import runtime_settings as rt
+            nvd = rt.nvd_configured()
+        self.nvd = bool(nvd)
+        self.cpe: Dict[str, Optional[Tuple[List[Dict], bool]]] = {}
         self.ranges: Dict[Tuple[str, str], Tuple[List[Dict], bool]] = {}
         self.result: Dict[Tuple[str, str, str, str], Tuple[List[Dict], int, bool, int]] = {}
         self.info: Dict[str, Dict] = {}
@@ -62,6 +72,14 @@ class MatchCache:
         rows, trunc = self.ranges[key]
         return rows, ("exact" if self.kb.has_ranges else "probable"), \
             ("purl_range" if self.kb.has_ranges else "advisory_fixed"), trunc
+
+    def cpe_answer(self, db: Session, cpe: str) -> Optional[Tuple[List[Dict], bool]]:
+        """(cves, truncated) of a valid cached NVD answer, or None (never fetched, or NVD did not know the CPE)."""
+        if cpe not in self.cpe:
+            from api.asset_models import NvdCpeCache
+            row = db.get(NvdCpeCache, cpe)
+            self.cpe[cpe] = (list(row.cves), bool(row.truncated)) if row is not None and row.cves is not None else None
+        return self.cpe[cpe]
 
     def cve(self, vid: str) -> Dict:
         if vid not in self.info:
@@ -92,6 +110,9 @@ def _affected(eco: str, version: str, r: Dict) -> Optional[bool]:
 
 
 _SOURCE_KEYED = ("Debian", "Ubuntu", "Alpine")        # advisories are keyed by source package, not binary name
+
+
+from scanner.inventory.nvd import specific_cpe  # noqa: E402
 
 
 def _lookup_names(sw) -> List[str]:
@@ -147,7 +168,8 @@ def plan_asset(db: Session, asset: Asset, cache: MatchCache) -> Dict[str, Any]:
     found: Dict[str, Dict] = {}
     bases: set = set()
     incomplete = False
-    for sw in db.query(AssetSoftware).filter(AssetSoftware.asset_id == asset.id).all():
+    sws = db.query(AssetSoftware).filter(AssetSoftware.asset_id == asset.id).all()
+    for sw in sws:
         if sw.ecosystem:
             bases.add(sw.ecosystem.split(":")[0])
         if not (sw.version and sw.ecosystem and sw.pkg_name):
@@ -163,13 +185,28 @@ def plan_asset(db: Session, asset: Asset, cache: MatchCache) -> Dict[str, Any]:
             cur = found.get(h["vid"])
             if cur is None or (cur["confidence"] != "exact" and h["confidence"] == "exact"):
                 found[h["vid"]] = {**h, "sw": sw}
+    cpes = {sw.cpe for sw in sws if sw.cpe and specific_cpe(sw.cpe)}
+    if cache.nvd:
+        for c in sorted(cpes):
+            ans = cache.cpe_answer(db, c)
+            if ans is None:
+                continue
+            cves, trunc = ans
+            incomplete = incomplete or trunc
+            sw = next(x for x in sws if x.cpe == c)
+            for item in cves:
+                vid = valid_vuln_id(item.get("id") or "")
+                if vid is not None and vid not in found:     # a PURL range match for the same id is exact: keep it
+                    found[vid] = {"vid": vid, "adv": vid, "fixed": None, "last_affected": None, "name": sw.name,
+                                  "confidence": "probable", "method": "cpe_range", "sw": sw, "cpe": c, "nvd": item}
     if len(found) > MAX_MATCHES_PER_ASSET:
         st["capped"] = len(found) - MAX_MATCHES_PER_ASSET
         found = dict(sorted(found.items())[:MAX_MATCHES_PER_ASSET])
         incomplete = True
-    for vid in found:                                    # KB reads for the write phase, before any write
-        cache.cve(vid)
-    return {"found": found, "incomplete": incomplete, "bases": bases, "stats": st}
+    for vid, h in found.items():                         # KB reads for the write phase, before any write
+        if h["method"] != "cpe_range":
+            cache.cve(vid)
+    return {"found": found, "incomplete": incomplete, "bases": bases, "cpes": cpes, "stats": st}
 
 
 def _matcher_report_open(v: AssetVuln) -> bool:
@@ -187,7 +224,11 @@ def apply_plan(db: Session, asset: Asset, plan: Dict[str, Any], cache: MatchCach
     st, found, kb = plan["stats"], plan["found"], cache.kb
     for vid, h in found.items():
         sw = h["sw"]
-        info = cache.cve(vid)
+        if h["method"] == "cpe_range":
+            n = h["nvd"]
+            info = {"cvss": n.get("cvss"), "severity": str(n.get("severity") or "").upper() or None}
+        else:
+            info = cache.cve(vid)
         label = str(info.get("severity") or "").upper()
         cvss = info.get("cvss") if info.get("cvss") is not None else _SEV_CVSS.get(label)
         fixed = h["fixed"]
@@ -197,12 +238,16 @@ def apply_plan(db: Session, asset: Asset, plan: Dict[str, Any], cache: MatchCach
             v.match_method, v.confidence = h["method"], h["confidence"]
             v.evidence = {"purl": sw.purl, "package": h["name"], "installed": sw.version, "fixed": fixed,
                           "last_affected": h["last_affected"], "ecosystem": sw.ecosystem, "advisory": h["adv"]}
+            if h["method"] == "cpe_range":
+                v.evidence = {"cpe": h["cpe"], "installed": sw.version, "package": sw.name, "source": "nvd"}
             st["matched"] += 1
     for v in db.query(AssetVuln).filter(AssetVuln.asset_id == asset.id, AssetVuln.status == VULN_OPEN).all():
         if v.cve in found or not _matcher_report_open(v):
             continue
         base = str((v.evidence or {}).get("ecosystem") or "").split(":")[0]
-        if plan["incomplete"] or (base and base in plan["bases"] and not kb.ecosystem_loaded(base)):
+        cpe = (v.evidence or {}).get("cpe") if v.match_method == "cpe_range" else None
+        no_answer = bool(cpe and cache.nvd and cpe in plan["cpes"] and cache.cpe_answer(db, cpe) is None)
+        if plan["incomplete"] or no_answer or (base and base in plan["bases"] and not kb.ecosystem_loaded(base)):
             st["kept"] += 1                              # cannot tell "fixed" from "not evaluated": leave it open
             continue
         if close_report(db, v, SOURCE, "no longer matched"):
@@ -227,7 +272,7 @@ def _blank(kb_state) -> Dict[str, Any]:
     return {"assets": 0, **{k: 0 for k in _KEYS}, "kb": kb_state}
 
 
-def match_assets(db: Session, asset_ids, kb=None) -> Dict[str, Any]:
+def match_assets(db: Session, asset_ids, kb=None, nvd: Optional[bool] = None) -> Dict[str, Any]:
     """Match the given assets on `db` (caller owns the transaction/thread). All KB reads of the batch happen first,
     then the writes. No KB -> nothing is evaluated and nothing is closed (an unavailable KB never reads as 'fixed')."""
     from scanner.knowledge.reader import get_reader
@@ -235,7 +280,7 @@ def match_assets(db: Session, asset_ids, kb=None) -> Dict[str, Any]:
     if kb is None:
         return _blank("unavailable")
     total = _blank(kb.version or "unknown")
-    cache = MatchCache(kb)
+    cache = MatchCache(kb, nvd)
     plans = []
     for aid in asset_ids:
         a = db.get(Asset, aid)

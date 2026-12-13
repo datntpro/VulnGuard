@@ -3947,11 +3947,21 @@ async function testNvdKey() {
 }
 async function refreshNvdCache() {
   const msg = document.getElementById('nvd-msg');
-  msg.style.color = 'var(--text2)'; msg.textContent = 'Đang tải dữ liệu CPE từ NVD (có giới hạn tốc độ)...';
+  msg.style.color = 'var(--text2)'; msg.textContent = 'Đang tải dữ liệu CPE từ NVD ở nền (có giới hạn tốc độ, có thể mất vài phút)...';
   try {
     const r = await api('/api/settings/nvd/refresh', { method: 'POST' });
-    msg.style.color = r.error ? 'var(--sev-med)' : 'var(--low)';
-    msg.textContent = `Đã tải ${r.fetched} CPE, còn ${r.pending} chưa tải${r.error ? ' — ' + r.error : ''}`;
+    if (!r.started) msg.textContent = 'Một lượt tải đang chạy — đang theo dõi...';
+    for (let i = 0; i < 120; i++) {
+      await new Promise(res => setTimeout(res, 3000));
+      const st = await api('/api/settings/nvd/refresh');
+      if (st.running) continue;
+      const x = st.result || {};
+      msg.style.color = (st.error || x.error) ? 'var(--sev-med)' : 'var(--low)';
+      msg.textContent = st.error ? ('Lỗi: ' + st.error)
+        : `Đã tải ${x.fetched ?? 0} CPE, còn ${x.pending ?? 0} chưa tải${x.error ? ' — ' + x.error : ''}`;
+      return;
+    }
+    msg.textContent = 'Vẫn đang chạy ở nền; kiểm tra lại sau.';
   } catch (e) { msg.style.color = 'var(--critical)'; msg.textContent = '❌ ' + e.message; }
 }
 async function loadSonarConfig() {

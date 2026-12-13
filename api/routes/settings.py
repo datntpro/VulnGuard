@@ -378,30 +378,15 @@ async def update_nvd_settings(body: NvdUpdate, request: Request):
         raise HTTPException(422, "API key NVD không đúng định dạng")
     rt.set_nvd(key=key)
     audit_event("settings", "settings.nvd_key", _actor(request), "set")       # never the value
-    asyncio.create_task(_nvd_refresh_bg())                                    # fill the cache in the background
+    _start_nvd_refresh()                                                      # fill the cache in the background
     return get_nvd_settings()
 
 
-async def _nvd_refresh_bg():
+def _start_nvd_refresh() -> bool:
     from api.database import engine
-    from api.services import runtime_settings as rt
-    from scanner.assets.service import BULK_LOCK
-    from scanner.inventory import matcher, nvd
-
-    def run():
-        key = rt.nvd_api_key()
-        if not key:
-            return None
-        st = nvd.refresh_cache(engine, key)
-        if st["fetched"]:
-            with BULK_LOCK:
-                matcher.run_matcher(engine, None)
-        return st
-    try:
-        await asyncio.to_thread(run)
-    except Exception:
-        import logging
-        logging.getLogger(__name__).warning("NVD cache refresh failed (%s)", "see error class only")
+    from scanner.assets import jobs
+    from scanner.inventory import nvd
+    return jobs.start("nvd_refresh", nvd.run_refresh, engine)
 
 
 @router.post("/nvd/test")
@@ -422,24 +407,21 @@ async def test_nvd_key():
     return await asyncio.to_thread(probe)
 
 
-@router.post("/nvd/refresh")
+@router.post("/nvd/refresh", status_code=202)
 async def refresh_nvd_cache():
-    """Fetch the NVD answers still missing for installed software (bounded per run) and re-run the matcher."""
-    from api.database import engine
+    """Start the (bounded, rate-limited) NVD cache refresh + matcher run as a single-flight background job."""
     from api.services import runtime_settings as rt
-    from scanner.assets.service import BULK_LOCK
-    from scanner.inventory import matcher, nvd
-    key = rt.nvd_api_key()
-    if not key:
+    from scanner.assets import jobs
+    if not rt.nvd_configured():
         raise HTTPException(409, "Chưa lưu API key")
+    started = _start_nvd_refresh()
+    return {"started": started, "status": jobs.status("nvd_refresh")}
 
-    def run():
-        st = nvd.refresh_cache(engine, key)
-        if st["fetched"]:
-            with BULK_LOCK:
-                st["matcher"] = matcher.run_matcher(engine, None)
-        return st
-    return await asyncio.to_thread(run)
+
+@router.get("/nvd/refresh")
+def nvd_refresh_status():
+    from scanner.assets import jobs
+    return jobs.status("nvd_refresh")
 
 
 @router.get("/smtp")

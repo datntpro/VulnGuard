@@ -38,6 +38,14 @@ class NvdError(Exception):
     """Message is safe to show/log: never contains the key, URL or response body."""
 
 
+class NvdNotFound(NvdError):
+    """NVD answered 404: it does not know this CPE name. NOT the same as 'no CVEs'."""
+
+
+class NvdBudget(NvdError):
+    """The request budget of this run is used up (not a failure: the rest stays pending)."""
+
+
 class RateLimiter:
     def __init__(self, max_calls: int = WINDOW_MAX, window: float = WINDOW_SECONDS):
         self.max, self.window = max_calls, window
@@ -64,7 +72,8 @@ def valid_key(key: str) -> bool:
 
 def _cvss(metrics: Dict[str, Any]):
     for k in ("cvssMetricV40", "cvssMetricV31", "cvssMetricV30", "cvssMetricV2"):
-        for m in metrics.get(k) or []:
+        # NVD's own score ("Primary") before a CNA's ("Secondary")
+        for m in sorted(metrics.get(k) or [], key=lambda x: 0 if str((x or {}).get("type")) == "Primary" else 1):
             d = m.get("cvssData") or {}
             score = d.get("baseScore")
             if isinstance(score, (int, float)) and not isinstance(score, bool):
@@ -86,6 +95,36 @@ def parse_cves(payload: Dict[str, Any]) -> List[Dict[str, Any]]:
     return out
 
 
+RETRIES = 2                      # extra attempts on 429 / 503 / 403-with-Retry-After, with backoff
+BACKOFF = 2.0
+MAX_WAIT = 30.0
+
+
+def _retry_after(r: "httpx.Response", attempt: int) -> float:
+    try:
+        v = float(r.headers.get("Retry-After", ""))
+    except ValueError:
+        v = BACKOFF * (2 ** attempt)
+    return max(0.0, min(v, MAX_WAIT))
+
+
+def _get(c: httpx.Client, key: str, params: Dict[str, Any]) -> "httpx.Response":
+    """One NVD request with the rate limiter and a bounded retry (429/503, honouring Retry-After). The key is only
+    ever put in the header; network errors are reduced to the exception class."""
+    for attempt in range(RETRIES + 1):
+        _limiter.wait()
+        try:
+            r = c.get(NVD_URL, headers={"apiKey": key}, params=params)
+        except httpx.HTTPError as e:
+            raise NvdError(f"network error ({type(e).__name__})") from None
+        if r.status_code in (429, 503) or (r.status_code == 403 and r.headers.get("Retry-After")):
+            if attempt < RETRIES:
+                time.sleep(_retry_after(r, attempt))
+                continue
+        return r
+    return r
+
+
 def query_cpe(key: str, cpe23: str, client: Optional[httpx.Client] = None, budget: Optional[List[int]] = None):
     """CVEs NVD lists for one CPE name (vulnerable configurations only). Returns (cves, truncated).
     Raises NvdError with a safe message. `budget` is a one-element list of remaining requests (decremented)."""
@@ -97,21 +136,16 @@ def query_cpe(key: str, cpe23: str, client: Optional[httpx.Client] = None, budge
         for page in range(MAX_PAGES):
             if budget is not None:
                 if budget[0] <= 0:
-                    raise NvdError("request budget of this run is used up")
+                    raise NvdBudget("request budget of this run is used up")
                 budget[0] -= 1
-            _limiter.wait()
-            try:
-                r = c.get(NVD_URL, headers={"apiKey": key},
-                          params={"cpeName": cpe23, "isVulnerable": "", "resultsPerPage": PAGE_SIZE,
+            r = _get(c, key, {"cpeName": cpe23, "isVulnerable": "", "resultsPerPage": PAGE_SIZE,
                                   "startIndex": page * PAGE_SIZE})
-            except httpx.HTTPError as e:
-                raise NvdError(f"network error ({type(e).__name__})") from None
             if r.status_code in (401, 403):
-                raise NvdError(f"NVD rejected the API key or the request (HTTP {r.status_code})")
+                raise NvdError(f"NVD refused the request (HTTP {r.status_code}): wrong API key or rate limit exceeded")
             if r.status_code == 429:
                 raise NvdError("NVD rate limit reached (HTTP 429)")
             if r.status_code == 404:
-                return cves, False                       # NVD answers 404 for a CPE it does not know
+                raise NvdNotFound("NVD does not know this CPE name (HTTP 404)")
             if r.status_code != 200:
                 raise NvdError(f"NVD answered HTTP {r.status_code}")
             try:
@@ -143,22 +177,42 @@ def specific_cpe(cpe23: Optional[str]) -> bool:
     return version not in ("*", "-", "")
 
 
+_refresh_lock = threading.Lock()
+
+
 def refresh_cache(bind, key: str, budget: int = REQUEST_BUDGET, now: Optional[datetime] = None,
                   client: Optional[httpx.Client] = None) -> Dict[str, Any]:
     """Fetch the CPEs of installed software that have no fresh cache entry (most used first), within `budget`
-    requests. Never raises; returns counters and an error summary (no key material)."""
+    requests. Never raises; returns counters and an error summary (no key material). One run at a time: a second
+    call returns {"busy": True} immediately. A 404 (CPE unknown to NVD) is recorded as "no valid answer" and never
+    overwrites an older valid answer; network/rate-limit/key errors stop the run and keep everything as it was."""
+    if not _refresh_lock.acquire(blocking=False):
+        return {"busy": True, "fetched": 0, "pending": 0, "errors": 0, "error": None, "not_found": 0}
+    try:
+        return _refresh(bind, key, budget, now, client)
+    finally:
+        _refresh_lock.release()
+
+
+def _refresh(bind, key, budget, now, client) -> Dict[str, Any]:
     from sqlalchemy import func
     from sqlalchemy.orm import sessionmaker
     from api.asset_models import AssetSoftware, NvdCpeCache
     now = now or datetime.utcnow()
-    st = {"fetched": 0, "pending": 0, "errors": 0, "error": None}
+    st = {"fetched": 0, "pending": 0, "errors": 0, "error": None, "not_found": 0, "busy": False}
     maker = sessionmaker(autocommit=False, autoflush=False, bind=bind)
     with maker() as db:
         rows = (db.query(AssetSoftware.cpe, func.count(AssetSoftware.id))
                 .filter(AssetSoftware.cpe.isnot(None)).group_by(AssetSoftware.cpe).all())
-        cached = {c.cpe: c.fetched_at for c in db.query(NvdCpeCache).all()}
+        cached = {c: (t, v is not None) for c, t, v in
+                  db.query(NvdCpeCache.cpe, NvdCpeCache.fetched_at, NvdCpeCache.cves).all()}
+        installed = {c for c, _n in rows}
+        orphans = [c for c in cached if c not in installed]
+        for i in range(0, len(orphans), 500):                       # answers for CPEs nobody has installed any more
+            db.query(NvdCpeCache).filter(NvdCpeCache.cpe.in_(orphans[i:i + 500])).delete(synchronize_session=False)
+        db.commit()
     todo = [c for c, n in sorted(rows, key=lambda x: -x[1])
-            if specific_cpe(c) and (c not in cached or now - cached[c] > CACHE_TTL)]
+            if specific_cpe(c) and (c not in cached or now - cached[c][0] > CACHE_TTL)]
     st["pending"] = len(todo)
     left = [max(0, int(budget))]
     own = client is None
@@ -167,20 +221,43 @@ def refresh_cache(bind, key: str, budget: int = REQUEST_BUDGET, now: Optional[da
         for c in todo:
             try:
                 cves, trunc = query_cpe(key, c, http, left)
+            except NvdBudget:
+                break                                               # the rest stays pending for the next run
+            except NvdNotFound:
+                st["not_found"] += 1
+                if c not in cached or not cached[c][1]:             # keep an older valid answer; else mark "unknown"
+                    with maker() as db:
+                        db.merge(NvdCpeCache(cpe=c, fetched_at=now, cves=None, truncated=False))
+                        db.commit()
+                continue
             except NvdError as e:
                 st["errors"] += 1
                 st["error"] = str(e)
-                break                                   # rate limit / key / network: stop, retry next run
+                break                                               # rate limit / key / network: retry next run
             with maker() as db:
-                row = db.get(NvdCpeCache, c) or NvdCpeCache(cpe=c)
-                row.fetched_at, row.cves, row.truncated = now, cves, trunc
-                db.merge(row)
+                db.merge(NvdCpeCache(cpe=c, fetched_at=now, cves=cves, truncated=trunc))
                 db.commit()
             st["fetched"] += 1
     finally:
         if own:
             http.close()
-    st["pending"] -= st["fetched"]
+    st["pending"] = max(0, st["pending"] - st["fetched"] - st["not_found"])
     if st["error"]:
         logger.warning("[nvd] refresh stopped: %s", st["error"])
+    return st
+
+
+def run_refresh(bind) -> Dict[str, Any]:
+    """The background job: refresh the cache with the stored key, then re-run the matcher if anything was fetched
+    (under the shared bulk lock). Blocking: start it with `scanner.assets.jobs.start("nvd_refresh", run_refresh, bind)`."""
+    from api.services import runtime_settings as rt
+    from scanner.assets.service import BULK_LOCK
+    from scanner.inventory import matcher
+    key = rt.nvd_api_key()
+    if not key:
+        return {"skipped": "no key"}
+    st = refresh_cache(bind, key)
+    if st.get("fetched") or st.get("not_found"):
+        with BULK_LOCK:
+            st["matcher"] = matcher.run_matcher(bind, None)
     return st

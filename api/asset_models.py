@@ -214,5 +214,6 @@ class NvdCpeCache(Base):
 
     cpe = Column(String(300), primary_key=True)
     fetched_at = Column(DateTime, nullable=False)
-    cves = Column(JSON, nullable=True)          # [{"id", "cvss", "severity", "summary"}], at most 1000
+    # [{"id", "cvss", "severity", "summary"}], at most 1000; NULL = NVD gave no valid answer (unknown CPE)
+    cves = Column(JSON(none_as_null=True), nullable=True)
     truncated = Column(Boolean, default=False)
