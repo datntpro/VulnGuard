@@ -367,3 +367,34 @@ def test_upload_limit_middleware_matches_the_kind_value_exactly_and_counts_chunk
     from tests._inventory import run_async
     sent = run_async(run())
     assert sent and sent[0]["status"] == 413
+
+
+def test_sbom_cap_is_enforced_inside_the_writing_transaction_under_concurrency():
+    """Concurrent imports of different SBOMs onto an asset that has room for one more: exactly one wins."""
+    import threading
+    from api.routes import asset_import as mod
+    with fresh_db() as db:
+        aid = _asset(db)
+        for i in range(mod.MAX_SBOMS_PER_ASSET - 1):
+            db.add(AssetSoftware(asset_id=aid, name=f"p{i}", source=f"sbom:seed{i}"))
+        db.commit()
+        bind = db.get_bind()
+        results, barrier = [], threading.Barrier(4)
+
+        def worker(i):
+            sbom = parse_cyclonedx(_doc([_lib("x", "1")], metadata={"component": {"type": "application", "name": f"race{i}"}}), BIG)
+            barrier.wait()
+            try:
+                mod._apply_sbom(bind, aid, sbom)
+                results.append("ok")
+            except mod.SbomCapReached:
+                results.append("cap")
+            except Exception as e:                                   # a lock timeout is not a way past the cap
+                results.append(type(e).__name__)
+
+        ts = [threading.Thread(target=worker, args=(i,)) for i in range(4)]
+        [t.start() for t in ts]
+        [t.join(60) for t in ts]
+        db.expire_all()
+        sources = {r[0] for r in db.query(AssetSoftware.source).filter(AssetSoftware.source.like("sbom:%"))}
+        assert len(sources) <= mod.MAX_SBOMS_PER_ASSET and results.count("ok") == 1, (results, len(sources))
