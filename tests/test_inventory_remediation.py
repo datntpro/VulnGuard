@@ -29,7 +29,7 @@ def _vuln(db, a, cve="CVE-2024-5001", sev="high", cvss=7.5, source="qualys_vmdr"
 def test_due_date_per_severity(sev, days):
     with fresh_db() as db:
         a = _asset(db)
-        v = _vuln(db, a, severity=None) if False else _vuln(db, a, sev=sev, cvss=None)
+        v = _vuln(db, a, sev=sev, cvss=None)
         assert v.due_at == v.first_seen + timedelta(days=days)
 
 
@@ -288,3 +288,91 @@ def test_asset_detail_exposes_workflow_fields():
     row = next(v for v in d["vulns"] if v["id"] == vid)
     assert row["assignee"] == "dev" and row["workflow_status"] == "NEW" and "due_at" in row and "overdue" in row
     assert d["overdue_count"] == 0
+
+
+# ── verify round 1 (#279) ──
+def test_analyst_cannot_rewrite_the_reason_of_an_admin_decision(caplog):
+    import logging
+    caplog.set_level(logging.INFO, logger="vulnguard.audit")
+    aid, (vid, other) = _api_vulns()
+    analyst, ha = _client(UserRole.ANALYST)
+    admin, hd = _client(UserRole.ADMIN)
+    url = f"/api/assets/{aid}/vulns/{vid}"
+    until = (datetime.utcnow() + timedelta(days=30)).isoformat()
+    assert admin.patch(url, json={"workflow_status": "RISK_ACCEPTED", "reason": "approved by the CISO office",
+                                  "accepted_until": until}, headers=hd).status_code == 200
+    assert analyst.patch(url, json={"reason": "analyst rewrote this"}, headers=ha).status_code == 403
+    assert analyst.post("/api/assets/vulns/bulk", json={"ids": [vid, other], "reason": "analyst rewrote this"},
+                        headers=ha).status_code == 403
+    db = SessionLocal()
+    try:
+        v = db.get(AssetVuln, vid)
+        assert v.workflow_reason == "approved by the CISO office" and v.workflow_status == "RISK_ACCEPTED"
+    finally:
+        db.close()
+    assert analyst.patch(url, json={"assignee": "dev-b"}, headers=ha).status_code == 200    # other fields stay open
+    assert admin.patch(url, json={"reason": "renewed by the CISO office"}, headers=hd).status_code == 200
+    assert any("outcome='denied'" in r.getMessage() for r in caplog.records)
+
+
+def test_audit_lines_carry_old_and_new_values(caplog):
+    import logging
+    caplog.set_level(logging.INFO, logger="vulnguard.audit")
+    aid, (vid, other) = _api_vulns()
+    admin, hd = _client(UserRole.ADMIN)
+    admin.patch(f"/api/assets/{aid}/vulns/{vid}", json={"assignee": "first"}, headers=hd)
+    until = (datetime.utcnow() + timedelta(days=30)).isoformat()
+    admin.patch(f"/api/assets/{aid}/vulns/{vid}", json={"assignee": "second", "workflow_status": "RISK_ACCEPTED",
+                                                        "reason": "compensating control", "accepted_until": until}, headers=hd)
+    line = [r.getMessage() for r in caplog.records
+            if r.getMessage().startswith("asset.vuln.workflow") and "NEW->RISK_ACCEPTED" in r.getMessage()][-1]
+    assert "'first'->'second'" in line and "NEW->RISK_ACCEPTED" in line and "'compensating control'" in line
+    admin.post("/api/assets/vulns/bulk", json={"ids": [vid, other], "assignee": "bulk-owner"}, headers=hd)
+    bulk = [r.getMessage() for r in caplog.records if "requested=" in r.getMessage()][-1]
+    assert "old_status" in bulk and "RISK_ACCEPTED" in bulk and "second" in bulk and "bulk-owner" in bulk
+
+
+def test_acceptance_without_expiry_is_not_excluded_and_renewal_survives_the_tick():
+    with fresh_db() as db:
+        a = _asset(db)
+        v = _vuln(db, a, cvss=9.0, sev="critical")
+        v.workflow_status, v.accepted_until = "RISK_ACCEPTED", None
+        db.commit()
+        recompute_asset_risk(db, a)
+        assert a.risk_score > 0 and a.risk_factors["excluded"] == []
+        v.accepted_until = datetime.utcnow() - timedelta(hours=1)
+        db.commit()
+        other = db.session_factory()                    # an ADMIN renews between the tick's read and its write
+        o = other.get(AssetVuln, v.id)
+        o.accepted_until = datetime.utcnow() + timedelta(days=30)
+        other.commit()
+        other.close()
+        assert R.expire_acceptances(db) == 0
+        db.refresh(v)
+        assert v.workflow_status == "RISK_ACCEPTED"
+
+
+def test_m0024_applies_twice_on_a_pre_m0024_table(tmp_path):
+    import importlib
+    from sqlalchemy import create_engine, text
+    m = importlib.import_module("api.pentest_migrations.m0024_asset_vuln_remediation")
+    eng = create_engine(f"sqlite:///{tmp_path / 'old.db'}")
+    with eng.begin() as c:
+        c.exec_driver_sql("CREATE TABLE asset_vulns (id VARCHAR PRIMARY KEY, asset_id VARCHAR, cve VARCHAR, "
+                          "status VARCHAR, first_seen DATETIME, severity VARCHAR)")
+        c.exec_driver_sql("INSERT INTO asset_vulns (id, asset_id, cve, status, first_seen, severity) "
+                          "VALUES ('1', 'a', 'CVE-2024-1', 'OPEN', '2026-01-01 00:00:00', 'high')")
+    from api.pentest_migrations import _BENIGN
+    for _ in range(2):
+        for stmt in m.DDL:
+            try:
+                with eng.begin() as c:
+                    c.exec_driver_sql(stmt)
+            except Exception as e:                      # the runner swallows exactly these on the second pass
+                assert _BENIGN.search(str(e)), (stmt, e)
+    with eng.connect() as c:
+        cols = {r[1] for r in c.execute(text("PRAGMA table_info(asset_vulns)"))}
+        assert {"assignee", "due_at", "workflow_status", "workflow_reason", "accepted_until", "workflow_by",
+                "workflow_at", "reported_again"} <= cols
+        marks = [r[0] for r in c.execute(text("SELECT name FROM pentest_schema_migrations"))]
+        assert "inventory_remediation_pending" in marks and marks.count("m0024_asset_vuln_remediation") == 1

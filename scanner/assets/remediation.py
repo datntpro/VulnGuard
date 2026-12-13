@@ -66,7 +66,8 @@ def is_excluded(v, now: Optional[datetime] = None) -> bool:
     now = now or datetime.utcnow()
     if v.workflow_status == "FALSE_POSITIVE":
         return True
-    return v.workflow_status == "RISK_ACCEPTED" and (v.accepted_until is None or v.accepted_until > now)
+    # fail closed: an acceptance without an expiry (the API cannot create one) does not hide anything
+    return v.workflow_status == "RISK_ACCEPTED" and v.accepted_until is not None and v.accepted_until > now
 
 
 def is_overdue(v, now: Optional[datetime] = None) -> bool:
@@ -83,18 +84,26 @@ def expire_acceptances(db: Session, now: Optional[datetime] = None) -> int:
     rows = db.query(AssetVuln).filter(AssetVuln.workflow_status == "RISK_ACCEPTED",
                                       AssetVuln.accepted_until.isnot(None), AssetVuln.accepted_until <= now).all()
     assets = set()
+    n = 0
     for v in rows:
-        audit_event("assets", "asset.vuln.accept_expired", "system", "ok", asset_id=v.asset_id, vuln_id=v.id,
-                    cve=v.cve, accepted_until=v.accepted_until.isoformat())
-        v.workflow_status, v.accepted_until, v.workflow_at, v.workflow_by = "NEW", None, now, "system"
-        assets.add(v.asset_id)
+        until = v.accepted_until
+        # conditional UPDATE: an ADMIN renewal committed since we read the row is not reset
+        res = db.execute(AssetVuln.__table__.update().where(
+            AssetVuln.__table__.c.id == v.id, AssetVuln.__table__.c.workflow_status == "RISK_ACCEPTED",
+            AssetVuln.__table__.c.accepted_until <= now)
+            .values(workflow_status="NEW", accepted_until=None, workflow_at=now, workflow_by="system"))
+        if res.rowcount == 1:
+            n += 1
+            assets.add(v.asset_id)
+            audit_event("assets", "asset.vuln.accept_expired", "system", "ok", asset_id=v.asset_id, vuln_id=v.id,
+                        cve=v.cve, accepted_until=until.isoformat() if until else None)
     db.commit()
     for aid in assets:
         a = db.get(Asset, aid)
         if a is not None:
             recompute_asset_risk(db, a)
     db.commit()
-    return len(rows)
+    return n
 
 
 def backfill_due_dates(engine) -> int:

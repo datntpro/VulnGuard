@@ -73,13 +73,23 @@ def _naive(d: Optional[datetime]) -> Optional[datetime]:
     return d
 
 
+def _is_admin(request: Request) -> bool:
+    user = getattr(request.state, "user", None)
+    return user is not None and user.role == UserRole.ADMIN
+
+
+def _q(v, n: int = 120) -> str:
+    """Bounded, repr-quoted value for an audit line."""
+    return repr(v if v is None or isinstance(v, (int, float, bool)) else str(v)[:n])
+
+
 def _check(p: Workflow, request: Request) -> None:
     """Validation and RBAC shared by single and bulk updates (raises HTTPException)."""
     now = datetime.utcnow()
     st = p.workflow_status
     if st in R.ADMIN_WORKFLOW:
-        user = getattr(request.state, "user", None)
-        if user is None or user.role != UserRole.ADMIN:
+        if not _is_admin(request):
+            audit_event("assets", "asset.vuln.workflow", _actor(request), "denied", status=st)
             raise HTTPException(status_code=403, detail="Chỉ ADMIN được đặt RISK_ACCEPTED / FALSE_POSITIVE")
         if len(p.reason or "") < R.REASON_MIN:
             raise HTTPException(status_code=422, detail=f"Cần lý do (ít nhất {R.REASON_MIN} ký tự)")
@@ -92,6 +102,20 @@ def _check(p: Workflow, request: Request) -> None:
     due = _naive(p.due_at)
     if due is not None and (due > now + timedelta(days=R.MAX_DUE_DAYS) or due < datetime(2000, 1, 1)):
         raise HTTPException(status_code=422, detail="due_at ngoài phạm vi cho phép")
+
+
+def _guard_reason(rows, p: Workflow, request: Request) -> None:
+    """A reason sent without a status changes the justification of whatever the row already says; on a row an ADMIN
+    accepted or marked as false positive that is ADMIN-only."""
+    if p.workflow_status is None and p.reason is not None and not _is_admin(request) \
+            and any(v.workflow_status in R.ADMIN_WORKFLOW for v in rows):
+        audit_event("assets", "asset.vuln.workflow", _actor(request), "denied", field="reason")
+        raise HTTPException(status_code=403, detail="Chỉ ADMIN được sửa lý do của RISK_ACCEPTED / FALSE_POSITIVE")
+
+
+def _snapshot(v: AssetVuln) -> dict:
+    return {"status": v.workflow_status or "NEW", "reason": v.workflow_reason, "until": v.accepted_until,
+            "assignee": v.assignee, "due": v.due_at}
 
 
 def _apply(v: AssetVuln, p: Workflow, actor: str, now: datetime) -> None:
@@ -131,13 +155,20 @@ def patch_vuln(asset_id: str, vuln_id: str, payload: Workflow, request: Request,
     if not v:
         raise HTTPException(status_code=404, detail="Vuln không tồn tại")
     _check(payload, request)
-    old = v.workflow_status or "NEW"
+    _guard_reason([v], payload, request)
+    old = _snapshot(v)
     _apply(v, payload, _actor(request), datetime.utcnow())
     db.commit()
     _rescore(db, [asset_id])
+    new = _snapshot(v)
     audit_event("assets", "asset.vuln.workflow", _actor(request), "ok", asset_id=asset_id, vuln_id=v.id, cve=v.cve,
-                status=f"{old}->{v.workflow_status or 'NEW'}", assignee=v.assignee,
-                due_at=v.due_at.isoformat() if v.due_at else None)
+                status=f"{old['status']}->{new['status']}",
+                reason=f"{_q(old['reason'])}->{_q(new['reason'])}",
+                accepted_until=f"{_q(old['until'].isoformat() if old['until'] else None)}->"
+                               f"{_q(new['until'].isoformat() if new['until'] else None)}",
+                assignee=f"{_q(old['assignee'])}->{_q(new['assignee'])}",
+                due_at=f"{_q(old['due'].isoformat() if old['due'] else None)}->"
+                       f"{_q(new['due'].isoformat() if new['due'] else None)}")
     db.refresh(v)
     return _out(v)
 
@@ -147,12 +178,27 @@ def bulk_vulns(payload: BulkIn, request: Request, db: Session = Depends(get_db))
     ids = list(dict.fromkeys(payload.ids))
     _check(payload, request)
     rows = db.query(AssetVuln).filter(AssetVuln.id.in_(ids)).all()
+    _guard_reason(rows, payload, request)
     now, actor = datetime.utcnow(), _actor(request)
+    old_status: dict = {}
+    old_assignees: list = []
+    old_due = None
     for v in rows:
+        s = _snapshot(v)
+        old_status[s["status"]] = old_status.get(s["status"], 0) + 1
+        if s["assignee"] not in old_assignees and len(old_assignees) < 10:
+            old_assignees.append(s["assignee"])
+        if s["due"] is not None and (old_due is None or s["due"] < old_due[0]):
+            old_due = (s["due"], s["due"])
         _apply(v, payload, actor, now)
     db.commit()
     _rescore(db, {v.asset_id for v in rows})
     audit_event("assets", "asset.vuln.workflow", actor, "ok", bulk=True, count=len(rows),
-                requested=len(ids), status=payload.workflow_status, assignee=payload.assignee,
+                requested=len(ids), old_status=_q(old_status, 200), new_status=payload.workflow_status,
+                old_assignees=_q(old_assignees, 300), new_assignee=_q(payload.assignee),
+                new_due_at=_q(payload.due_at.isoformat() if payload.due_at else None),
+                earliest_old_due=_q(old_due[0].isoformat() if old_due else None),
+                reason=_q(payload.reason), accepted_until=_q(
+                    payload.accepted_until.isoformat() if payload.accepted_until else None),
                 ids_sha=hashlib.sha256(",".join(sorted(ids)).encode()).hexdigest()[:16])
     return {"updated": len(rows), "not_found": len(ids) - len(rows)}
