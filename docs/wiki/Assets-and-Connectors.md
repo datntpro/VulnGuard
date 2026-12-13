@@ -34,6 +34,20 @@ Các connector này ghi kết quả vào danh sách **Vulnerabilities** của as
 
 Đồng bộ là **thủ công**; scheduler của VulnGuard không tự sync connector. Code Trend Micro có hàm cô lập endpoint nhưng **không** có API hay tool nào gọi nó.
 
+### Tenable.io (`TENABLE_IO`)
+
+Xác thực bằng header `X-ApiKeys` (secret `access_key`, `secret_key`); `base_url` mặc định `https://cloud.tenable.com`. Asset lấy từ `GET /assets`, lỗ hổng lấy từ **bulk export** (`POST /vulns/export` → poll `/vulns/export/{uuid}/status` → tải các chunk), mỗi bản ghi gắn đúng asset kèm CVE, CVSS và trạng thái (`FIXED` → `CLOSED`, `OPEN`/`REOPENED` → `OPEN`). Kết quả là bản ghi vuln, không phải alert; finding không có CVE được lưu với id `TENABLE-<plugin id>`.
+
+| Field cấu hình | Mặc định | Ý nghĩa |
+|---|---|---|
+| `assets_path` | `/assets` | Đường dẫn danh sách asset |
+| `fixed_window_days` | 30 (1–365) | Chỉ lấy finding `FIXED` trong khoảng này (`since`) |
+| `export_timeout_s` | 600 (1–3600) | Thời gian tối đa chờ export `FINISHED`; quá hạn, `ERROR` hoặc `CANCELLED` thì sync báo lỗi và không ghi vuln nào |
+| `max_records` | 100000 | Dừng đọc sau số bản ghi này (ghi log cảnh báo khi bị cắt) |
+| `vulns_path` | | Giữ để tương thích, **bị bỏ qua** (ghi log một lần) |
+
+Giới hạn: HTTP 429/503 chờ theo `Retry-After` (tối đa 60 giây, thử lại tối đa 3 lần); chunk lớn hơn 100 MB bị từ chối; thông báo lỗi không chứa header hay khoá API. Danh sách asset vẫn bị giới hạn 5000 dòng và chưa dùng asset export (việc của giai đoạn sau). Kiểm tra trên tenant thật (phạm vi `since` với trạng thái OPEN/REOPENED) là việc của chủ hệ thống.
+
 ## Asset
 
 Asset từ các connector được gộp theo hostname / IP / MAC, kèm software, vuln (CVE) và alert.

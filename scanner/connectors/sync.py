@@ -83,12 +83,14 @@ async def run_sync(db: Session, cfg: ConnectorConfig) -> Dict:
     touched: set = set()
     stats = {"assets": 0, "alerts": 0, "software": 0, "vulns": 0, "vulns_rejected": 0, "vulns_capped": 0,
              "skipped_no_key": 0, "errors_total": 0, "errors": []}
+    fetch_failed = False          # any fetch_* raised: the sync is reported as error even if other parts worked
 
     # Assets
     try:
         assets: List[NormAsset] = await connector.fetch_assets()
     except Exception as e:
         assets = []
+        fetch_failed = True
         _add_error(stats, f"fetch_assets: {brief_error(e)}")
 
     def _do_asset(na: NormAsset):
@@ -109,6 +111,7 @@ async def run_sync(db: Session, cfg: ConnectorConfig) -> Dict:
         try:
             alerts = await connector.fetch_alerts()
         except Exception as e:
+            fetch_failed = True
             _add_error(stats, f"fetch_alerts: {brief_error(e)}")
     else:
         # VM connectors report vulnerabilities (fetch_vulns), never EDR alerts
@@ -133,6 +136,7 @@ async def run_sync(db: Session, cfg: ConnectorConfig) -> Dict:
         vulns: List[NormVuln] = await connector.fetch_vulns()
     except Exception as e:
         vulns = []
+        fetch_failed = True
         _add_error(stats, f"fetch_vulns: {brief_error(e)}")
 
     for w in getattr(connector, "warnings", None) or []:
@@ -140,6 +144,12 @@ async def run_sync(db: Session, cfg: ConnectorConfig) -> Dict:
     # Closed findings first: when two findings of one host map to the same id (one CVE, several QIDs or
     # packages), an open one must win whatever the order the vendor returned them in.
     vulns.sort(key=lambda v: str(v.status or "").strip().upper() != "CLOSED")
+
+    # optional connector report: findings dropped before the sync saw them (e.g. Tenable max_records cut)
+    stats["skipped_no_key"] += int(getattr(connector, "skipped_records", 0) or 0)
+    truncated = bool(getattr(connector, "truncated", False))
+    if truncated:
+        stats["vulns_truncated"] = True
 
     def _do_vuln(nv: NormVuln):
         keys = {"hostname": nv.hostname, "ip": nv.ip, "mac": nv.mac}
@@ -179,10 +189,12 @@ async def run_sync(db: Session, cfg: ConnectorConfig) -> Dict:
             _add_error(stats, f"risk: {brief_error(e)}")
 
     cfg.last_sync_at = datetime.utcnow()
-    cfg.last_sync_status = "error" if stats["errors_total"] and not touched else "ok"
+    cfg.last_sync_status = "error" if fetch_failed or (stats["errors_total"] and not touched) else "ok"
     summary = f"Đồng bộ {stats['assets']} asset, {stats['alerts']} alert, {stats['vulns']} vuln"
     if stats["vulns_rejected"] or stats["vulns_capped"]:
         summary += f" ({stats['vulns_rejected']} ids rejected, {stats['vulns_capped']} over the per-finding cap)"
+    if truncated:
+        summary += ", truncated at max_records (some findings not imported)"
     if stats["skipped_no_key"]:
         summary += f", skipped {stats['skipped_no_key']} without host key"
     if stats["errors_total"]:
