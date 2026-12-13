@@ -3,15 +3,17 @@ Asset inventory + risk scoring API.
 """
 from typing import Annotated, List, Literal, Optional
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from pydantic import AfterValidator, BaseModel, Field, StringConstraints, field_validator
+from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from api.asset_models import Asset, AssetAlert, AssetSoftware, AssetVuln, Criticality, Exposure
 from api.config import settings
 from api.database import get_db
 from api.routes.auth import require_admin
-from api.services.audit_log import audit_event
+from api.services.audit_log import LongValue, audit_event
+from scanner.assets.query import AssetFilter, asset_aggregates, asset_count, asset_query
 from scanner.assets.scoring import band
 from scanner.assets.service import OWNER_MAX, has_bad_chars, TAG_MAX, TAGS_MAX, recompute_all, recompute_asset_risk
 
@@ -37,6 +39,11 @@ class AssetPatch(BaseModel):
     # hand the field back to the connectors (the value stays until the next sync)
     release_fields: Optional[List[Literal["criticality", "exposure", "owner", "tags"]]] = None
 
+    @field_validator("criticality", "exposure", mode="before")
+    @classmethod
+    def _empty_enum_is_unset(cls, v):
+        return None if isinstance(v, str) and not v.strip() else v
+
     @field_validator("tags")
     @classmethod
     def _dedupe_tags(cls, v):
@@ -48,6 +55,9 @@ class AssetPatch(BaseModel):
                 seen.add(t.lower())
                 out.append(t)
         return out
+
+
+AUDIT_TAGS_MAX = 20   # tags listed per audit line (the count is always exact)
 
 
 def _actor(request: Request) -> str:
@@ -87,31 +97,17 @@ def _asset_out(a: Asset, detail: bool = False) -> dict:
 
 
 @router.get("")
-def list_assets(sort: str = "risk", min_risk: float = 0, source: Optional[str] = None,
-                db: Session = Depends(get_db)):
-    q = db.query(Asset)
-    rows = q.all()
-    if source:
-        rows = [a for a in rows if source in (a.sources or [])]
-    if min_risk:
-        rows = [a for a in rows if (a.risk_score or 0) >= min_risk]
-    if sort == "risk":
-        rows.sort(key=lambda a: a.risk_score or 0, reverse=True)
-    elif sort == "hostname":
-        rows.sort(key=lambda a: (a.hostname or a.ip or ""))
-    return [_asset_out(a) for a in rows]
+def list_assets(response: Response, f: Annotated[AssetFilter, Query()], db: Session = Depends(get_db)):
+    """Filtered, sorted and paged in SQL. The body stays a list; the total number of matches is in ``X-Total-Count``."""
+    response.headers["X-Total-Count"] = str(asset_count(db, f))
+    return [_asset_out(a) for a in asset_query(db, f).all()]
 
 
 @router.get("/summary")
 def assets_summary(db: Session = Depends(get_db)):
-    rows = db.query(Asset).all()
-    bands = {"CRITICAL": 0, "HIGH": 0, "MEDIUM": 0, "LOW": 0, "INFO": 0}
-    for a in rows:
-        bands[band(a.risk_score or 0)] += 1
-    top = sorted(rows, key=lambda a: a.risk_score or 0, reverse=True)[:10]
-    return {"total": len(rows), "by_band": bands,
-            "with_active_alerts": sum(1 for a in rows if (a.active_alert_count or 0) > 0),
-            "top_risk": [_asset_out(a) for a in top]}
+    agg = asset_aggregates(db)
+    top = db.query(Asset).order_by(func.coalesce(Asset.risk_score, 0.0).desc(), Asset.id).limit(10).all()
+    return {**agg, "top_risk": [_asset_out(a) for a in top]}
 
 
 @router.get("/{asset_id}")
@@ -128,6 +124,15 @@ def patch_asset(asset_id: str, payload: AssetPatch, request: Request, db: Sessio
     if not a:
         raise HTTPException(status_code=404, detail="Asset không tồn tại")
     data = payload.model_dump(exclude_unset=True)
+    # a value equal to the stored one (after normalisation) is "no change": no lock, no audit field
+    if data.get("criticality") is not None and a.criticality is not None and data["criticality"] == a.criticality:
+        data.pop("criticality")
+    if data.get("exposure") is not None and a.exposure is not None and data["exposure"] == a.exposure:
+        data.pop("exposure")
+    if "owner" in data and (data["owner"] or None) == ((a.owner or "").strip() or None):
+        data.pop("owner")
+    if data.get("tags") is not None and sorted(data["tags"]) == sorted(a.tags or []):
+        data.pop("tags")
     fields = {}   # one audit field per value, each capped separately; the field names are always listed in full
     if "criticality" in data and data["criticality"]:
         old = a.criticality.value if a.criticality else None
@@ -142,8 +147,10 @@ def patch_asset(asset_id: str, payload: AssetPatch, request: Request, db: Sessio
         a.owner = data["owner"]
     if "tags" in data and data["tags"] is not None:
         old_tags, new_tags = set(a.tags or []), set(data["tags"])
-        fields["tags_added"] = sorted(new_tags - old_tags)
-        fields["tags_removed"] = sorted(old_tags - new_tags)
+        added, removed = sorted(new_tags - old_tags), sorted(old_tags - new_tags)
+        fields["tags_added_count"], fields["tags_removed_count"] = len(added), len(removed)
+        fields["tags_added"] = LongValue(",".join(added[:AUDIT_TAGS_MAX]))
+        fields["tags_removed"] = LongValue(",".join(removed[:AUDIT_TAGS_MAX]))
         a.tags = sorted(data["tags"])
     # every field set to a value is locked against connector overwrites; a null changes nothing for
     # criticality/exposure/tags and clears owner, and in no case locks the field

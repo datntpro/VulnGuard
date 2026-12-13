@@ -153,13 +153,15 @@ def test_upsert_stays_fast_with_many_assets():
                                          "ip": f"10.{i // 60000}.{(i // 250) % 250}.{i % 250}"}
                                         for i in range(20000)])
         db.commit()
-        # Structural check instead of a tight wall-clock bound: upserts must not scan the assets table.
+        # Structural check instead of a tight wall-clock bound: record the SELECTs upsert_asset really sends and make
+        # sure none of them reads the assets table without an index (a full scan per upsert is the regression).
+        import re
         from sqlalchemy import event
         eng = db.get_bind()
-        stmts = []
+        sent = []
 
         def _log(conn, cursor, statement, params, context, executemany):
-            stmts.append(statement)
+            sent.append((statement, params))
         event.listen(eng, "before_cursor_execute", _log)
         try:
             t = time.perf_counter()
@@ -168,12 +170,13 @@ def test_upsert_stays_fast_with_many_assets():
             elapsed = time.perf_counter() - t
         finally:
             event.remove(eng, "before_cursor_execute", _log)
-        assert len(stmts) < 40                       # a per-row scan in Python would issue/iterate far more
+        selects = [(s, p) for s, p in sent if s.lstrip().upper().startswith("SELECT") and re.search(r"FROM assets\b", s)]
+        assert selects, "upsert_asset sent no SELECT on assets?"
         with eng.connect() as c:
-            for col, val in (("dedup_key", "host:h19999.corp.local"), ("hostname_short", "h19999")):
-                plan = " ".join(str(r[-1]) for r in c.execute(
-                    text(f"EXPLAIN QUERY PLAN SELECT id FROM assets WHERE {col} = :v"), {"v": val}))
-                assert "USING" in plan.upper() and "INDEX" in plan.upper(), plan
+            for stmt, params in selects:
+                plan = [str(r[-1]) for r in c.exec_driver_sql("EXPLAIN QUERY PLAN " + stmt, params)]
+                scans = [ln for ln in plan if re.match(r"SCAN assets\b", ln) and "INDEX" not in ln.upper()]
+                assert not scans, (stmt, plan)
         assert elapsed < 30.0                        # generous guard only; the checks above are the real assertion
 
 

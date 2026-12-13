@@ -63,12 +63,14 @@ Quy tắc gộp (theo thứ tự): **MAC** (chuẩn hoá `aa:bb:cc:dd:ee:ff`) �
 
 | Method | Path | Mô tả |
 |---|---|---|
-| GET | `/api/assets?sort=risk&min_risk=&source=` | Danh sách |
+| GET | `/api/assets?q=&tag=&owner=&asset_type=&criticality=&exposure=&band=&source=&min_risk=&sort=&order=&limit=&offset=` | Danh sách (lọc/sắp xếp/phân trang trong SQL); tổng số khớp ở header `X-Total-Count` |
 | GET | `/api/assets/summary` | Thống kê |
 | GET | `/api/assets/{id}` | Chi tiết (risk_factors, software, vulns, alerts) |
 | PATCH | `/api/assets/{id}` | Sửa `criticality`, `exposure`, `owner`, `tags` (tự tính lại risk) |
 | DELETE | `/api/assets/{id}` | Xoá |
 | POST | `/api/assets/recompute` | Tính lại risk toàn bộ |
+
+Tìm kiếm và phân trang: `q` (tối đa 100 ký tự) khớp hostname/IP/MAC/owner/OS không phân biệt hoa/thường (`%`, `_`, `\` là ký tự thường); nếu `q` là mã CVE thì khớp asset có lỗ hổng OPEN đó. `tag` lặp tối đa 5 lần (asset phải có đủ các tag). `sort` ∈ `risk` (mặc định), `hostname`, `last_seen`, `first_seen`; `order` ∈ `asc`/`desc`; `limit` 1–1000 (mặc định **500**: instance có hơn 500 asset chỉ nhận trang đầu nếu không phân trang); `offset` ≥ 0. Giá trị không hợp lệ → 422; tham số lạ bị bỏ qua. `order` mặc định `asc` với `sort=hostname`, `desc` với các sort còn lại. So khớp văn bản (`q`, `tag`, `owner`) không phân biệt hoa/thường chỉ với ký tự ASCII (SQLite `lower()`): giá trị đã lưu viết hoa có dấu (vd `NGUYỄN`) không được tìm thấy bằng chữ thường. PATCH gửi giá trị bằng giá trị đang lưu (sau khi bỏ khoảng trắng; chọn rỗng ở criticality/exposure = không gửi) không khoá trường và không ghi audit; audit liệt kê tối đa 20 tag thêm/bớt kèm số lượng chính xác.
 
 `criticality`: `CRITICAL`, `HIGH`, `MEDIUM`, `LOW`. `exposure`: `INTERNET`, `INTERNAL`, `ISOLATED`, `UNKNOWN`.
 

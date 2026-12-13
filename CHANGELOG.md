@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Inventory — asset list searched, filtered and paged in SQL (m0018)
+- `GET /api/assets` now filters, sorts and pages in the database: `q` (host, IP, MAC, owner, OS, or a CVE id for assets with that open vulnerability), repeatable `tag` (up to 5), `owner`, `asset_type`, `criticality`, `exposure`, `band`, `source`, `min_risk`, `sort` (`risk`, `hostname`, `last_seen`, `first_seen`), `order`, `limit` (1–1000) and `offset`. The body is still a list; the total number of matches is returned in the `X-Total-Count` header. **Behaviour change:** the default `limit` is 500, so an instance with more than 500 assets gets the first page unless it pages; invalid sort/limit/filter values now answer 422 (unknown query parameters are ignored). `sort=hostname` still defaults to A→Z (`order` defaults to `asc` for it, `desc` for the other sorts). Text matching (`q`, `tag`, `owner`) is case-insensitive for ASCII only (SQLite `lower()`): a stored upper-case non-ASCII value such as `NGUYỄN` is not found by a lower-case search. `/api/assets/summary`, the dashboard and the MCP tools aggregate in SQL instead of loading every asset (MCP `query_assets` returns at most 200). Migration `m0018` adds indexes on `risk_score`, `last_seen` and `lower(owner)`. The assets page gets a search box, tag/owner/type/band filters and a pager.
+- A PATCH that sends a value equal to the stored one (owner with extra spaces, an empty criticality/exposure) is no longer a change: it neither locks the field nor appears in the audit line. The audit line lists up to 20 added/removed tags plus their exact counts (`tags_added_count`, `tags_removed_count`).
+
 ### Tests — inventory end-to-end
 - `tests/test_inventory_e2e.py`: five vendor fixtures synced into one inventory (merged FQDN/short names, separate DHCP hosts, closed vs open vulnerabilities, alerts only from the EDR connector, user-set fields kept across a second full sync) and a pre-fix database (schema fixture from `c819287`) booted twice through the real start-up. Test-only change.
 

@@ -727,14 +727,25 @@
     </div>
     <div id="assets-stats" class="mb-16 vg-stagger" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px;"></div>
     <div class="filter-bar">
-      <select id="asset-minrisk" onchange="loadAssets()" title="Lọc theo điểm rủi ro tối thiểu">
+      <input id="asset-q" type="search" maxlength="100" placeholder="Tìm host, IP, MAC, chủ sở hữu, OS, CVE…" oninput="invSearchTyped()" style="width:260px;" aria-label="Tìm kiếm tài sản">
+      <input id="asset-tag" type="text" maxlength="64" placeholder="Tag" oninput="invSearchTyped()" style="width:120px;" aria-label="Lọc theo tag">
+      <input id="asset-owner" type="text" maxlength="200" placeholder="Chủ sở hữu" oninput="invSearchTyped()" style="width:150px;" aria-label="Lọc theo chủ sở hữu">
+      <select id="asset-type" onchange="invFilterChanged()" title="Loại tài sản">
+        <option value="">Mọi loại</option><option value="SERVER">Server</option><option value="WORKSTATION">Workstation</option>
+        <option value="NETWORK_DEVICE">Thiết bị mạng</option><option value="HOST">Host</option><option value="SERVICE">Service</option><option value="UNKNOWN">Chưa rõ</option>
+      </select>
+      <select id="asset-band" onchange="invFilterChanged()" title="Mức rủi ro">
+        <option value="">Mọi mức</option><option value="CRITICAL">Nguy hiểm</option><option value="HIGH">Cao</option>
+        <option value="MEDIUM">Trung bình</option><option value="LOW">Thấp</option><option value="INFO">Thông tin</option>
+      </select>
+      <select id="asset-minrisk" onchange="invFilterChanged()" title="Lọc theo điểm rủi ro tối thiểu">
         <option value="0">Mọi mức rủi ro</option>
         <option value="80">≥ 80 — Nguy hiểm</option>
         <option value="60">≥ 60 — Cao</option>
         <option value="35">≥ 35 — Trung bình</option>
       </select>
-      <select id="asset-source" onchange="loadAssets()" title="Lọc theo nguồn dữ liệu"><option value="">Mọi nguồn</option></select>
-      <select id="asset-sort" onchange="loadAssets()" title="Sắp xếp">
+      <select id="asset-source" onchange="invFilterChanged()" title="Lọc theo nguồn dữ liệu"><option value="">Mọi nguồn</option></select>
+      <select id="asset-sort" onchange="invFilterChanged()" title="Sắp xếp">
         <option value="risk">Sắp xếp: Rủi ro ↓</option>
         <option value="hostname">Sắp xếp: Hostname A→Z</option>
       </select>
@@ -742,6 +753,7 @@
     <div id="assets-table" class="card" style="padding:0;overflow-x:auto;">
       <div style="padding:16px;" class="sk-list" aria-busy="true"><div class="vg-skeleton sk-row"></div><div class="vg-skeleton sk-row"></div><div class="vg-skeleton sk-row"></div></div>
     </div>
+    <div id="assets-pager" class="flex" style="gap:10px;justify-content:flex-end;align-items:center;margin-top:10px;"></div>
   </div>
 
   <!-- CONNECTORS PAGE -->
@@ -6321,23 +6333,19 @@ async function loadAssets() {
   loadIntelStatus();
   const rb = document.getElementById('assets-recompute-btn');   // chỉ ADMIN (server cưỡng chế; auth tắt → bị khoá)
   if (rb) rb.style.display = isSignedInAdmin() ? '' : 'none';
-  const minRisk = document.getElementById('asset-minrisk').value;
-  const source = document.getElementById('asset-source').value;
-  const sort = document.getElementById('asset-sort').value;
   const statsEl = document.getElementById('assets-stats');
   const tableEl = document.getElementById('assets-table');
   try {
-    const qs = new URLSearchParams({ sort, min_risk: minRisk });
-    if (source) qs.set('source', source);
     const [summary, rows] = await Promise.all([
       api('/api/assets/summary'),
-      api('/api/assets?' + qs.toString()),
+      invFetchAssets(invListParams()),      // web/assets/inventory-list.js: filters + paging, total in X-Total-Count
     ]);
     assetsCache = rows;
     rows.forEach(a => (a.sources || []).forEach(s => assetSourcesSeen.add(s)));
     renderAssetStats(summary);
     renderAssetSourceOptions();
     renderAssetsTable(rows);
+    invRenderPager();
   } catch (e) {
     tableEl.innerHTML = `<div class="empty-state"><div class="icon">⚠️</div><p>Không tải được asset</p><p class="text-sm">${escHtml(e.message)}</p></div>`;
   }
@@ -6537,9 +6545,10 @@ async function saveAssetEdit() {
   const o = assetEditOrig || {};
   const body = {};
   for (const k of Object.keys(cur)) {
-    const before = k === 'tags' ? JSON.stringify([...(o.tags || [])].sort()) : (o[k] || '');
-    const now = k === 'tags' ? JSON.stringify([...cur.tags].sort()) : cur[k];
-    if (before !== now) body[k] = cur[k];
+    const before = k === 'tags' ? JSON.stringify([...(o.tags || [])].sort()) : String(o[k] || '').trim();
+    const now = k === 'tags' ? JSON.stringify([...cur.tags].sort()) : String(cur[k] || '').trim();
+    if ((k === 'criticality' || k === 'exposure') && !now) continue;   // empty select = not sent
+    if (before !== now) body[k] = k === 'tags' ? cur[k] : now;
   }
   if (!Object.keys(body).length) { toast('Không có thay đổi', 'info'); return; }
   try {
@@ -7052,5 +7061,6 @@ loadDashboard();
 if (location.hash === '#settings-ai') window.addEventListener('load', () => navigate('settings'));   // liên kết từ dòng trạng thái Co-work (agent.html)
 </script>
 <script src="/static/ai-settings.js"></script>
+<script src="/static/assets/inventory-list.js"></script>
 </body>
 </html>

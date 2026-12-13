@@ -114,7 +114,7 @@ Chi tiết: [[Pentest Agent|Pentest-Agent]].
 
 | Method | Path | Quyền |
 |---|---|---|
-| GET | `/api/assets`, `/api/assets/summary`, `/api/assets/{asset_id}` | |
+| GET | `/api/assets`, `/api/assets/summary`, `/api/assets/{asset_id}` | `GET /api/assets` lọc/sắp xếp/phân trang trong SQL: `q`, `tag` (lặp ≤ 5), `owner`, `asset_type`, `criticality`, `exposure`, `band`, `source`, `min_risk`, `sort` (`risk`\|`hostname`\|`last_seen`\|`first_seen`), `order`, `limit` (1–1000, mặc định 500), `offset`; body là danh sách, tổng số khớp nằm ở header `X-Total-Count`; giá trị không hợp lệ → 422 |
 | PATCH | `/api/assets/{asset_id}` | ANALYST+ (owner ≤ 200 ký tự, tối đa 50 tag ≤ 64 ký tự, không ký tự điều khiển; vi phạm → 422; ghi audit) |
 | DELETE | `/api/assets/{asset_id}` | ADMIN (ghi audit; bị khoá khi `AUTH_ENABLED=false`) |
 | POST | `/api/assets/recompute` | ADMIN (ghi audit; bị khoá khi `AUTH_ENABLED=false`) |

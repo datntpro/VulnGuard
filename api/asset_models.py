@@ -11,7 +11,7 @@ import enum
 import uuid
 
 from sqlalchemy import (
-    Column, String, Integer, Float, DateTime, Text, Enum, ForeignKey, JSON, Boolean, UniqueConstraint
+    Column, String, Integer, Float, DateTime, Text, Enum, ForeignKey, Index, JSON, Boolean, UniqueConstraint
 )
 from sqlalchemy.orm import relationship
 from sqlalchemy.sql import func
@@ -82,15 +82,19 @@ class Asset(Base):
     active_alert_count = Column(Integer, default=0)
 
     sources = Column(JSON, default=list)                 # ["fortinac","trellix",...]
-    risk_score = Column(Float, default=0.0)              # 0..100 (điểm rủi ro tổng hợp)
+    risk_score = Column(Float, default=0.0, index=True)  # 0..100 (điểm rủi ro tổng hợp)
     risk_factors = Column(JSON, nullable=True)           # breakdown để giải thích
     first_seen = Column(DateTime, server_default=func.now())
-    last_seen = Column(DateTime, server_default=func.now(), onupdate=func.now())
+    last_seen = Column(DateTime, server_default=func.now(), onupdate=func.now(), index=True)
     created_at = Column(DateTime, server_default=func.now())
 
     software = relationship("AssetSoftware", back_populates="asset", cascade="all, delete-orphan")
     vulns = relationship("AssetVuln", back_populates="asset", cascade="all, delete-orphan")
     alerts = relationship("AssetAlert", back_populates="asset", cascade="all, delete-orphan")
+
+
+# case-insensitive owner filter (GET /api/assets?owner=) uses lower(owner); expression index, same name as m0018
+Index("ix_assets_owner_lower", func.lower(Asset.owner))
 
 
 class AssetSoftware(Base):
