@@ -8,7 +8,7 @@ from pydantic import AfterValidator, BaseModel, Field, StringConstraints, field_
 from sqlalchemy import func
 from sqlalchemy.orm import Session
 
-from api.asset_models import Asset, AssetAlert, AssetSoftware, AssetVuln, Criticality, Exposure
+from api.asset_models import Asset, AssetAlert, AssetLink, AssetSoftware, AssetVuln, Criticality, Exposure
 from api.config import settings
 from api.database import get_db
 from api.routes.auth import require_admin
@@ -182,6 +182,7 @@ def delete_asset(asset_id: str, request: Request, db: Session = Depends(get_db),
         raise HTTPException(status_code=404, detail="Asset không tồn tại")
     info = dict(asset_id=a.id, hostname=a.hostname, ip=a.ip, vulns=len(a.vulns), alerts=len(a.alerts),
                 software=len(a.software))
+    db.query(AssetLink).filter(AssetLink.asset_id == a.id).delete()
     db.delete(a)
     db.commit()
     audit_event("assets", "asset.delete", _actor(request), "ok", **info)

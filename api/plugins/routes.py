@@ -18,7 +18,7 @@ from api.auth_models import User, UserRole
 # Importing the route modules also registers their DB models: keep this before create_all().
 from api.routes import projects, scans, vulns, compare, ollama, settings, report, domains, coworker, coworker_agent, docreview, file_assistant
 from api.routes import ai_credentials, ai_settings
-from api.routes import auth, ai, webscans, pentest, asset_export, assets, intel, connectors, dashboard, scm, knowledge
+from api.routes import auth, ai, webscans, pentest, asset_export, assets, intel, asset_links, connectors, dashboard, scm, knowledge
 from api.plugins import host, keys
 
 PLUGIN_PREFIX = "/api/p/"
@@ -32,7 +32,7 @@ def include_core(app: FastAPI) -> None:
     """Mount the built-in routers. The order is part of the public surface."""
     from api.routes import pentest_accounts, pdf_jobs     # imported late, as before
     for module in (auth, ai, ai_settings, ai_credentials, webscans, pentest, pentest_accounts, asset_export, assets,
-                   intel, connectors, dashboard, projects, scans, vulns, compare, ollama, settings,
+                   asset_links, intel, connectors, dashboard, projects, scans, vulns, compare, ollama, settings,
                    report, pdf_jobs, domains, coworker, coworker_agent, docreview, file_assistant,
                    scm, knowledge):
         app.include_router(module.router)

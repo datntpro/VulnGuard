@@ -44,5 +44,7 @@ def delete_project(project_id: str, db: Session = Depends(get_db)):
     project = db.query(Project).filter(Project.id == project_id).first()
     if not project:
         raise HTTPException(status_code=404, detail="Project không tồn tại")
+    from scanner.inventory import links as _links
+    _links.remove_links(db, _links.links_of_target(db, "project", project.id))   # asset links go with the project
     db.delete(project)
     db.commit()

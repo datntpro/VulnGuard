@@ -2,6 +2,15 @@
 
 Danh sách endpoint REST lấy từ `api/routes/*.py` và `api/main.py`. Schema chi tiết (request/response) xem ở Swagger UI `http://<host>:8080/docs` hoặc `/openapi.json` của chính instance.
 
+## Asset links
+
+| Method | Path | Mô tả |
+|---|---|---|
+| GET | `/api/assets/{id}/links` | Liên kết của asset |
+| POST | `/api/assets/{id}/links` | `{kind: project|domain|image, target_id | image_ref, match_all_tags}` (ANALYST) |
+| DELETE | `/api/assets/{id}/links/{link_id}` | Gỡ liên kết, đóng các report đã chiếu (ANALYST) |
+| GET | `/api/assets/{id}/linked-findings` | Số đếm finding theo tool/severity của các target đã liên kết |
+
 ## Quy ước
 
 - Base URL mặc định: `http://127.0.0.1:8080`.

@@ -55,6 +55,8 @@ def delete_domain(domain_id: str, db: Session = Depends(get_db)):
     domain = db.query(Domain).filter(Domain.id == domain_id).first()
     if not domain:
         raise HTTPException(status_code=404, detail="Domain không tồn tại")
+    from scanner.inventory import links as _links
+    _links.remove_links(db, _links.links_of_target(db, "domain", domain.id))      # asset links go with the domain
     db.delete(domain)
     db.commit()
     return None
