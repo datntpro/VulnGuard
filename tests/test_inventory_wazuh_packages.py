@@ -77,7 +77,7 @@ def test_per_agent_cap_and_paging(monkeypatch):
 
 
 def test_hostile_package_items_are_cleaned(monkeypatch):
-    items = [{"name": "ev‮il\n", "version": "1\x00", "format": "deb", "architecture": "a b"}, "junk",
+    items = [{"name": "ev\u202eil\n", "version": "1\x00", "format": "deb", "architecture": "a b"}, "junk",
              {"name": ["x"]}, {"name": "ok", "version": 5, "format": "deb", "source": "src\nx"}]
     w, _ = _conn(monkeypatch, [("/agents", AGENTS[:2]), ("/syscollector/001/packages", items)])
     sw = run_async(w.fetch_assets())[0].software

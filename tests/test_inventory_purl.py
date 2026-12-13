@@ -76,7 +76,7 @@ def test_replace_software_normalises_and_caps():
         replace_software(db, a, [
             {"name": "curl", "version": "7.88.1-10", "purl": "pkg:deb/debian/curl@7.88.1-10?distro=debian-12&upstream=curl8",
              "cpe": "cpe:/a:haxx:curl:7.88.1"},
-            {"name": "bad\x00na‮me", "version": "1" * 300, "purl": "not a purl", "cpe": "cpe:2.3:a:*:*:*:*:*:*:*:*:*:*"},
+            {"name": "bad\x00na\u202eme", "version": "1" * 300, "purl": "not a purl", "cpe": "cpe:2.3:a:*:*:*:*:*:*:*:*:*:*"},
             {"name": "   "},
             {"name": "x", "version": None},
         ], "wazuh")

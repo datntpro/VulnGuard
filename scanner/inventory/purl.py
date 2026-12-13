@@ -11,7 +11,7 @@ from typing import Optional, Tuple
 from packageurl import PackageURL
 
 MAX_PURL = 500
-_CTRL = re.compile(r"[\x00-\x1f\x7f-\x9f‎‏‪-‮⁦-⁩]")
+_CTRL = re.compile(r"[\x00-\x1f\x7f-\x9f\u200e\u200f\u202a-\u202e\u2066-\u2069]")
 _PEP503 = re.compile(r"[-_.]+")
 
 # purl distro qualifier ("debian-12", "ubuntu-22.04", "alpine-3.19") -> OSV ecosystem
