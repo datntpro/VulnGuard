@@ -9,8 +9,8 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field, StringConstraints, field_validator
-from sqlalchemy import func
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy import func, update
+from sqlalchemy.exc import IntegrityError, OperationalError
 from sqlalchemy.orm import Session
 
 from api.asset_models import Asset, AssetImport, AssetSoftware, AssetType, Criticality, Exposure
@@ -357,18 +357,41 @@ def _rematch(bind, asset_id: str) -> None:
         logger.exception("software matcher after SBOM change failed")
 
 
+class SbomCapReached(Exception):
+    def __init__(self, n: int):
+        super().__init__(n)
+        self.n = n
+
+
 def _apply_sbom(bind, asset_id: str, sbom) -> int:
-    """Replace the rows of this SBOM's source; returns the number of rows really stored."""
+    """Replace the rows of this SBOM's source; returns the number of rows really stored. The per-asset SBOM cap is
+    checked here, inside the transaction that writes, behind a write lock on the asset row (a no-op UPDATE: a row lock
+    on PostgreSQL, the database write lock on SQLite), so concurrent imports cannot both pass the check."""
     with Session(bind=bind) as s:
+        s.execute(update(Asset).where(Asset.id == asset_id).values(id=Asset.id))
         a = s.get(Asset, asset_id)
         if a is None:
             raise LookupError("asset")
+        others = {k for k in _sbom_sources(s, asset_id) if k != sbom.source}
+        if len(others) >= MAX_SBOMS_PER_ASSET:
+            s.rollback()
+            raise SbomCapReached(len(others))
         replace_software(s, a, sbom.components, sbom.source)
         recompute_asset_risk(s, a)                       # software changed: keep the asset's score and factors current
         s.commit()
         _rematch(bind, asset_id)
         return s.query(func.count(AssetSoftware.id)).filter(
             AssetSoftware.asset_id == asset_id, AssetSoftware.source == sbom.source).scalar() or 0
+
+
+def _is_lock_error(e: Exception) -> bool:
+    m = str(e).lower()
+    return "database is locked" in m or "lock timeout" in m or "deadlock" in m or "could not obtain lock" in m
+
+
+def _cap_message(n: int) -> str:
+    return (f"Asset đã có {n} SBOM khác nhau (tối đa {MAX_SBOMS_PER_ASSET}); "
+            "xoá bớt bằng DELETE /api/assets/{id}/software?source=sbom:...")
 
 
 def _sbom_reject(actor: str, base: Dict, status: int, detail: str, outcome: str = "rejected"):
@@ -395,8 +418,7 @@ async def _import_sbom(request: Request, db: Session, asset_id: Optional[str], d
         _sbom_reject(actor, base, e.status, str(e))
     others = {k: v for k, v in _sbom_sources(db, asset_id).items() if k != sbom.source}
     if len(others) >= MAX_SBOMS_PER_ASSET:
-        _sbom_reject(actor, base, 409, f"Asset đã có {len(others)} SBOM khác nhau (tối đa {MAX_SBOMS_PER_ASSET}); "
-                                       "xoá bớt bằng DELETE /api/assets/{id}/software?source=sbom:...")
+        _sbom_reject(actor, base, 409, _cap_message(len(others)))
     existing = _sbom_sources(db, asset_id).get(sbom.source, 0)
     storable = min(len(sbom.components), MAX_SOFTWARE_PER_ASSET)
     result = {"kind": "cyclonedx", "dry_run": dry_run, "asset_id": asset_id, "source": sbom.source,
@@ -418,6 +440,15 @@ async def _import_sbom(request: Request, db: Session, asset_id: Optional[str], d
             result["applied"] = {"software": await run_in_threadpool(_apply_sbom, db.get_bind(), asset_id, sbom)}
         except LookupError:
             _sbom_reject(actor, base, 404, "Asset không tồn tại")
+        except SbomCapReached as e:
+            _sbom_reject(actor, base, 409, _cap_message(e.n))
+        except OperationalError as e:
+            if not _is_lock_error(e):
+                logger.exception("SBOM import failed")
+                _record_sbom(db, base, actor, counts)
+                audit_event("assets", "asset.import", actor, "error", error=type(e).__name__, **base)
+                raise HTTPException(status_code=500, detail="Nhập SBOM bị lỗi")
+            _sbom_reject(actor, base, 409, "Asset đang được nhập SBOM khác; thử lại sau ít giây")
         except Exception as e:
             logger.exception("SBOM import failed")
             _record_sbom(db, base, actor, counts)

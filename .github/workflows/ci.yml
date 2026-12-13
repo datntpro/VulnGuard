@@ -16,6 +16,21 @@ jobs:
   test:
     name: Tests + Bandit gate
     runs-on: ubuntu-latest
+    # a real PostgreSQL for the migration test (VG_TEST_PG_URL); locally the test skips without the variable
+    services:
+      postgres:
+        image: postgres:16-alpine@sha256:38fc304aa5b136f221507ef048367b45c83eb46f171b72bb944de128966a79d6
+        env:
+          POSTGRES_USER: vgtest
+          POSTGRES_PASSWORD: vgtest
+          POSTGRES_DB: vgtest
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U vgtest -d vgtest"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
       # #101 PR-A: semgrep từ lock (venv cô lập, Python 3.13 như image) để test rule bundled CHẠY thật.
@@ -56,6 +71,7 @@ jobs:
         env:
           AUTH_ENABLED: "true"
           VG_REQUIRE_SEMGREP: "1"
+          VG_TEST_PG_URL: postgresql+psycopg2://vgtest:vgtest@localhost:5432/vgtest
         run: pytest tests/ -q
       - name: Bandit gate (fail on HIGH severity, HIGH confidence)
         run: bandit -r api scanner mcp_server scripts -lll -ii -q

@@ -1,6 +1,7 @@
 """CycloneDX JSON import: parser limits and hostile input, then the route (ADMIN only, dry run, replace semantics)."""
 import json
 import logging
+import os
 import time
 
 import pytest
@@ -257,9 +258,40 @@ def test_many_keys_and_many_containers_are_refused_before_parsing():
     _timed(containers, 4.0)
     items = b'{"bomFormat":"CycloneDX","specVersion":"1.5","x":[' + b"1," * 5_000_000 + b"1]}"
     _timed(items, 4.0)
-    ok = parse_cyclonedx(_doc([_lib(f"p{i}", "1", f"pkg:npm/p{i}@1", properties=[{"name": "a", "value": "b"}] * 5)
-                               for i in range(20_000)]), BIG)                    # a realistic big SBOM stays accepted
-    assert len(ok.components) == 20_000
+    assert len(parse_cyclonedx(_doc([_lib(f"p{i}", "1", f"pkg:npm/p{i}@1") for i in range(100)]), BIG).components) == 100
+
+
+def _syft_like(i):
+    """A component shaped like real syft output (cpe, purl, several syft: properties, layer ids)."""
+    purl = f"pkg:deb/debian/lib{i}@1.{i}-1?arch=amd64&distro=debian-12"
+    return {"bom-ref": f"{purl}&package-id={i:016x}", "type": "library", "publisher": "Debian Maintainers",
+            "name": f"lib{i}", "version": f"1.{i}-1", "licenses": [{"license": {"name": "GPL-2.0-only"}}],
+            "cpe": f"cpe:2.3:a:lib{i}:lib{i}:1.{i}-1:*:*:*:*:*:*:*", "purl": f"{purl}&upstream=lib{i}",
+            "properties": [{"name": "syft:package:foundBy", "value": "dpkg-db-cataloger"},
+                           {"name": "syft:package:type", "value": "deb"},
+                           {"name": "syft:package:metadataType", "value": "dpkg-db-entry"},
+                           {"name": "syft:cpe23", "value": f"cpe:2.3:a:vendor0:lib{i}:1.{i}-1:*:*:*:*:*:*:*"},
+                           {"name": "syft:cpe23", "value": f"cpe:2.3:a:vendor1:lib{i}:1.{i}-1:*:*:*:*:*:*:*"},
+                           {"name": "syft:location:0:path", "value": f"/var/lib/dpkg/status.d/lib{i}"},
+                           {"name": "syft:location:0:layerID", "value": "sha256:" + "ab" * 32}]}
+
+
+def test_realistic_20k_syft_sbom_is_accepted_and_the_pre_scan_has_headroom():
+    from scanner.inventory import cyclonedx as cx
+    comps = [_syft_like(i) for i in range(20_000)]
+    raw = json.dumps({"bomFormat": "CycloneDX", "specVersion": "1.6", "components": comps,
+                      "dependencies": [{"ref": c["bom-ref"], "dependsOn": []} for c in comps]},
+                     separators=(",", ":")).encode()
+    text = raw.decode()
+    assert len(raw) < BIG                                      # fits the 20 MB upload limit like a real one
+    assert text.count(":") < cx.MAX_MEMBERS * 0.9              # measured ~1.6M colons (those in strings count too)
+    assert text.count("{") + text.count("[") < cx.MAX_CONTAINERS and text.count(",") < cx.MAX_ITEMS
+    assert len(parse_cyclonedx(raw, BIG).components) == 20_000
+
+
+def test_plain_50k_components_stay_within_the_pre_scan():
+    raw = _doc([_lib(f"p{i}", "1", f"pkg:npm/p{i}@1") for i in range(50_000)])        # the documented component limit
+    assert len(parse_cyclonedx(raw, BIG).components) == 50_000
 
 
 def test_syft_and_cdxgen_fixtures():
@@ -367,3 +399,90 @@ def test_upload_limit_middleware_matches_the_kind_value_exactly_and_counts_chunk
     from tests._inventory import run_async
     sent = run_async(run())
     assert sent and sent[0]["status"] == 413
+
+
+def _race_cap(bind, aid):
+    """Four concurrent imports of different SBOMs onto an asset with room for one more: exactly one wins."""
+    import threading
+    from api.routes import asset_import as mod
+    results, barrier = [], threading.Barrier(4)
+
+    def worker(i):
+        sbom = parse_cyclonedx(_doc([_lib("x", "1")], metadata={"component": {"type": "application", "name": f"race{i}"}}), BIG)
+        barrier.wait()
+        try:
+            mod._apply_sbom(bind, aid, sbom)
+            results.append("ok")
+        except mod.SbomCapReached:
+            results.append("cap")
+        except Exception as e:                                   # a lock timeout is not a way past the cap
+            results.append(type(e).__name__)
+
+    ts = [threading.Thread(target=worker, args=(i,)) for i in range(4)]
+    [t.start() for t in ts]
+    [t.join(60) for t in ts]
+    with bind.connect() as c:
+        from sqlalchemy import text
+        n = c.execute(text("SELECT COUNT(DISTINCT source) FROM asset_software WHERE source LIKE 'sbom:%'")).scalar()
+    assert n <= mod.MAX_SBOMS_PER_ASSET and results.count("ok") == 1, (results, n)
+
+
+def test_sbom_cap_is_enforced_inside_the_writing_transaction_under_concurrency():
+    from api.routes import asset_import as mod
+    with fresh_db() as db:
+        aid = _asset(db)
+        for i in range(mod.MAX_SBOMS_PER_ASSET - 1):
+            db.add(AssetSoftware(asset_id=aid, name=f"p{i}", source=f"sbom:seed{i}"))
+        db.commit()
+        _race_cap(db.get_bind(), aid)
+
+
+@pytest.mark.skipif(not os.environ.get("VG_TEST_PG_URL"), reason="needs a PostgreSQL server (VG_TEST_PG_URL)")
+def test_sbom_cap_race_on_postgres():
+    import uuid
+    from sqlalchemy import create_engine, text
+    from sqlalchemy.orm import Session
+    import api.asset_models  # noqa: F401
+    import api.connector_models  # noqa: F401
+    from api.database import Base
+    from api.routes import asset_import as mod
+    url = os.environ["VG_TEST_PG_URL"]
+    schema = "vg_t_" + uuid.uuid4().hex[:12]
+    root = create_engine(url)
+    eng, created = None, False
+    try:
+        with root.begin() as c:
+            c.execute(text(f'CREATE SCHEMA "{schema}"'))
+        created = True
+        eng = create_engine(url, connect_args={"options": f"-csearch_path={schema}"}, pool_size=8)
+        Base.metadata.create_all(bind=eng)
+        with Session(bind=eng) as s:
+            s.add(Asset(id="pg1", dedup_key="host:pg1", hostname="pg1"))
+            s.commit()
+            for i in range(mod.MAX_SBOMS_PER_ASSET - 1):
+                s.add(AssetSoftware(asset_id="pg1", name=f"p{i}", source=f"sbom:seed{i}"))
+            s.commit()
+        _race_cap(eng, "pg1")
+    finally:
+        if eng is not None:
+            eng.dispose()
+        try:
+            if created:
+                with root.begin() as c:
+                    c.execute(text(f'DROP SCHEMA "{schema}" CASCADE'))
+        finally:
+            root.dispose()
+
+
+def test_a_lost_sqlite_lock_race_is_409_not_500(monkeypatch):
+    from sqlalchemy.exc import OperationalError
+    from api.routes import asset_import as mod
+    admin, _ = client_as("ADMIN")
+
+    def locked(*a, **k):
+        raise OperationalError("UPDATE assets", {}, Exception("database is locked"))
+    monkeypatch.setattr(mod, "_apply_sbom", locked)
+    with fresh_db() as db, api_on(db):
+        aid = _asset(db)
+        r = _post(admin, aid, _with_main("app"), dry_run=False)
+        assert r.status_code == 409 and "thử lại" in r.json()["detail"]
