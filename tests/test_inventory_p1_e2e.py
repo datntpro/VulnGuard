@@ -184,6 +184,42 @@ def test_inventory_p1_flow(kbs, monkeypatch, tmp_path):
         vr = _csv_rows(r.text)
         assert [row[vr[0].index("cve")] for row in vr[1:]] == [CVE11]
 
+        # 8b. list paging: pages of 2 over 5 assets are complete and disjoint, the total is in the header
+        seen_ids, total = [], None
+        for off in (0, 2, 4):
+            pg = admin.get("/api/assets", params={"limit": 2, "offset": off})
+            total = pg.headers["X-Total-Count"]
+            seen_ids += [x["id"] for x in pg.json()]
+        assert total == "5" and len(seen_ids) == 5 == len(set(seen_ids))
+
+        # 8c. a risk acceptance that has expired goes back to NEW and the asset is scored again
+        from scanner.assets.remediation import expire_acceptances
+        assert expire_acceptances(db, now=datetime.utcnow() + timedelta(days=31)) == 1
+        db.expire_all()
+        d = db.get(AssetVuln, d.id)
+        assert d.workflow_status in (None, "NEW") and d.accepted_until is None
+        assert db.get(Asset, d.asset_id).risk_score > 0
+
+        # 8d. the scheduler: a connector that is due on a fake clock is claimed once and its sync runs
+        from api.connector_models import ConnectorConfig
+        from api.routes import connectors as croutes
+        fake_now = datetime(2027, 1, 1, 12, 0, 0)
+        cc = db.query(ConnectorConfig).filter(ConnectorConfig.kind == cfg.kind).first()
+        cc.sync_interval_minutes, cc.next_sync_at = 60, fake_now - timedelta(minutes=1)
+        db.commit()
+        assert [cid for cid, _t in croutes.claim_due_connectors(db, fake_now - timedelta(hours=2))] == []   # not due yet
+        claimed = croutes.claim_due_connectors(db, fake_now)
+        assert [cid for cid, _t in claimed] == [cc.id]
+        assert croutes.claim_due_connectors(db, fake_now) == []                               # single claim
+        monkeypatch.setattr(croutes, "SessionLocal", db.session_factory)
+        sched = FakeConnector(assets=[NormAsset(hostname="sched-01", ip="10.0.7.7")], emits_alerts=False)
+        monkeypatch.setattr(sync, "connector_from_config", lambda _c: sched)
+        run_async(croutes._sync_bg(claimed[0][0], False, claimed[0][1]))
+        db.expire_all()
+        assert db.query(Asset).filter(Asset.hostname == "sched-01").count() == 1
+        row = db.get(ConnectorConfig, cc.id)
+        assert row.last_sync_status == "ok" and row.sync_claim_id is None and row.next_sync_at >= fake_now
+
         # 9. links: a project scan with a CVE finding projects onto the linked asset and closes when it disappears
         proj = Project(name="app")
         db.add(proj)
@@ -217,11 +253,13 @@ def test_inventory_p1_flow(kbs, monkeypatch, tmp_path):
 HEAD_TABLES = ("assets", "asset_vulns", "asset_software", "connectors", "asset_imports", "asset_links", "nvd_cpe_cache")
 NEW_COLUMNS = {
     "asset_vulns": {"reporters", "match_method", "confidence", "evidence", "assignee", "due_at", "workflow_status",
-                    "workflow_reason", "accepted_until", "workflow_by", "workflow_at"},
+                    "workflow_reason", "accepted_until", "workflow_by", "workflow_at", "reported_again", "rep_version"},
     "asset_software": {"purl", "ecosystem", "pkg_name", "source_name"},
     "assets": {"source_last_seen"},
-    "connectors": {"sync_interval_minutes", "next_sync_at", "sync_started_at", "consecutive_failures"},
+    "connectors": {"sync_interval_minutes", "next_sync_at", "sync_started_at", "consecutive_failures", "sync_claim_id"},
 }
+P0_MARKERS = {"m0013_owner_backfill", "m0015_vm_alerts_cleanup", "m0016_hostname_norm"}
+NEW_MARKERS = {"m0019_asset_vuln_reporters", "m0024_asset_vuln_remediation"}      # the only m0018+ migrations with a one-time hook
 NEW_INDEXES = {"ix_assets_risk_score", "ix_assets_last_seen", "ix_assets_owner_lower", "ix_asset_vulns_due_at",
                "ix_asset_software_eco_pkg"}
 
@@ -233,6 +271,7 @@ def _boot(db_path: Path):
     r = subprocess.run([sys.executable, "-c", "import api.main"], cwd=str(ROOT), env=env, capture_output=True,
                        text=True, timeout=300)
     assert r.returncode == 0, r.stderr[-2000:]
+    assert "FAILED" not in r.stderr, [l for l in r.stderr.splitlines() if "FAILED" in l][:5]   # the runner logs and carries on
 
 
 def _snap(db_path: Path):
@@ -270,11 +309,17 @@ def test_p0_database_migrates_to_head_and_second_boot_changes_nothing(tmp_path):
     indexes = {r[0] for r in c.execute("SELECT name FROM sqlite_master WHERE type='index'")}
     assert NEW_INDEXES <= indexes, NEW_INDEXES - indexes
     # backfills: reporters on every row, due date for the OPEN row only, user data untouched
-    rep = dict(c.execute("SELECT id, reporters FROM asset_vulns"))
-    assert json.loads(rep["v1"]) == {"qualys_vmdr": {"status": "OPEN", **json.loads(rep["v1"])["qualys_vmdr"]}}
-    assert json.loads(rep["v2"])["tenable_io"]["status"] == "CLOSED"
+    rep = {k: json.loads(v) for k, v in c.execute("SELECT id, reporters FROM asset_vulns")}
+    assert set(rep["v1"]) == {"qualys_vmdr"} and rep["v1"]["qualys_vmdr"]["status"] == "OPEN"
+    assert set(rep["v2"]) == {"tenable_io"} and rep["v2"]["tenable_io"]["status"] == "CLOSED"
     due = dict(c.execute("SELECT id, due_at FROM asset_vulns"))
     assert due["v1"] is not None and due["v2"] is None
+    first_seen = datetime.fromisoformat(c.execute("SELECT first_seen FROM asset_vulns WHERE id='v1'").fetchone()[0])
+    assert datetime.fromisoformat(due["v1"]) == first_seen + timedelta(days=30)          # high severity: 30 days
+    # the ledger: the three P0 markers were already there; the first boot added only what m0018+ own
+    ledger = {r[0] for r in c.execute("SELECT name FROM pentest_schema_migrations")}
+    assert P0_MARKERS <= ledger
+    assert ledger - P0_MARKERS == NEW_MARKERS, ledger - P0_MARKERS
     assert c.execute("SELECT owner FROM assets WHERE id='a1'").fetchone()[0] == "Team-A"
     assert c.execute("SELECT COUNT(*) FROM asset_software").fetchone()[0] == 1
     c.close()
@@ -286,12 +331,19 @@ def test_p0_database_migrates_to_head_and_second_boot_changes_nothing(tmp_path):
 @pytest.mark.skipif(not os.environ.get("VG_TEST_PG_URL"),
                     reason="needs a PostgreSQL server (VG_TEST_PG_URL); the CI job has no Postgres service")
 def test_migrations_run_twice_on_postgres():
+    """Head schema + migrations twice on PostgreSQL, in a private schema that is dropped afterwards. (It checks that
+    the DDL is valid and idempotent there; the upgrade from a P0 shape is covered on SQLite above.)"""
+    import uuid
     from sqlalchemy import create_engine, text
     import api.asset_models  # noqa: F401
     import api.connector_models  # noqa: F401
     import api.pentest_migrations as pm
     from api.database import Base
-    eng = create_engine(os.environ["VG_TEST_PG_URL"])
+    schema = "vg_t_" + uuid.uuid4().hex[:12]
+    root = create_engine(os.environ["VG_TEST_PG_URL"])
+    with root.begin() as c:
+        c.execute(text(f'CREATE SCHEMA "{schema}"'))
+    eng = create_engine(os.environ["VG_TEST_PG_URL"], connect_args={"options": f"-csearch_path={schema}"})
     try:
         Base.metadata.create_all(bind=eng)
         pm.run(eng)
@@ -302,3 +354,6 @@ def test_migrations_run_twice_on_postgres():
             assert c.execute(text("SELECT COUNT(*) FROM pentest_schema_migrations")).scalar() == n1
     finally:
         eng.dispose()
+        with root.begin() as c:
+            c.execute(text(f'DROP SCHEMA "{schema}" CASCADE'))
+        root.dispose()

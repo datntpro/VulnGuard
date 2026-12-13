@@ -19,35 +19,52 @@ from tests.test_inventory_list import api_on
 
 
 # ── jobs / rematch ──
-def test_job_status_is_running_as_soon_as_it_is_started():
-    async def go():
-        gate = asyncio.Event()
-        started = threading_event = None
+def _wait(cond, timeout=10.0):
+    import time
+    end = time.monotonic() + timeout
+    while time.monotonic() < end:
+        if cond():
+            return True
+        time.sleep(0.02)
+    return False
 
-        def work():
-            import time
-            time.sleep(0.3)
-            return {"ok": 1}
-        assert jobs.start("t-followup", work) is True
+
+def test_job_status_is_running_as_soon_as_it_is_started():
+    import threading
+    release = threading.Event()
+
+    async def go():
+        assert jobs.start("t-followup", lambda: release.wait(10) and {"ok": 1}) is True
         assert jobs.status("t-followup")["running"] is True and jobs.is_running("t-followup")
-        assert jobs.start("t-followup", work) is False                      # single flight
-        while jobs.is_running("t-followup"):
-            await asyncio.sleep(0.05)
-        assert jobs.status("t-followup")["result"] == {"ok": 1} and gate and started is None
+        assert jobs.start("t-followup", lambda: None) is False                 # single flight
+        release.set()
+        for _ in range(500):
+            if not jobs.is_running("t-followup"):
+                break
+            await asyncio.sleep(0.02)
+        assert jobs.status("t-followup")["result"] == {"ok": 1}
     run_async(go())
 
 
 def test_rematch_202_body_reports_running(monkeypatch):
-    import time
-    from scanner.assets import service
+    import threading
+    release, entered = threading.Event(), threading.Event()
     admin, _ = client_as("ADMIN")
-    monkeypatch.setattr(matcher, "run_matcher", lambda bind, ids, kb=None: (time.sleep(0.5) or matcher._blank("t")))
+
+    def blocked(bind, ids, kb=None):
+        entered.set()
+        release.wait(10)
+        return matcher._blank("t")
+    monkeypatch.setattr(matcher, "run_matcher", blocked)
     with fresh_db() as db, api_on(db):
-        r = admin.post("/api/assets/rematch")
-        assert r.status_code == 202 and r.json()["started"] is True and r.json()["running"] is True
-        assert r.json()["status"]["running"] is True
-        time.sleep(0.6)                                  # let the job's thread finish before the test DB goes away
-    assert service.BULK_LOCK is not None
+        try:
+            r = admin.post("/api/assets/rematch")
+            assert r.status_code == 202 and r.json()["started"] is True and r.json()["running"] is True
+            assert r.json()["status"]["running"] is True
+            assert entered.wait(10)                                            # the job thread really runs the matcher
+        finally:
+            release.set()
+            _wait(lambda: jobs.status("rematch").get("running") is False, 10)    # the job finishes before the DB goes away
 
 
 # ── matcher failure counting, KB-update back-off ──
@@ -233,7 +250,11 @@ def test_a_queued_sync_renews_its_lease_while_it_waits(monkeypatch):
             sem = routes._sync_semaphore()
             await sem.acquire()                                      # another sync is running: this one waits
             t = asyncio.create_task(routes._sync_bg(cid, False, tok))
-            await asyncio.sleep(1.8)
+            for _ in range(500):                                     # poll (max 10 s) until a heartbeat has landed
+                await asyncio.sleep(0.02)
+                started = _row(db, cid).sync_started_at
+                if started is not None and started > datetime(2026, 12, 1):
+                    break
             seen.append(_row(db, cid).sync_started_at)
             t.cancel()
             try:

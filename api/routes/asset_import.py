@@ -74,7 +74,8 @@ def create_asset(payload: AssetCreate, request: Request, merge: bool = False, db
     if existing and not merge:
         return _conflict(existing.id)
     try:
-        # same rule as the CSV import: only an ADMIN may overwrite what a user already set by hand
+        # only an ADMIN may overwrite what a user already set by hand (the CSV import needs an explicit override_locks=true;
+        # here an ADMIN's merge is the explicit act, and the fields kept for others are returned as locked_fields_kept)
         r = upsert_user_asset(db, norm, SOURCE_MANUAL, override_locks=_is_admin(request) and bool(existing))
         a = r["asset"]
         recompute_asset_risk(db, a)

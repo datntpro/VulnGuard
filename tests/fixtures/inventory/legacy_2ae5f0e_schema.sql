@@ -117,3 +117,5 @@ CREATE TABLE connectors (
 	PRIMARY KEY (id)
 );
 CREATE TABLE pentest_schema_migrations (name VARCHAR(100) PRIMARY KEY);
+-- one-time markers a booted 2ae5f0e database holds (m0013 / m0015 / m0016), so only m0018+ work runs on the next boot
+INSERT INTO pentest_schema_migrations (name) VALUES ('m0013_owner_backfill'), ('m0015_vm_alerts_cleanup'), ('m0016_hostname_norm');
