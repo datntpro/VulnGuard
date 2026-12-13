@@ -1,0 +1,23 @@
+{
+ "valid": [
+  {"purl": "pkg:pypi/Foo_Bar@1.0", "canonical": "pkg:pypi/foo-bar@1.0", "ecosystem": "PyPI", "name": "foo-bar"},
+  {"purl": "pkg:pypi/django@4.2", "canonical": "pkg:pypi/django@4.2", "ecosystem": "PyPI", "name": "django"},
+  {"purl": "pkg:npm/%40angular/animation@12.3.1", "canonical": "pkg:npm/%40angular/animation@12.3.1", "ecosystem": "npm", "name": "@angular/animation"},
+  {"purl": "pkg:npm/lodash@4.17.21", "canonical": "pkg:npm/lodash@4.17.21", "ecosystem": "npm", "name": "lodash"},
+  {"purl": "pkg:maven/org.apache.logging.log4j/log4j-core@2.14.1", "canonical": "pkg:maven/org.apache.logging.log4j/log4j-core@2.14.1", "ecosystem": "Maven", "name": "org.apache.logging.log4j:log4j-core"},
+  {"purl": "pkg:golang/github.com/gin-gonic/gin@v1.9.0", "canonical": "pkg:golang/github.com/gin-gonic/gin@v1.9.0", "ecosystem": "Go", "name": "github.com/gin-gonic/gin"},
+  {"purl": "pkg:cargo/serde@1.0.150", "canonical": "pkg:cargo/serde@1.0.150", "ecosystem": "crates.io", "name": "serde"},
+  {"purl": "pkg:gem/rails@7.0.0", "canonical": "pkg:gem/rails@7.0.0", "ecosystem": "RubyGems", "name": "rails"},
+  {"purl": "pkg:composer/laravel/framework@10.0.0", "canonical": "pkg:composer/laravel/framework@10.0.0", "ecosystem": "Packagist", "name": "laravel/framework"},
+  {"purl": "pkg:nuget/Newtonsoft.Json@13.0.1", "canonical": "pkg:nuget/Newtonsoft.Json@13.0.1", "ecosystem": "NuGet", "name": "Newtonsoft.Json"},
+  {"purl": "pkg:deb/debian/curl@7.88.1-10?arch=amd64&distro=debian-12", "canonical": "pkg:deb/debian/curl@7.88.1-10?arch=amd64&distro=debian-12", "ecosystem": "Debian:12", "name": "curl"},
+  {"purl": "pkg:deb/ubuntu/openssl@3.0.2-0ubuntu1.10?distro=ubuntu-22.04", "canonical": "pkg:deb/ubuntu/openssl@3.0.2-0ubuntu1.10?distro=ubuntu-22.04", "ecosystem": "Ubuntu:22.04", "name": "openssl"},
+  {"purl": "pkg:apk/alpine/busybox@1.36.1-r5?distro=alpine-3.19.1", "canonical": "pkg:apk/alpine/busybox@1.36.1-r5?distro=alpine-3.19.1", "ecosystem": "Alpine:v3.19", "name": "busybox"},
+  {"purl": "pkg:rpm/rocky/bash@5.1.8-6.el9?distro=rocky-9.3", "canonical": "pkg:rpm/rocky/bash@5.1.8-6.el9?distro=rocky-9.3", "ecosystem": "Rocky Linux:9", "name": "bash"},
+  {"purl": "pkg:rpm/almalinux/bash@5.1.8-6.el9?distro=almalinux-9", "canonical": "pkg:rpm/almalinux/bash@5.1.8-6.el9?distro=almalinux-9", "ecosystem": "AlmaLinux:9", "name": "bash"},
+  {"purl": "pkg:rpm/redhat/bash@5.1.8?distro=rhel-9", "canonical": "pkg:rpm/redhat/bash@5.1.8?distro=rhel-9", "ecosystem": null, "name": "bash"},
+  {"purl": "pkg:deb/debian/curl@7.88.1-10", "canonical": "pkg:deb/debian/curl@7.88.1-10", "ecosystem": null, "name": "curl"},
+  {"purl": "pkg:generic/openssl@1.1.1", "canonical": "pkg:generic/openssl@1.1.1", "ecosystem": null, "name": "openssl"}
+ ],
+ "invalid": ["pkg:", "pkg:/", "pkg:npm/", "pkg:npm/%00", "not-a-purl", "", "http://x/y", "pkg:pypi/x‮y@1", "pkg:pypi/x\ny@1"]
+}

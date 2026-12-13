@@ -38,3 +38,6 @@ defusedxml>=0.7.1
 typst==0.15.2
 # worker RSS watchdog (macOS/Windows have no enforceable RLIMIT_AS)
 psutil>=5.9.8
+# software identity (inventory): PURL parsing, PEP 440 versions
+packageurl-python>=0.16,<1
+packaging>=24

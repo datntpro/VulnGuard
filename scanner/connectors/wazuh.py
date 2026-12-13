@@ -6,19 +6,23 @@ Auth: POST {base}/security/user/authenticate?raw=true  (HTTP Basic user:pass) �
       thường dùng cert self-signed (verify tắt).
 Dữ liệu:
   - Asset  ← GET /agents            (agent = máy được giám sát)
+  - Software ← GET /syscollector/{agent_id}/packages (+ /os for the distro release) → PURL + OSV ecosystem, so
+             VulnGuard's own matcher covers the host offline (config fetch_packages, default on)
   - Vuln   ← GET /vulnerability/{agent_id}  (CVE theo agent; 4.x. Bản mới chuyển sang
              Indexer — nếu endpoint 404 thì bỏ qua, không làm hỏng sync)
 base_url ví dụ: https://wazuh-manager:55000
 """
 import logging
+import re
 import time
 from typing import Any, Dict, List, Optional
 
 import httpx
 
 from scanner.connectors.base import (
-    BaseConnector, ConnectorError, NormAsset, NormVuln, describe_error, norm_status,
+    BaseConnector, ConnectorError, NormAsset, NormSoftware, NormVuln, describe_error, norm_status,
 )
+from scanner.inventory.purl import from_os_package
 
 log = logging.getLogger(__name__)
 
@@ -74,12 +78,50 @@ def parse_vuln(v: Dict[str, Any], agent: Dict[str, Any]) -> NormVuln:
 
 MAX_VULN_AGENTS = 500
 VULN_PAGE = 500
+PKG_PAGE = 500                      # Wazuh API maximum page size
+DEFAULT_MAX_PACKAGES = 5000
+_VER = re.compile(r"^(\d+(?:\.\d+)?)")
+_PKG_FORMATS = {"deb", "rpm", "apk"}
+_AGENT_ID = re.compile(r"[0-9]{3,8}", re.ASCII)
+_SRC_RPM = re.compile(r"^(.+)-[^-]+-[^-]+\.src\.rpm$")
+
+
+def _distro(os_: Dict[str, Any]):
+    """(platform, version) of a Wazuh `os` object (syscollector /os item or the agent list `os` field)."""
+    plat = str(os_.get("platform") or os_.get("name") or "").strip().lower().split()[0:1]
+    plat = plat[0] if plat else ""
+    m = _VER.match(str(os_.get("version") or "").strip())
+    return plat, (m.group(1) if m else None)
+
+
+def parse_package(p: Dict[str, Any], plat: str, ver: Optional[str]) -> Optional[NormSoftware]:
+    """One syscollector package item → NormSoftware (PURL built for deb/rpm/apk; other formats keep name/version)."""
+    name = p.get("name")
+    if not isinstance(name, str) or not name.strip():
+        return None
+    version = p.get("version")
+    version = str(version) if version not in (None, "") else None
+    fmt = str(p.get("format") or "").lower()
+    arch = p.get("architecture")
+    src = p.get("source") if isinstance(p.get("source"), str) else None
+    if src:
+        src = re.sub(r"\s*\(.*\)\s*$", "", src.strip()[:300])        # dpkg "Source: name (version)" form
+        m = _SRC_RPM.match(src)
+        src = m.group(1) if m else src
+    epoch = str(p.get("epoch") or "").strip()
+    if fmt == "rpm" and version and epoch.isdigit() and epoch != "0" and not re.match(r"^\d+:", version):
+        version = f"{epoch}:{version}"
+    purl = from_os_package(plat, ver, fmt, name, version, arch, src) if fmt in _PKG_FORMATS else None
+    vendor = p.get("vendor") if isinstance(p.get("vendor"), str) else None
+    return NormSoftware(name=name.strip(), version=version, vendor=vendor, purl=purl,
+                        arch=arch if isinstance(arch, str) else None,
+                        source_name=src.strip()[:300] if src and src.strip() != name.strip() else None)
 
 
 class WazuhConnector(BaseConnector):
     kind = "WAZUH"
     secret_fields = ["username", "password"]
-    config_fields = ["verify_tls", "max_agents"]
+    config_fields = ["verify_tls", "max_agents", "fetch_packages", "max_packages_per_agent"]
     supports_isolate = False
     emits_alerts = False
 
@@ -128,7 +170,64 @@ class WazuhConnector(BaseConnector):
     async def fetch_assets(self) -> List[NormAsset]:
         limit = int(self.config.get("max_agents", 2000) or 2000)
         agents = await self._get(f"/agents?limit={min(limit, 100000)}&select=id,name,ip,os,status,group")
-        return [parse_agent(a) for a in agents if a.get("id") not in ("000", None)]
+        out = []
+        failed = capped = 0
+        want_pkgs = str(self.config.get("fetch_packages", "true")).lower() not in ("0", "false", "no", "off")
+        cap = self._max_packages()
+        for a in agents:
+            if a.get("id") in ("000", None):
+                continue
+            na = parse_agent(a)
+            if want_pkgs and not _AGENT_ID.fullmatch(str(a.get("id"))):
+                self.warnings.append("an agent with an unexpected id was skipped for packages")
+            elif want_pkgs:
+                try:
+                    na.software, was_capped = await self._fetch_packages(str(a["id"]), a.get("os") or {}, cap)
+                    capped += 1 if was_capped else 0
+                except Exception:
+                    failed += 1
+            out.append(na)
+        if failed:
+            self.warnings.append(f"package list failed for {failed} agent(s); their software was not updated")
+        if capped:
+            self.warnings.append(f"{capped} agent(s) have more than {cap} packages; the list was cut")
+        return out
+
+    def _max_packages(self) -> int:
+        try:
+            n = int(self.config.get("max_packages_per_agent") or DEFAULT_MAX_PACKAGES)
+        except (TypeError, ValueError):
+            n = DEFAULT_MAX_PACKAGES
+        return max(1, min(n, 50000))
+
+    async def _fetch_packages(self, agent_id: str, agent_os: Dict[str, Any], cap: int):
+        """Packages of one agent (paged, capped). Returns (software list, was_capped). Raises on API errors."""
+        plat, ver = _distro(agent_os if isinstance(agent_os, dict) else {})
+        try:
+            items = await self._get(f"/syscollector/{agent_id}/os")
+            if items and isinstance(items[0], dict):
+                osd = items[0].get("os") if isinstance(items[0].get("os"), dict) else items[0]
+                p2, v2 = _distro(osd)
+                plat, ver = p2 or plat, v2 or ver
+        except Exception:
+            pass                                    # fall back to the agent list's os field
+        out: List[NormSoftware] = []
+        offset = 0
+        while offset < cap:
+            self._saw_404 = False
+            page = await self._get(f"/syscollector/{agent_id}/packages?limit={PKG_PAGE}&offset={offset}"
+                                   "&select=name,version,vendor,architecture,format,source,epoch")
+            if self._saw_404:                       # endpoint missing: not the same as an empty package list
+                raise RuntimeError("syscollector packages endpoint not found")
+            for p in page:
+                if isinstance(p, dict):
+                    sw = parse_package(p, plat, ver)
+                    if sw:
+                        out.append(sw)
+            if len(page) < PKG_PAGE:
+                return out[:cap], False
+            offset += PKG_PAGE
+        return out[:cap], True
 
     async def fetch_vulns(self) -> List[NormVuln]:
         """CVE theo từng agent (Wazuh 4.x). Bản mới (Indexer) sẽ trả rỗng — không lỗi."""

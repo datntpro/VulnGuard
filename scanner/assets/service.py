@@ -386,13 +386,44 @@ def is_stale(asset: Asset, now: Optional[datetime] = None, stale_days: Optional[
     return latest is not None and latest < now - timedelta(days=days)
 
 
+MAX_SOFTWARE_PER_ASSET = 20000
+_SW_CTRL = re.compile(r"[\x00-\x1f\x7f-\x9f\u200e\u200f\u202a-\u202e\u2066-\u2069]")
+
+
+def _clean_sw(v, n: int) -> Optional[str]:
+    if v is None:
+        return None
+    t = _SW_CTRL.sub("", str(v)).strip()
+    return t[:n] or None
+
+
 def replace_software(db: Session, asset: Asset, items: List[Dict], source: str):
+    """Replace the software rows of `asset` that came from `source`. Names/versions are cleaned of control and
+    bidi characters and capped; the list is capped at MAX_SOFTWARE_PER_ASSET (extra rows are dropped, logged).
+    Each row gets a canonical PURL, OSV ecosystem and normalised package name when derivable; a CPE is stored
+    only when it parses (wildcard vendor/product rejected)."""
+    from scanner.inventory import cpe as cpe_mod, purl as purl_mod
     db.query(AssetSoftware).filter(AssetSoftware.asset_id == asset.id,
                                    AssetSoftware.source == source).delete()
-    for it in items:
-        db.add(AssetSoftware(asset_id=asset.id, name=(it.get("name") or "")[:300],
-                             version=it.get("version"), vendor=it.get("vendor"),
-                             cpe=it.get("cpe"), source=source))
+    if len(items) > MAX_SOFTWARE_PER_ASSET:
+        logger.warning("software list of %s capped at %s of %s rows", asset.id, MAX_SOFTWARE_PER_ASSET, len(items))
+    for it in items[:MAX_SOFTWARE_PER_ASSET]:
+        name = _clean_sw(it.get("name"), 300)
+        if not name:
+            continue
+        purl_s = eco = pkg = src_name = None
+        p = purl_mod.parse(it.get("purl"))
+        if p is not None:
+            purl_s = p.to_string()
+            eco, pkg = purl_mod.to_osv(p)
+            src_name = purl_mod.source_package(p)
+            # Postgres rejects values longer than the column (SQLite does not): drop the identity of such a row
+            if len(purl_s) > 500 or len(pkg or "") > 300 or len(eco or "") > 40:
+                purl_s = eco = pkg = src_name = None
+        src_name = _clean_sw(it.get("source_name"), 300) or src_name
+        db.add(AssetSoftware(asset_id=asset.id, name=name, version=_clean_sw(it.get("version"), 100),
+                             vendor=_clean_sw(it.get("vendor"), 200), cpe=cpe_mod.parse(it.get("cpe")),
+                             purl=purl_s, ecosystem=eco, pkg_name=pkg, source_name=src_name, source=source))
     db.flush()
 
 
