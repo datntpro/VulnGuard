@@ -389,6 +389,9 @@ def _start_nvd_refresh() -> bool:
     return jobs.start("nvd_refresh", nvd.run_refresh, engine)
 
 
+NVD_TEST_MAX_WAIT = 5.0      # seconds of retry waiting allowed inside the request (the key test is interactive)
+
+
 @router.post("/nvd/test")
 async def test_nvd_key():
     """Ask NVD for one well-known CPE with the stored key (bounded: one request)."""
@@ -400,7 +403,7 @@ async def test_nvd_key():
 
     def probe():
         try:
-            nvd.query_cpe(key, "cpe:2.3:a:openssl:openssl:1.0.1f:*:*:*:*:*:*:*", budget=[1])
+            nvd.query_cpe(key, "cpe:2.3:a:openssl:openssl:1.0.1f:*:*:*:*:*:*:*", budget=[1], wait_cap=NVD_TEST_MAX_WAIT)
             return {"ok": True, "message": "NVD chấp nhận API key"}
         except nvd.NvdError as e:
             return {"ok": False, "message": str(e)}

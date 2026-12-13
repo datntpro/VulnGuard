@@ -123,7 +123,7 @@ _CVE = re.compile(r"CVE-\d{4}-\d{4,10}", re.ASCII)
 MAX_CVES_PER_RECORD = 20
 
 
-def record_cves(rec: Dict[str, Any]) -> List[str]:
+def _all_cves(rec: Dict[str, Any]) -> List[str]:
     """CVE ids of an OSV record: `aliases` (language ecosystems) plus `upstream` (distro records: Debian, Ubuntu,
     Alpine, Alma, Rocky carry their CVEs there and have no aliases). Order kept, duplicates and non-CVE ids dropped."""
     out: List[str] = []
@@ -136,7 +136,13 @@ def record_cves(rec: Dict[str, Any]) -> List[str]:
             ok = u.startswith("CVE-") if k == "aliases" else bool(_CVE.fullmatch(u))
             if ok and u not in out:
                 out.append(u)
-    return out[:MAX_CVES_PER_RECORD]
+    return out
+
+
+def record_cves(rec: Dict[str, Any]) -> List[str]:
+    """The CVE ids of a record kept in the KB: the first MAX_CVES_PER_RECORD of `_all_cves` (the rest are counted by
+    `ingest_osv_zip` in stats["cves_dropped"], not silently lost)."""
+    return _all_cves(rec)[:MAX_CVES_PER_RECORD]
 
 
 def parse_osv(rec: Dict[str, Any]) -> List[Dict[str, Any]]:
@@ -279,9 +285,11 @@ def _safe_member(info) -> bool:
             and info.file_size <= MAX_ENTRY_BYTES)
 
 
-def ingest_osv_zip(zip_bytes: bytes, ranges: List[Dict[str, Any]] = None) -> List[Dict[str, Any]]:
+def ingest_osv_zip(zip_bytes: bytes, ranges: List[Dict[str, Any]] = None,
+                   stats: Dict[str, int] = None) -> List[Dict[str, Any]]:
     """Giải nén 1 all.zip của OSV → list advisory rows. When `ranges` is a list, affected_range rows (v2) are
-    appended to it. Members with unsafe names or larger than MAX_ENTRY_BYTES are skipped."""
+    appended to it. Members with unsafe names or larger than MAX_ENTRY_BYTES are skipped. When `stats` is a dict,
+    `cves_dropped` counts the CVE ids beyond MAX_CVES_PER_RECORD of a record and `records_capped` those records."""
     out: List[Dict[str, Any]] = []
     with zipfile.ZipFile(io.BytesIO(zip_bytes)) as zf:
         for info in zf.infolist():
@@ -289,6 +297,11 @@ def ingest_osv_zip(zip_bytes: bytes, ranges: List[Dict[str, Any]] = None) -> Lis
                 continue
             try:
                 rec = json.loads(zf.read(info))
+                if stats is not None:
+                    extra = len(_all_cves(rec)) - MAX_CVES_PER_RECORD
+                    if extra > 0:
+                        stats["cves_dropped"] = stats.get("cves_dropped", 0) + extra
+                        stats["records_capped"] = stats.get("records_capped", 0) + 1
                 out += parse_osv(rec)
                 if ranges is not None:
                     ranges += parse_osv_ranges(rec)
@@ -304,12 +317,13 @@ def build(dest_path: str, ecosystems: List[str] = None, _fetch=None) -> Dict[str
     ecosystems = ecosystems or selected_ecosystems()
     init_db(dest_path)
     total, per, range_total = 0, {}, 0
+    cap_stats: Dict[str, int] = {}
     for eco in ecosystems:
         url = f"{OSV_BASE}/{quote(eco)}/all.zip"
         try:
             data = _fetch(url) if _fetch else httpx.get(url, timeout=120).content
             ranges: List[Dict[str, Any]] = []
-            rows = ingest_osv_zip(data, ranges)
+            rows = ingest_osv_zip(data, ranges, cap_stats)
             bulk_insert(dest_path, rows)
             bulk_insert_ranges(dest_path, ranges)
             per[eco] = len(rows); total += len(rows); range_total += len(ranges)
@@ -332,9 +346,11 @@ def build(dest_path: str, ecosystems: List[str] = None, _fetch=None) -> Dict[str
     version = datetime.datetime.utcnow().strftime("%Y.%m.%d")
     set_meta(dest_path, version=version, built_at=datetime.datetime.utcnow().isoformat() + "Z",
              sources=sources, ecosystems=per, total=total,
-             epss_count=epss_count, kev_count=kev_count, schema_version=KB_SCHEMA_VERSION, range_total=range_total)
+             epss_count=epss_count, kev_count=kev_count, schema_version=KB_SCHEMA_VERSION, range_total=range_total,
+             cves_dropped=cap_stats.get("cves_dropped", 0), records_capped=cap_stats.get("records_capped", 0))
     return {"version": version, "total": total, "ecosystems": per, "range_total": range_total,
-            "epss_count": epss_count, "kev_count": kev_count}
+            "epss_count": epss_count, "kev_count": kev_count,
+            "cves_dropped": cap_stats.get("cves_dropped", 0), "records_capped": cap_stats.get("records_capped", 0)}
 
 
 if __name__ == "__main__":

@@ -157,6 +157,29 @@ def _fetch(c, url: str, cap: int, accept_404: bool = False):
         return 200, bytes(buf)
 
 
+def _fetch_to_file(c, url: str, cap: int, dest_dir: str):
+    """Stream a GET into a temp file inside `dest_dir` (never the whole body in memory), enforcing the byte cap while
+    streaming. Returns (path, sha256 hex). The file is removed on any failure."""
+    fd, path = tempfile.mkstemp(dir=dest_dir, suffix=".gz")
+    h = hashlib.sha256()
+    n = 0
+    try:
+        with os.fdopen(fd, "wb") as f, c.stream("GET", url) as r:
+            if r.status_code != 200:
+                raise RuntimeError(f"HTTP {r.status_code} khi tải {url.rsplit('/', 1)[-1]}")
+            for chunk in r.iter_bytes():
+                n += len(chunk)
+                if n > cap:
+                    raise RuntimeError(f"phản hồi vượt giới hạn {cap} byte")
+                h.update(chunk)
+                f.write(chunk)
+        return path, h.hexdigest()
+    except BaseException:
+        if os.path.exists(path):
+            os.unlink(path)
+        raise
+
+
 def _atomic_swap(new_file: str, dest: str) -> None:
     """Thay dest bằng new_file nguyên khối; giữ bản .bak để rollback."""
     os.makedirs(os.path.dirname(dest), exist_ok=True)
@@ -292,20 +315,18 @@ def check_and_update(manifest_url: Optional[str] = None, dest_path: Optional[str
                             "reason": "từ chối hạ cấp KB (rollback)"}
                 if not force and not needs_update(local_ver, ver):
                     return {"updated": False, "from": local_ver, "to": ver, "reason": "đã mới nhất"}
-            # tải snapshot (giới hạn byte)
-            _, blob = _fetch(c, m["url"], _max_download())
-            if hashlib.sha256(blob).hexdigest() != str(m["sha256"]).lower():
-                return {"updated": False, "from": local_ver, "to": ver, "reason": "lỗi verify/import: sha256 không khớp"}
+            # tải snapshot: stream thẳng ra file tạm (giới hạn byte kiểm tra khi đang tải, không giữ cả file trong RAM)
             d = os.path.dirname(dest_path) or "."
             os.makedirs(d, exist_ok=True)
-            dl = tempfile.NamedTemporaryFile(delete=False, dir=d, suffix=".gz")
-            dl.write(blob)
-            dl.close()
+            dl_path, got = _fetch_to_file(c, m["url"], _max_download(), d)
+            if got != str(m["sha256"]).lower():
+                os.unlink(dl_path)
+                return {"updated": False, "from": local_ver, "to": ver, "reason": "lỗi verify/import: sha256 không khớp"}
     except Exception as e:
         return {"updated": False, "from": local_ver, "reason": f"lỗi tải/manifest: {str(e)[:150]}"}
 
     try:
-        import_file(dl.name, dest_path, expected_sha256=m["sha256"])
+        import_file(dl_path, dest_path, expected_sha256=m["sha256"])
         if signed:
             from scanner.knowledge.store import set_meta
             set_meta(dest_path, signed_seen=True)   # dự phòng nếu sidecar bị xóa
@@ -314,7 +335,7 @@ def check_and_update(manifest_url: Optional[str] = None, dest_path: Optional[str
         return {"updated": False, "from": local_ver, "to": m.get("version"),
                 "reason": f"lỗi verify/import: {str(e)[:150]}"}
     finally:
-        if os.path.exists(dl.name):
-            os.unlink(dl.name)
+        if os.path.exists(dl_path):
+            os.unlink(dl_path)
     return {"updated": True, "from": local_ver, "to": ver, "reason": "đã cập nhật",
             "signed": signed, "stale": stale}

@@ -23,7 +23,7 @@ from api.asset_models import (
 )
 from scanner.connectors.base import CVE_RE, norm_status
 from scanner.assets.scoring import asset_risk, band, score_vuln_row
-from scanner.intel.feeds import epss_for, is_kev
+from scanner.intel.feeds import epss_for, is_kev, kev_known
 
 logger = logging.getLogger(__name__)
 
@@ -715,7 +715,11 @@ def recompute_asset_risk(db: Session, asset: Asset, refresh_intel: bool = False,
             if refresh_intel:
                 e = epss_for(v.cve)
                 if e is not None:                          # the KB knows this CVE: its values are authoritative
-                    v.epss, v.kev = e, is_kev(v.cve)
+                    v.epss = e
+                    if is_kev(v.cve):
+                        v.kev = True
+                    elif kev_known():                      # lower the flag only when the KB really carries KEV rows
+                        v.kev = False
                 elif is_kev(v.cve):                        # not in the KB's EPSS table: never wipe what another
                     v.kev = True                           # reporter set; only add what the KB can confirm
             else:

@@ -143,6 +143,18 @@ def assets_summary(db: Session = Depends(get_db)):
     return {**agg, "top_risk": [_asset_out(a) for a in top]}
 
 
+@router.get("/rematch")
+def rematch_status():
+    from scanner.assets import jobs
+    return jobs.status("rematch")
+
+
+@router.get("/recompute")
+def recompute_status():
+    from scanner.assets import jobs
+    return jobs.status("recompute")
+
+
 @router.get("/{asset_id}")
 def get_asset(asset_id: str, db: Session = Depends(get_db)):
     a = db.query(Asset).filter(Asset.id == asset_id).first()
@@ -237,14 +249,19 @@ async def rematch(request: Request, db: Session = Depends(get_db), _admin=Depend
     return {"started": started, "running": jobs.is_running("rematch"), "status": jobs.status("rematch")}
 
 
-@router.get("/rematch")
-def rematch_status():
+@router.post("/recompute", status_code=202)
+async def recompute(request: Request, db: Session = Depends(get_db), _admin=Depends(require_admin)):
+    """ADMIN. Recompute every asset's risk as a single-flight background job (202), like rematch: no HTTP thread waits
+    behind the bulk lock. Poll `GET /api/assets/recompute` for the outcome."""
     from scanner.assets import jobs
-    return jobs.status("rematch")
+    bind = db.get_bind()
+    db.rollback()
 
-
-@router.post("/recompute")
-def recompute(request: Request, db: Session = Depends(get_db), _admin=Depends(require_admin)):
-    n = recompute_all(db)
-    audit_event("assets", "asset.recompute", _actor(request), "ok", count=n)
-    return {"recomputed": n}
+    def _run():
+        with Session(bind=bind) as s:
+            n = recompute_all(s)                       # takes BULK_LOCK itself
+        audit_event("assets", "asset.recompute.done", "job", "ok", count=n)
+        return {"recomputed": n}
+    started = jobs.start("recompute", _run)
+    audit_event("assets", "asset.recompute", _actor(request), "started" if started else "already_running")
+    return {"started": started, "running": jobs.is_running("recompute"), "status": jobs.status("recompute")}
