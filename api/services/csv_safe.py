@@ -1,9 +1,11 @@
 """Spreadsheet-safe CSV cells: a value that starts like a formula must never be executed by Excel / Sheets / Calc.
 
 ``cell(v)`` is for every value that ends up in an exported CSV and can come from outside (hostnames, owners, titles).
-Strings lose control characters (NUL, CR, LF, tab, C0/C1) and get a leading ``'`` when their first visible character is
-one of ``= + - @`` (also the full-width forms); numbers are written as numbers. Values are quoted by the writer
-(``QUOTE_ALL``), so the prefix is the only protection a spreadsheet needs.
+Strings lose NUL and the other C0/C1 control characters, but keep line breaks (CR, LF) and tabs: a quoted CSV cell holds
+them safely and multi-line text (descriptions, fix suggestions) stays readable. A string gets a leading ``'`` when its
+first visible character is one of ``= + - @`` (also the full-width forms); numbers are written as numbers. Values are
+quoted by the writer (``QUOTE_ALL`` or minimal quoting, which quotes any cell with a line break), so the prefix is the
+only protection a spreadsheet needs.
 """
 import unicodedata
 from datetime import date, datetime
@@ -13,7 +15,7 @@ _FORMULA_START = set("=+-@\t\r＝＋－＠")
 
 
 def _drop_controls(s: str) -> str:
-    return "".join(ch for ch in s if unicodedata.category(ch) != "Cc")
+    return "".join(ch for ch in s if ch in "\n\r\t" or unicodedata.category(ch) != "Cc")
 
 
 def _first_visible(s: str) -> str:

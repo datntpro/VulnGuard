@@ -96,7 +96,7 @@ python3 scripts/setup.py --check      # liệt kê tool + chạy self-test này 
 
 `GET /api/assets/export.csv` nhận cùng bộ lọc với `GET /api/assets` (`q`, `tag`, `owner`, `asset_type`, `criticality`, `exposure`, `band`, `source`, `min_risk`, `sort`, `order`; `limit`/`offset` bị bỏ qua) và trả CSV UTF-8 có BOM (mở được trong Excel). `include=vulns` ghi mỗi lỗ hổng OPEN của asset thành một dòng.
 
-- Ô văn bản bắt đầu bằng `=`, `+`, `-`, `@`, tab hoặc CR (kể cả sau khoảng trắng, hoặc dạng full-width) được thêm tiền tố `'` để bảng tính không chạy như công thức; ký tự điều khiển bị loại; mọi trường được đặt trong dấu nháy kép; số giữ nguyên là số.
+- Ô văn bản bắt đầu bằng `=`, `+`, `-`, `@`, tab hoặc CR (kể cả sau khoảng trắng, hoặc dạng full-width) được thêm tiền tố `'` để bảng tính không chạy như công thức; ký tự điều khiển bị loại (trừ xuống dòng và tab, được giữ trong ô có nháy kép); tag và nguồn được xử lý từng phần tử rồi nối bằng `; `; mọi trường được đặt trong dấu nháy kép; số giữ nguyên là số.
 - Tối đa 100 000 dòng. Vượt quá: header `X-Export-Truncated: 1` và dòng cuối `# truncated`.
-- Mọi vai trò đăng nhập đều xuất được (giống danh sách); mỗi tài khoản chỉ chạy một lần xuất cùng lúc (lần thứ hai → 429); mỗi lần xuất ghi audit `asset.export` (tài khoản, bộ lọc, số dòng, cờ truncated).
+- Mọi vai trò đăng nhập đều xuất được (giống danh sách); mỗi tài khoản chỉ chạy một lần xuất cùng lúc (lần thứ hai → 429; chỗ được trả ngay khi tải xong hoặc khi client ngắt kết nối); mỗi lần xuất ghi audit `asset.export` (tài khoản, bộ lọc, số dòng, cờ truncated).
 - Tên file cố định `vulnguard-assets-YYYYmmdd-HHMM.csv`, `Cache-Control: no-store`.

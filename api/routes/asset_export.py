@@ -7,6 +7,7 @@ from datetime import datetime
 from typing import Annotated, Iterator, Literal, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import StreamingResponse
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
@@ -21,6 +22,27 @@ from scanner.assets.scoring import band
 
 class ExportFilter(AssetFilter):
     include: Optional[Literal["vulns"]] = None     # "vulns": one row per open asset vulnerability
+
+
+class _ClosingStreamingResponse(StreamingResponse):
+    """Starlette cancels the *send* when a client disconnects, but never closes the body generator, which would then
+    only be finalized by the garbage collector. Close it here, always, and run ``on_close`` (idempotent cleanup)."""
+
+    def __init__(self, content, on_close=None, **kw):
+        super().__init__(content, **kw)
+        self._on_close = on_close
+
+    async def __call__(self, scope, receive, send):
+        try:
+            await super().__call__(scope, receive, send)
+        finally:
+            aclose = getattr(self.body_iterator, "aclose", None)
+            try:
+                if aclose is not None:
+                    await aclose()
+            finally:
+                if self._on_close is not None:
+                    self._on_close()
 
 
 router = APIRouter(prefix="/api/assets", tags=["assets"])
@@ -39,19 +61,24 @@ _running: dict = {}
 _running_lock = threading.Lock()
 
 
-def _acquire(user: str) -> bool:
+def _acquire(user: str):
+    """Claim the user's export slot; returns a token, or None when another export of that user is running."""
     now = time.monotonic()
     with _running_lock:
-        t = _running.get(user)
-        if t is not None and now - t < _LEASE_SECONDS:
-            return False
-        _running[user] = now
-        return True
+        cur = _running.get(user)
+        if cur is not None and now - cur[0] < _LEASE_SECONDS:
+            return None
+        token = object()
+        _running[user] = (now, token)
+        return token
 
 
-def _release(user: str) -> None:
+def _release(user: str, token) -> None:
+    """Release only the slot this export owns (a lease that expired and was re-claimed is not touched)."""
     with _running_lock:
-        _running.pop(user, None)
+        cur = _running.get(user)
+        if cur is not None and cur[1] is token:
+            del _running[user]
 
 
 def _filter_summary(f: AssetFilter) -> str:
@@ -80,7 +107,7 @@ def _rows(db: Session, f: AssetFilter, include_vulns: bool, cap: int) -> Iterato
     for a, open_n in q.yield_per(_CHUNK):
         yield [a.hostname, a.ip, a.mac, a.asset_type.value if a.asset_type else None, a.os, a.os_version,
                a.criticality.value if a.criticality else None, a.exposure.value if a.exposure else None, a.owner,
-               ";".join(a.tags or []), ";".join(a.sources or []), a.risk_score, band(a.risk_score or 0),
+               "; ".join(cell(t) for t in (a.tags or [])), "; ".join(cell(t) for t in (a.sources or [])), a.risk_score, band(a.risk_score or 0),
                open_n or 0, a.active_alert_count or 0, a.first_seen, a.last_seen]
 
 
@@ -97,7 +124,8 @@ def export_assets(request: Request, f: Annotated[ExportFilter, Query()], db: Ses
     """One row per asset (``include=vulns``: one row per open asset vulnerability), at most 100 000 rows."""
     include_vulns = f.include == "vulns"
     actor = _actor(request)
-    if not _acquire(actor):
+    token = _acquire(actor)
+    if token is None:
         raise HTTPException(status_code=429, detail="Một lần xuất đang chạy cho tài khoản này, thử lại sau")
     try:
         cap = EXPORT_MAX_ROWS
@@ -107,38 +135,75 @@ def export_assets(request: Request, f: Annotated[ExportFilter, Query()], db: Ses
         summary = _filter_summary(f)
         what = "asset_vulns" if include_vulns else "assets"
     except Exception:
-        _release(actor)
+        _release(actor, token)
         raise
+    progress = {"rows": 0}
 
-    def generate() -> Iterator[bytes]:
-        written, outcome = 0, "ok"
-        s = Session(bind=bind)      # own session: the request session may be closed before the stream ends
+    def chunks(s: Session) -> Iterator[bytes]:
+        buf = io.StringIO(newline="")
+        w = csv.writer(buf, quoting=csv.QUOTE_ALL, lineterminator="\r\n")
+        buf.write("\ufeff")
+        w.writerow(VULN_COLUMNS if include_vulns else ASSET_COLUMNS)
+        for i, row in enumerate(_rows(s, f, include_vulns, cap), 1):
+            w.writerow([cell(c) for c in row])
+            progress["rows"] = i
+            if i % _CHUNK == 0:
+                yield buf.getvalue().encode("utf-8")
+                buf.seek(0)
+                buf.truncate(0)
+        if truncated:
+            w.writerow(["# truncated"])
+        yield buf.getvalue().encode("utf-8")
+
+    gen_lock = threading.Lock()          # held while a worker thread advances the chunk generator
+    state = {"outcome": "aborted", "s": None, "gen": None, "closed": False}
+
+    def cleanup() -> None:
+        """Close generator and session, free the slot, write the audit line. Idempotent."""
+        with gen_lock:                    # wait for an in-flight chunk (at most one) before closing the generator
+            if state["closed"]:
+                return
+            state["closed"] = True
+            try:
+                if state["gen"] is not None:
+                    state["gen"].close()
+                if state["s"] is not None:
+                    state["s"].close()
+            finally:
+                _release(actor, token)
+                audit_event("assets", "asset.export", actor, state["outcome"], what=what, filters=summary or "-",
+                            rows=progress["rows"], truncated=int(truncated))
+
+    def advance():
+        with gen_lock:
+            if state["s"] is None:
+                state["s"] = Session(bind=bind)    # own session: the request session may be closed before the end
+                state["gen"] = chunks(state["s"])
+            return next(state["gen"], None)
+
+    async def stream():
+        """Async on purpose: when the client goes away Starlette cancels this generator, so the ``finally`` runs
+        at once (slot, DB session, audit line) instead of waiting for garbage collection. Chunks are produced in a
+        worker thread (the first one includes the count/sort), so the event loop is never blocked."""
         try:
-            buf = io.StringIO(newline="")
-            w = csv.writer(buf, quoting=csv.QUOTE_ALL, lineterminator="\r\n")
-            buf.write("﻿")
-            w.writerow(VULN_COLUMNS if include_vulns else ASSET_COLUMNS)
-            for i, row in enumerate(_rows(s, f, include_vulns, cap), 1):
-                w.writerow([cell(c) for c in row])
-                written = i
-                if i % _CHUNK == 0:
-                    yield buf.getvalue().encode("utf-8")
-                    buf.seek(0)
-                    buf.truncate(0)
-            if truncated:
-                w.writerow(["# truncated"])
-            yield buf.getvalue().encode("utf-8")
-        except GeneratorExit:
-            outcome = "aborted"
-            raise
+            while True:
+                chunk = await run_in_threadpool(advance)
+                if chunk is None:
+                    break
+                yield chunk
+            state["outcome"] = "ok"
         except Exception:
-            outcome = "error"
+            state["outcome"] = "error"
             raise
         finally:
-            s.close()
-            _release(actor)
-            audit_event("assets", "asset.export", actor, outcome, what=what, filters=summary or "-",
-                        rows=written, truncated=int(truncated))
+            finalize()
+
+    def finalize() -> None:
+        if gen_lock.acquire(blocking=False):
+            gen_lock.release()
+            cleanup()
+        else:                              # a chunk is still being produced: finish cleaning up right after it
+            threading.Thread(target=cleanup, daemon=True).start()
 
     headers = {
         "Content-Disposition": f'attachment; filename="vulnguard-assets-{datetime.utcnow():%Y%m%d-%H%M}.csv"',
@@ -147,4 +212,4 @@ def export_assets(request: Request, f: Annotated[ExportFilter, Query()], db: Ses
     }
     if truncated:
         headers["X-Export-Truncated"] = "1"
-    return StreamingResponse(generate(), media_type="text/csv; charset=utf-8", headers=headers)
+    return _ClosingStreamingResponse(stream(), on_close=finalize, media_type="text/csv; charset=utf-8", headers=headers)

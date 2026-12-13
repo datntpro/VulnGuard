@@ -11,8 +11,12 @@ from api.database import get_db
 from api.main import app
 from api.routes import asset_export
 from api.services.csv_safe import cell
-from tests._inventory import client_as, fresh_db, load_fixture
+from tests._inventory import client_as, fresh_db, load_fixture, run_async
+from api.main import app
 from tests.test_inventory_list import api_on
+
+
+AUDIT = "vulnguard.audit.assets"
 
 
 def _parse(text):
@@ -28,7 +32,7 @@ def test_dangerous_prefixes_are_neutralised(raw):
 
 
 @pytest.mark.parametrize("raw,expected", [("plain", "plain"), ("a=b", "a=b"), ("", ""), (None, ""), (-5, -5), (3.5, 3.5),
-                                         ("ok\x00\r\nline", "oklinе".replace("е", "e") if False else "okline"),
+                                         ("ok\x00\r\nline", "ok\r\nline"), ("a\tb\nc", "a\tb\nc"),
                                          ("x" * 5, "xxxxx")])
 def test_safe_values_pass(raw, expected):
     assert cell(raw) == expected
@@ -60,7 +64,7 @@ def test_export_rows_columns_and_headers(caplog):
     assert r.headers["content-disposition"].startswith('attachment; filename="vulnguard-assets-')
     rows = _parse(r.text)
     assert rows[0] == asset_export.ASSET_COLUMNS and len(rows) == 1 + 4
-    assert rows[1][0] == "e4.corp" and rows[1][9] == "a;b" and rows[1][13] == "1"      # highest risk first; open vulns
+    assert rows[1][0] == "e4.corp" and rows[1][9] == "a; b" and rows[1][13] == "1"      # highest risk first; open vulns
     line = [x.getMessage() for x in caplog.records if x.name == "vulnguard.audit.assets"][-1]
     assert "asset.export" in line and "rows='4'" in line and "min_risk=10" in line and "truncated='0'" in line
 
@@ -101,7 +105,7 @@ def test_hostname_with_quotes_commas_and_controls_roundtrips():
         db.commit()
         with api_on(db):
             rows = _parse(c.get("/api/assets/export.csv").text)
-    assert len(rows) == 2 and rows[1][0] == 'a"b,cde'
+    assert len(rows) == 2 and rows[1][0] == 'a"b,c\nde\r'
 
 
 def test_cap_and_truncated_marker(monkeypatch):
@@ -176,3 +180,84 @@ def test_export_route_is_not_shadowed_by_asset_id_route():
     with fresh_db() as db:
         with api_on(db):
             assert c.get("/api/assets/export.csv").headers["content-type"].startswith("text/csv")
+
+
+def test_tags_and_sources_are_neutralised_per_element():
+    c, _ = client_as("VIEWER")
+    with fresh_db() as db:
+        db.bulk_insert_mappings(Asset, [{"id": "t1", "dedup_key": "k", "hostname": "t1",
+                                         "tags": ["ok", "=HYPERLINK(\"x\")", "-1+1"], "sources": ["wazuh", "@src"]}])
+        db.commit()
+        with api_on(db):
+            row = _parse(c.get("/api/assets/export.csv").text)[1]
+    assert row[9] == "ok; '=HYPERLINK(\"x\"); '-1+1" and row[10] == "wazuh; '@src"
+
+
+def test_multiline_text_keeps_its_line_breaks_inside_a_quoted_cell():
+    assert cell("line1\nline2") == "line1\nline2" and cell("def f(x):\r\n\tx") == "def f(x):\r\n\tx"
+    assert cell("\n=1+1") == "'\n=1+1"                 # a leading line break does not hide a formula
+
+
+def test_lease_release_only_frees_the_owners_slot(monkeypatch):
+    first = asset_export._acquire("u-lease")
+    assert first is not None and asset_export._acquire("u-lease") is None
+    monkeypatch.setattr(asset_export, "_LEASE_SECONDS", 0)           # the first lease expires
+    second = asset_export._acquire("u-lease")
+    assert second is not None
+    asset_export._release("u-lease", first)                          # stale owner finishing late
+    assert asset_export._running.get("u-lease") is not None          # the second export keeps its slot
+    asset_export._release("u-lease", second)
+    assert "u-lease" not in asset_export._running
+
+
+def test_auth_off_export_is_allowed(monkeypatch):
+    from api.config import settings
+    monkeypatch.setattr(settings, "auth_enabled", False)
+    from fastapi.testclient import TestClient
+    from api.main import app
+    with fresh_db() as db, api_on(db):
+        r = TestClient(app).get("/api/assets/export.csv", headers={"Host": "localhost:8080"})
+    assert r.status_code == 200
+
+
+def test_client_disconnect_mid_stream_frees_slot_session_and_audits(monkeypatch, caplog):
+    """No gc.collect(): the abort must be cleaned up by the generator's own finally."""
+    import asyncio
+    caplog.set_level(logging.INFO, logger="vulnguard.audit")
+    monkeypatch.setattr(asset_export, "_CHUNK", 5)
+    c, email = client_as("VIEWER")
+    token = c.headers["Authorization"]
+    with fresh_db() as db:
+        _seed(db, 60)
+        with api_on(db):
+            async def call():
+                sent, gone = [], asyncio.Event()
+                first = [True]
+
+                async def receive():
+                    if first[0]:
+                        first[0] = False
+                        return {"type": "http.request", "body": b"", "more_body": False}
+                    await gone.wait()
+                    return {"type": "http.disconnect"}
+
+                async def send(msg):
+                    sent.append(msg)
+                    if msg["type"] == "http.response.body" and len([m for m in sent if m["type"] == "http.response.body"]) >= 2:
+                        gone.set()
+                        await asyncio.sleep(0.2)          # the "network" is gone: keep Starlette waiting on us
+                scope = {"type": "http", "asgi": {"version": "3.0", "spec_version": "2.3"}, "http_version": "1.1",
+                         "method": "GET", "scheme": "http", "path": "/api/assets/export.csv", "raw_path": b"/api/assets/export.csv",
+                         "query_string": b"", "root_path": "", "server": ("localhost", 8080), "client": ("127.0.0.1", 5555),
+                         "headers": [(b"host", b"localhost:8080"), (b"authorization", token.encode())]}
+                await app(scope, receive, send)
+                return sent
+            sent = run_async(call())
+            n_bodies = len([m for m in sent if m["type"] == "http.response.body"])
+            assert sent[0]["status"] == 200 and 2 <= n_bodies < 60 // 5          # stopped early
+            assert asset_export._running == {}, asset_export._running           # slot freed
+            db.rollback()                       # the test's own request session (override) is not closed by the app
+            pool = db.get_bind().pool
+            assert not hasattr(pool, "checkedout") or pool.checkedout() == 0    # DB connection returned
+    lines = [r.getMessage() for r in caplog.records if r.name == AUDIT and "asset.export" in r.getMessage()]
+    assert lines and "outcome='aborted'" in lines[-1]
