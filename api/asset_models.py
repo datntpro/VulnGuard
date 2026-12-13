@@ -138,6 +138,15 @@ class AssetVuln(Base):
     # reporter says OPEN. `source` above stays the most recent OPEN reporter (display / back-compat).
     reporters = Column(JSON(none_as_null=True), nullable=True)
     rep_version = Column(Integer, nullable=True, default=0)   # compare-and-set counter for reporters/status
+    # Remediation (human decisions; connectors and reconcile never write these)
+    assignee = Column(String(200), nullable=True)
+    due_at = Column(DateTime, nullable=True, index=True)
+    workflow_status = Column(String(20), nullable=True)       # NEW|IN_PROGRESS|RISK_ACCEPTED|FALSE_POSITIVE (NULL = NEW)
+    workflow_reason = Column(String(1000), nullable=True)
+    accepted_until = Column(DateTime, nullable=True)
+    workflow_by = Column(String(200), nullable=True)
+    workflow_at = Column(DateTime, nullable=True)
+    reported_again = Column(Boolean, default=False)           # a scanner reported a row set to accepted/FP
     created_at = Column(DateTime, server_default=func.now())
 
     asset = relationship("Asset", back_populates="vulns")

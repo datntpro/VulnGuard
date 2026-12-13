@@ -37,6 +37,8 @@ class AssetFilter(BaseModel):
     band: Optional[Literal["CRITICAL", "HIGH", "MEDIUM", "LOW", "INFO"]] = None
     source: Optional[str] = Field(default=None, max_length=50)
     min_risk: float = Field(default=0, ge=0, le=100)
+    overdue: Optional[bool] = None        # True: has an open vulnerability past its SLA due date (not accepted / FP)
+    assignee: Optional[str] = Field(default=None, max_length=200)   # has an open vulnerability assigned to this person
     stale: Optional[bool] = None          # True: only stale assets, False: only fresh ones (see stale_clause)
     sort: Literal["risk", "hostname", "last_seen", "first_seen"] = "risk"
     order: Optional[Literal["asc", "desc"]] = None      # default: asc for hostname, desc for the others
@@ -70,6 +72,14 @@ def _band_clause(band: str):
     if hi is not None:
         conds.append(score < hi)
     return and_(*conds)
+
+
+def overdue_conditions(now):
+    """Conditions of an overdue asset vulnerability: open, past its due date, not set aside by a person."""
+    return (AssetVuln.status == VULN_OPEN, AssetVuln.due_at.isnot(None), AssetVuln.due_at < now,
+            or_(AssetVuln.workflow_status.is_(None), AssetVuln.workflow_status.notin_(("FALSE_POSITIVE",))),
+            or_(AssetVuln.workflow_status.is_(None), AssetVuln.workflow_status != "RISK_ACCEPTED",
+                and_(AssetVuln.accepted_until.isnot(None), AssetVuln.accepted_until <= now)))
 
 
 def stale_clause(db: Session):
@@ -123,6 +133,12 @@ def asset_query(db: Session, f: AssetFilter, paged: bool = True) -> Query:
         qry = qry.filter(_json_array_has(db, Asset.sources, f.source.strip()))
     if f.min_risk:
         qry = qry.filter(func.coalesce(Asset.risk_score, 0.0) >= f.min_risk)
+    if f.overdue:
+        from datetime import datetime
+        qry = qry.filter(Asset.id.in_(db.query(AssetVuln.asset_id).filter(*overdue_conditions(datetime.utcnow()))))
+    if f.assignee:
+        qry = qry.filter(Asset.id.in_(db.query(AssetVuln.asset_id).filter(
+            AssetVuln.status == VULN_OPEN, func.lower(AssetVuln.assignee) == f.assignee.strip().lower())))
     if f.stale is not None:
         sc = stale_clause(db)
         qry = qry.filter(sc if f.stale else ~sc)

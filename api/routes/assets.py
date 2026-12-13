@@ -13,7 +13,8 @@ from api.config import settings
 from api.database import get_db
 from api.routes.auth import require_admin
 from api.services.audit_log import LongValue, audit_event
-from scanner.assets.query import AssetFilter, asset_aggregates, asset_count, asset_query
+from scanner.assets import remediation as R
+from scanner.assets.query import AssetFilter, overdue_conditions, asset_aggregates, asset_count, asset_query
 from scanner.assets.scoring import band
 from scanner.assets.service import OWNER_MAX, has_bad_chars, is_stale, TAG_MAX, TAGS_MAX, recompute_all, recompute_asset_risk
 
@@ -91,7 +92,11 @@ def _asset_out(a: Asset, detail: bool = False) -> dict:
         d["risk_factors"] = a.risk_factors or {}
         d["software"] = [{"name": s.name, "version": s.version, "vendor": s.vendor, "source": s.source}
                          for s in a.software]
-        d["vulns"] = [{"cve": v.cve, "title": v.title, "cvss_score": v.cvss_score, "epss": v.epss,
+        d["overdue_count"] = sum(1 for v in a.vulns if R.is_overdue(v))
+        d["vulns"] = [{"id": v.id, "assignee": v.assignee, "due_at": v.due_at,
+                       "workflow_status": v.workflow_status or "NEW", "workflow_reason": v.workflow_reason,
+                       "accepted_until": v.accepted_until, "overdue": R.is_overdue(v),
+                       "reported_again": bool(v.reported_again), "cve": v.cve, "title": v.title, "cvss_score": v.cvss_score, "epss": v.epss,
                        "kev": v.kev, "risk_score": v.risk_score, "severity": v.severity,
                        "source": v.source, "status": v.status, "external_id": v.external_id,
                        "first_seen": v.first_seen, "last_seen": v.last_seen,
@@ -107,7 +112,16 @@ def _asset_out(a: Asset, detail: bool = False) -> dict:
 def list_assets(response: Response, f: Annotated[AssetFilter, Query()], db: Session = Depends(get_db)):
     """Filtered, sorted and paged in SQL. The body stays a list; the total number of matches is in ``X-Total-Count``."""
     response.headers["X-Total-Count"] = str(asset_count(db, f))
-    return [_asset_out(a) for a in asset_query(db, f).all()]
+    rows = asset_query(db, f).all()
+    out = [_asset_out(a) for a in rows]
+    if rows:       # one grouped query for the overdue counts (no per-asset vuln loading)
+        from datetime import datetime
+        counts = dict(db.query(AssetVuln.asset_id, func.count(AssetVuln.id)).filter(
+            AssetVuln.asset_id.in_([a.id for a in rows]), *overdue_conditions(datetime.utcnow()))
+            .group_by(AssetVuln.asset_id).all())
+        for o in out:
+            o["overdue_count"] = counts.get(o["id"], 0)
+    return out
 
 
 @router.get("/summary")
