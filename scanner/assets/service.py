@@ -227,23 +227,69 @@ def find_asset(db: Session, norm: Dict) -> Optional[Asset]:
     return _find_existing(db, mac, host, ip, named=invalid_hostname(norm.get("hostname")))
 
 
-def upsert_user_asset(db: Session, norm: Dict, source: str) -> Asset:
-    """``upsert_asset`` for a human decision (manual create, CSV import): the values given for criticality,
-    exposure, owner and tags are written even over an earlier lock, tags are added to the existing ones, and the
-    given fields become user-set so connectors do not overwrite them."""
-    given = {f for f in USER_FIELDS if norm.get(f) not in (None, "", [])}
+def classify_user_fields(existing: Optional[Asset], norm: Dict, override_locks: bool = False) -> Dict:
+    """What a human-sourced observation may do to the criticality/exposure/owner/tags of ``existing``.
+
+    Returns ``{"apply": {field: value}, "conflicts": [field], "ip_only": bool}``. A field the user already set by
+    hand (``user_set_fields``) with a *different* value is a conflict and is skipped unless ``override_locks``.
+    An IP-only row that matches a named asset (shared/DHCP address) never changes these fields at all.
+    """
+    given = {f: norm[f] for f in USER_FIELDS if norm.get(f) not in (None, "", [])}
+    out = {"apply": {}, "conflicts": [], "ip_only": False}
+    if not given:
+        return out
+    if existing is not None and existing.hostname and not norm.get("hostname") and not norm.get("mac"):
+        out["ip_only"] = True
+        return out
+    locked = set((existing.user_set_fields or []) if existing is not None else [])
+    for f, v in given.items():
+        if existing is not None:
+            cur = getattr(existing, f)
+            cur = cur.value if hasattr(cur, "value") else cur
+            if f == "tags":
+                same = set(cap_tags(cur or [], v)) == set(cur or [])
+            elif f == "owner":
+                same = (cap_owner(v) or cur) == cur
+            else:
+                same = str(v).upper() == str(cur or "").upper()
+            if same:
+                continue
+            if f in locked and not override_locks:
+                out["conflicts"].append(f)
+                continue
+        out["apply"][f] = v
+    return out
+
+
+def upsert_user_asset(db: Session, norm: Dict, source: str, override_locks: bool = False) -> Dict:
+    """``upsert_asset`` for a human decision (manual create, CSV import). The given criticality, exposure, owner and
+    tags become user-set (connectors then leave them alone), tags are added to the existing ones, but a field the
+    user already set to another value is kept unless ``override_locks`` (see ``classify_user_fields``).
+
+    Returns ``{"asset", "existed", "changes": {field: (old, new)}, "conflicts": [...], "ip_only": bool}``."""
+    existing = find_asset(db, norm)
+    verdict = classify_user_fields(existing, norm, override_locks)
     asset = upsert_asset(db, {k: v for k, v in norm.items() if k not in USER_FIELDS}, source)
-    if "criticality" in given:
-        asset.criticality = _enum_val(Criticality, norm["criticality"], asset.criticality or Criticality.MEDIUM)
-    if "exposure" in given:
-        asset.exposure = _enum_val(Exposure, norm["exposure"], asset.exposure or Exposure.UNKNOWN)
-    if "owner" in given:
-        asset.owner = cap_owner(norm["owner"]) or asset.owner
-    if "tags" in given:
-        asset.tags = cap_tags(asset.tags or [], norm["tags"])
-    asset.user_set_fields = sorted(set(asset.user_set_fields or []) | given)
+    changes = {}
+    for f, v in verdict["apply"].items():
+        old = getattr(asset, f)
+        old = old.value if hasattr(old, "value") else old
+        if f == "criticality":
+            asset.criticality = _enum_val(Criticality, v, asset.criticality or Criticality.MEDIUM)
+        elif f == "exposure":
+            asset.exposure = _enum_val(Exposure, v, asset.exposure or Exposure.UNKNOWN)
+        elif f == "owner":
+            asset.owner = cap_owner(v) or asset.owner
+        else:
+            asset.tags = cap_tags(asset.tags or [], v)
+        new = getattr(asset, f)
+        new = new.value if hasattr(new, "value") else new
+        if new != old:
+            changes[f] = (old, new)
+    asset.user_set_fields = sorted(set(asset.user_set_fields or []) | set(verdict["apply"]))
     db.flush()
-    return asset
+    return {"asset": asset, "existed": existing is not None, "changes": changes,
+            "conflicts": verdict["conflicts"], "ip_only": verdict["ip_only"]}
 
 
 def upsert_asset(db: Session, norm: Dict, source: str) -> Asset:

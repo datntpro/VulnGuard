@@ -6343,6 +6343,8 @@ async function loadAssets() {
   loadIntelStatus();
   const rb = document.getElementById('assets-recompute-btn');   // chỉ ADMIN (server cưỡng chế; auth tắt → bị khoá)
   if (rb) rb.style.display = isSignedInAdmin() ? '' : 'none';
+  const addb = document.getElementById('assets-add-btn');       // VIEWER cannot create (server returns 403)
+  if (addb) addb.style.display = currentUser?.role === 'VIEWER' ? 'none' : '';
   if (window.invImportInit) invImportInit();                   // web/assets/inventory-import.js
   const statsEl = document.getElementById('assets-stats');
   const tableEl = document.getElementById('assets-table');

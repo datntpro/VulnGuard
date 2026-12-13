@@ -157,7 +157,7 @@ def parse_csv(raw: bytes, kind: str) -> ParsedCsv:
     text = _decode(raw)
     res = ParsedCsv(kind=kind, delimiter=_delimiter(text))
     try:
-        reader = csv.reader(io.StringIO(text, newline=""), delimiter=res.delimiter)
+        reader = csv.reader(io.StringIO(text, newline=""), delimiter=res.delimiter, strict=True)
         header = next(reader, None)
         if not header:
             raise ImportFileError("File rỗng")
@@ -165,6 +165,9 @@ def parse_csv(raw: bytes, kind: str) -> ParsedCsv:
             raise ImportFileError(f"Tối đa {MAX_COLUMNS} cột")
         cols = [h.strip().lower() for h in header]
         known = KINDS[kind]
+        dup = sorted({c for c in cols if c and c in known and cols.count(c) > 1})
+        if dup:
+            raise ImportFileError("Cột bị lặp: " + ", ".join(dup))
         for c in dict.fromkeys(cols):
             if c and c not in known:
                 res.warnings.append(f"Cột không dùng: {c[:50]}")

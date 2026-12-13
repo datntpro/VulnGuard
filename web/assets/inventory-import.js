@@ -94,19 +94,29 @@
       tpl.setAttribute('href', '/static/assets/templates/' + (kind.value === 'software' ? 'software' : 'assets') + '-template.csv');
     });
     let applyBtn;
+    const override = el('input', { type: 'checkbox', id: 'ai-override' });
+    const resetApply = () => { if (applyBtn) applyBtn.disabled = true; };
+    file.addEventListener('change', resetApply);
+    kind.addEventListener('change', resetApply);
+    override.addEventListener('change', resetApply);
     const run = async (dry) => {
       out.textContent = '';
       if (!file.files[0]) { out.textContent = 'Chọn file CSV (UTF-8, tối đa 5 MB, 10 000 dòng)'; return; }
       const fd = new FormData(); fd.append('file', file.files[0]);
       try {
-        const r = await apiUpload('/api/assets/import?kind=' + kind.value + '&dry_run=' + dry, fd);
+        const r = await apiUpload('/api/assets/import?kind=' + kind.value + '&dry_run=' + dry + (override.checked ? '&override_locks=true' : ''), fd);
         render(r, dry);
       } catch (e) { out.textContent = String(e.message || e); if (applyBtn) applyBtn.disabled = true; }
     };
     const render = (r, dry) => {
       out.textContent = '';
       const lines = [`Dòng: ${r.rows} · hợp lệ: ${r.valid_rows} · lỗi: ${r.errors_total}`];
-      if (r.kind === 'assets') lines.push(`Sẽ tạo: ${r.would_create} · sẽ cập nhật: ${r.would_update}`);
+      if (r.kind === 'assets') {
+        lines.push(`Sẽ tạo: ${r.would_create} · sẽ cập nhật: ${r.would_update}`);
+        if (r.locked_conflicts_total) lines.push(`⚠ ${r.locked_conflicts_total} trường do người dùng đặt sẽ được giữ nguyên` +
+          (r.override_locks ? ' (đang ghi đè)' : ': ' + r.locked_conflicts.slice(0, 5).map(c => `dòng ${c.line} ${c.asset || ''} ${c.field}`).join('; ')));
+        if (r.ip_only_merges_total) lines.push(`⚠ ${r.ip_only_merges_total} dòng chỉ có IP khớp host đã có tên (không đổi trường người dùng)`);
+      }
       else lines.push(`Asset khớp: ${r.would_update} · không tìm thấy asset: ${r.unknown_assets}`);
       if (r.applied) lines.push('Đã ghi: ' + Object.entries(r.applied).map(([k, v]) => k + '=' + v).join(', '));
       lines.forEach(t => out.appendChild(el('div', { text: t })));
@@ -124,7 +134,8 @@
     applyBtn = el('button', { class: 'btn btn-primary', text: 'Xác nhận nhập', disabled: '', onclick: () => run(false) });
     dialog('asset-import-modal', 'Nhập CSV', [
       el('div', { class: 'field-hint', text: 'Chỉ ADMIN. Giá trị được lưu nguyên dạng văn bản; công thức không bao giờ được thực thi và được vô hiệu hoá khi xuất CSV. Độ quan trọng/phơi bày/chủ sở hữu/tag trong file được coi là do người dùng đặt (connector không ghi đè).' }),
-      field('Loại dữ liệu', kind), field('File CSV', file), el('div', {}, tpl), out,
+      field('Loại dữ liệu', kind), field('File CSV', file),
+      el('label', { style: 'display:flex;gap:8px;align-items:center;cursor:pointer;' }, override, el('span', { text: 'Ghi đè các trường do người dùng đặt (override_locks)' })), el('div', {}, tpl), out,
     ], [
       el('button', { class: 'btn btn-ghost', text: 'Đóng', onclick: () => document.getElementById('asset-import-modal').remove() }),
       el('button', { class: 'btn btn-ghost', text: 'Xem trước', onclick: () => run(true) }),

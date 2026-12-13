@@ -9,6 +9,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field, StringConstraints, field_validator
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from api.asset_models import Asset, AssetImport, AssetType, Criticality, Exposure
@@ -16,11 +17,12 @@ from api.config import settings
 from api.database import get_db
 from api.routes.assets import _Owner, _Tag, _actor, _asset_out, _no_control_chars
 from api.routes.auth import require_admin
-from api.services.audit_log import audit_event
+from api.services.audit_log import LongValue, audit_event
 from scanner.assets.service import (
-    MAX_HOSTNAME_LEN, SOURCE_CSV, SOURCE_MANUAL, TAGS_MAX, find_asset, has_identity, norm_ip, norm_mac,
-    recompute_asset_risk, replace_software, upsert_user_asset,
+    MAX_HOSTNAME_LEN, SOURCE_CSV, SOURCE_MANUAL, TAGS_MAX, classify_user_fields, find_asset, has_identity, norm_ip,
+    norm_mac, recompute_asset_risk, replace_software, upsert_user_asset,
 )
+from scanner.inventory import importers
 from scanner.inventory.batching import BATCH_SIZE, apply_in_batches
 from scanner.inventory.importers import ImportFileError, ParsedCsv, parse_csv
 
@@ -68,14 +70,26 @@ def create_asset(payload: AssetCreate, request: Request, merge: bool = False, db
         raise HTTPException(status_code=422, detail="Cần ít nhất một hostname, ip hoặc mac hợp lệ")
     existing = find_asset(db, norm)
     if existing and not merge:
-        return JSONResponse(status_code=409, content={
-            "detail": "Asset đã tồn tại (thêm ?merge=true để gộp vào asset đó)", "existing_id": existing.id})
-    a = upsert_user_asset(db, norm, SOURCE_MANUAL)
-    recompute_asset_risk(db, a)
-    db.commit()
+        return _conflict(existing.id)
+    try:
+        r = upsert_user_asset(db, norm, SOURCE_MANUAL, override_locks=True)   # typed by the user: explicit
+        a = r["asset"]
+        recompute_asset_risk(db, a)
+        db.commit()
+    except IntegrityError:                    # a concurrent create of the same new host won the unique key
+        db.rollback()
+        again = find_asset(db, norm)
+        if again is not None and not merge:
+            return _conflict(again.id)
+        raise HTTPException(status_code=409, detail="Asset vừa được tạo bởi yêu cầu khác, thử lại")
     audit_event("assets", "asset.create", _actor(request), "ok", asset_id=a.id, hostname=a.hostname, ip=a.ip,
-                merged=int(bool(existing)), fields=",".join(sorted(norm)) or "-")
+                merged=int(bool(existing)), ip_only=int(r["ip_only"]), fields=",".join(sorted(norm)) or "-")
     return JSONResponse(status_code=201, content=_json(_asset_out(a, detail=True)))
+
+
+def _conflict(existing_id: str):
+    return JSONResponse(status_code=409, content={
+        "detail": "Asset đã tồn tại (thêm ?merge=true để gộp vào asset đó)", "existing_id": existing_id})
 
 
 def _json(d):
@@ -94,62 +108,94 @@ def _identity_key(values: Dict) -> str:
     return compute_dedup_key(values.get("mac"), values.get("hostname"), values.get("ip"))
 
 
-def _plan(db: Session, parsed: ParsedCsv) -> Dict:
-    """Counts only; nothing is written."""
+def _plan(db: Session, parsed: ParsedCsv, override_locks: bool = False) -> Dict:
+    """Counts and conflicts only; nothing is written."""
     create = update = missing = 0
-    seen = set()
-    for _line, values in parsed.rows:
+    seen, matched = set(), set()
+    conflicts: List[Dict] = []
+    ip_only: List[Dict] = []
+    conflicts_total = 0
+    ip_only_total = 0
+    for line, values in parsed.rows:
         existing = find_asset(db, values)
-        key = existing.id if existing else _identity_key(values)
         if parsed.kind == "software":
             if existing is None:
                 missing += 1
+            else:
+                matched.add(existing.id)
             continue
+        key = existing.id if existing else _identity_key(values)
         if existing is None and key not in seen:
             create += 1
         else:
             update += 1
         seen.add(key)
-    out = {"rows": parsed.row_count, "valid_rows": len(parsed.rows)}
+        v = classify_user_fields(existing, values, override_locks)
+        label = existing.hostname or existing.ip if existing else None
+        for f in v["conflicts"]:
+            conflicts_total += 1
+            if len(conflicts) < importers.MAX_ERRORS_LISTED:
+                conflicts.append({"line": line, "asset": label, "field": f})
+        if v["ip_only"]:
+            ip_only_total += 1
+            if len(ip_only) < importers.MAX_ERRORS_LISTED:
+                ip_only.append({"line": line, "asset": label})
+    out = {"rows": parsed.row_count, "valid_rows": len(parsed.rows), "override_locks": override_locks}
     if parsed.kind == "assets":
-        out.update(would_create=create, would_update=update)
+        out.update(would_create=create, would_update=update, locked_conflicts_total=conflicts_total,
+                   locked_conflicts=conflicts, ip_only_merges_total=ip_only_total, ip_only_merges=ip_only)
     else:
-        out.update(would_update=len({find_asset(db, v).id for _l, v in parsed.rows if find_asset(db, v)}),
-                   unknown_assets=missing)
+        out.update(would_update=len(matched), unknown_assets=missing)
     return out
 
 
-def _apply(bind, parsed: ParsedCsv, actor: str) -> Dict:
-    """Write in batches of 200 with its own session (runs in a worker thread)."""
-    stats = {"created": 0, "updated": 0, "software": 0, "unknown_assets": 0, "errors_total": 0, "errors": []}
+_LINE_RE = re.compile(r"\(line (\d+)\)")
+
+
+def _apply(bind, parsed: ParsedCsv, override_locks: bool, stats: Dict) -> Dict:
+    """Write in batches of 200 with its own session (runs in a worker thread). ``stats`` is filled in place so the
+    caller can still report partial progress if this raises."""
     touched: set = set()
+    changes = stats["changes"]      # {(line, field): text}; keyed so a replayed record overwrites, not duplicates
     with Session(bind=bind) as db:
         if parsed.kind == "assets":
             def _do(item):
-                _line, values = item
-                existed = find_asset(db, values) is not None
-                a = upsert_user_asset(db, values, SOURCE_CSV)
+                line, values = item
+                r = upsert_user_asset(db, values, SOURCE_CSV, override_locks)
+                a = r["asset"]
                 recompute_asset_risk(db, a)
-                return [("updated" if existed else "created", a.id, 1)]
-            apply_in_batches(db, list(parsed.rows), _do, stats, touched, "asset", BATCH_SIZE)
+                out = [("updated" if r["existed"] else "created", a.id, 1)]
+                if r["conflicts"]:
+                    out.append(("locked_conflicts", None, len(r["conflicts"])))
+                if r["ip_only"]:
+                    out.append(("ip_only_skipped", None, 1))
+                if r["changes"]:
+                    out.append(("fields_changed", None, len(r["changes"])))
+                    for f, (old, new) in r["changes"].items():
+                        changes[(line, f)] = f"L{line} {a.hostname or a.ip} {f} {old}->{new}"
+                return out
+            apply_in_batches(db, list(parsed.rows), _do, stats, touched, "asset", BATCH_SIZE,
+                             describe=lambda it: f"line {it[0]}")
         else:
             by_asset: Dict[str, List[Dict]] = {}
-            order: List[str] = []
-            for _line, values in parsed.rows:
+            first_line: Dict[str, int] = {}
+            for line, values in parsed.rows:
                 a = find_asset(db, values)
                 if a is None:
                     stats["unknown_assets"] += 1
                     continue
-                if a.id not in by_asset:
-                    by_asset[a.id] = []
-                    order.append(a.id)
-                by_asset[a.id].append(values)
+                rows = by_asset.setdefault(a.id, [])
+                first_line.setdefault(a.id, line)
+                if all((r.get("name", "").lower(), r.get("version")) != (values.get("name", "").lower(), values.get("version"))
+                       for r in rows):
+                    rows.append(values)                      # identical (name, version) rows are one package
 
             def _do_sw(asset_id):
                 a = db.get(Asset, asset_id)
                 replace_software(db, a, by_asset[asset_id], SOURCE_CSV)
                 return [("software", asset_id, len(by_asset[asset_id]))]
-            apply_in_batches(db, order, _do_sw, stats, touched, "software", BATCH_SIZE)
+            apply_in_batches(db, list(by_asset), _do_sw, stats, touched, "software", BATCH_SIZE,
+                             describe=lambda aid: f"line {first_line[aid]}")
     stats["assets_touched"] = len(touched)
     return stats
 
@@ -190,35 +236,74 @@ async def _read_upload(request: Request):
 
 @router.post("/import")
 async def import_assets(request: Request, kind: Literal["assets", "software"] = "assets",
-                        dry_run: bool = True, db: Session = Depends(get_db), _admin=Depends(require_admin)):
-    """Admin only. ``dry_run=true`` (default) validates and counts; ``dry_run=false`` writes."""
+                        dry_run: bool = True, override_locks: bool = False,
+                        db: Session = Depends(get_db), _admin=Depends(require_admin)):
+    """Admin only. ``dry_run=true`` (default) validates and counts; ``dry_run=false`` writes.
+
+    Fields a user set by hand (``user_set_fields``) are kept unless ``override_locks=true``; the dry run lists the
+    rows that would hit a lock or that are IP-only rows matching a named host (their user fields are never applied)."""
     raw, filename = await _read_upload(request)
     actor = _actor(request)
     digest = hashlib.sha256(raw).hexdigest()
+    base = dict(kind=kind, filename=filename, sha256=digest, dry_run=int(dry_run), override_locks=int(override_locks))
     try:
         parsed = await run_in_threadpool(parse_csv, raw, kind)
     except ImportFileError as e:
-        audit_event("assets", "asset.import", actor, "rejected", kind=kind, filename=filename, sha256=digest,
-                    dry_run=int(dry_run), reason=str(e)[:100])
+        audit_event("assets", "asset.import", actor, "rejected", reason=str(e)[:100], **base)
         raise HTTPException(status_code=e.status, detail=str(e))
-    plan = await run_in_threadpool(_plan_in_thread, db.get_bind(), parsed)
+    plan = await run_in_threadpool(_plan_in_thread, db.get_bind(), parsed, override_locks)
     result = {"kind": kind, "dry_run": dry_run, **plan, "errors": [e.__dict__ for e in parsed.errors],
-              "errors_total": parsed.errors_total, "warnings": parsed.warnings[:20]}
-    counts = {k: v for k, v in plan.items()}
+              "errors_total": parsed.errors_total, "warnings": list(parsed.warnings[:20])}
+    if plan.get("ip_only_merges_total"):
+        result["warnings"].append(f"{plan['ip_only_merges_total']} dòng chỉ có IP khớp host đã có tên: "
+                                  "không áp dụng criticality/exposure/owner/tags")
+    counts = {k: v for k, v in plan.items() if isinstance(v, int)}
     counts["errors_total"] = parsed.errors_total
     if not dry_run:
-        applied = await run_in_threadpool(_apply, db.get_bind(), parsed, actor)
-        result["applied"] = {k: applied[k] for k in ("created", "updated", "software", "unknown_assets",
-                                                    "errors_total", "assets_touched")}
-        result["errors"] += [{"line": 0, "field": "-", "reason": m} for m in applied["errors"]]
+        stats = {"created": 0, "updated": 0, "software": 0, "unknown_assets": 0, "locked_conflicts": 0,
+                 "ip_only_skipped": 0, "fields_changed": 0, "errors_total": 0, "errors": [], "changes": {}}
+        try:
+            await run_in_threadpool(_apply, db.get_bind(), parsed, override_locks, stats)
+        except Exception as e:
+            logger.exception("asset import failed after partial progress")
+            _finish(db, actor, base, "error", parsed, counts, stats, error=type(e).__name__)
+            raise HTTPException(status_code=500, detail="Nhập dữ liệu bị lỗi giữa chừng; một phần dòng đã được ghi "
+                                                        "(xem audit/asset_imports)")
+        for m in stats["errors"]:
+            mt = _LINE_RE.search(m)
+            result["errors"].append({"line": int(mt.group(1)) if mt else 0, "field": "-", "reason": m})
+        result["errors_total"] = parsed.errors_total + stats["errors_total"]
+        result["applied"] = {k: stats[k] for k in ("created", "updated", "software", "unknown_assets",
+                                                   "locked_conflicts", "ip_only_skipped", "fields_changed",
+                                                   "errors_total", "assets_touched") if k in stats}
         counts["applied"] = result["applied"]
-    _record(db, kind, filename, digest, actor, dry_run, counts)
-    extra = {k: v for k, v in (result.get("applied") or plan).items() if isinstance(v, int) and k != "rows"}
-    audit_event("assets", "asset.import", actor, "ok", kind=kind, filename=filename, sha256=digest,
-                dry_run=int(dry_run), rows=parsed.row_count, errors=parsed.errors_total, **extra)
+        counts["errors_total"] = result["errors_total"]
+        _finish(db, actor, base, "ok", parsed, counts, stats)
+        return result
+    _finish(db, actor, base, "ok", parsed, counts, None)
     return result
 
 
-def _plan_in_thread(bind, parsed: ParsedCsv) -> Dict:
+def _finish(db: Session, actor: str, base: Dict, outcome: str, parsed: ParsedCsv, counts: Dict,
+            stats: Optional[Dict], error: Optional[str] = None) -> None:
+    """Record the run (``asset_imports`` row) and write the audit line, also for a failed apply."""
+    if stats is not None:
+        counts = {**counts, "applied": {k: v for k, v in stats.items() if isinstance(v, int)}}
+    try:
+        _record(db, base["kind"], base["filename"], base["sha256"], actor, bool(base["dry_run"]), counts)
+    except Exception:
+        db.rollback()
+        logger.exception("could not record asset import")
+    extra = {k: v for k, v in (stats or counts).items() if isinstance(v, int) and k not in ("rows", "errors") and k not in base}
+    if stats is not None and stats.get("changes"):
+        shown = [stats["changes"][k] for k in sorted(stats["changes"])[:20]]
+        extra["changes"] = LongValue("; ".join(shown))
+    if error:
+        extra["error"] = error
+    audit_event("assets", "asset.import", actor, outcome, rows=parsed.row_count, errors=parsed.errors_total,
+                **{k: v for k, v in base.items()}, **extra)
+
+
+def _plan_in_thread(bind, parsed: ParsedCsv, override_locks: bool = False) -> Dict:
     with Session(bind=bind) as s:
-        return _plan(s, parsed)
+        return _plan(s, parsed, override_locks)

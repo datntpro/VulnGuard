@@ -267,3 +267,129 @@ def test_hostile_import_exports_without_formulas():
         assert len(rows) > 3
         for row in rows[1:]:
             assert all(not v or v[0] not in "=+-@\t\r" for v in row), row
+
+
+# ── fix round 1: locks, IP-only rows, lock errors, partial failure, races ──
+def _patched_asset(db, c_analyst):
+    r = c_analyst.post("/api/assets", json={"hostname": "app-01", "ip": "10.4.0.4"})
+    aid = r.json()["id"]
+    assert c_analyst.patch(f"/api/assets/{aid}", json={"owner": "human-set", "criticality": "CRITICAL"}).status_code == 200
+    return aid
+
+
+def test_import_respects_user_locks_unless_override(caplog):
+    caplog.set_level(logging.INFO, logger="vulnguard.audit")
+    analyst, _ = client_as("ANALYST")
+    admin, _ = client_as("ADMIN")
+    row = "hostname,ip,criticality,owner,exposure\napp-01,10.4.0.4,LOW,csv-owner,INTERNET\n"
+    with fresh_db() as db, api_on(db):
+        aid = _patched_asset(db, analyst)
+        j = _upload(admin, row).json()                                  # dry run lists the conflicts
+        assert j["locked_conflicts_total"] == 2 and {c["field"] for c in j["locked_conflicts"]} == {"owner", "criticality"}
+        assert all(c["line"] == 2 and c["asset"] == "app-01" for c in j["locked_conflicts"])
+        j = _upload(admin, row, dry_run=False).json()
+        a = db.get(Asset, aid)
+        db.refresh(a)
+        assert (a.owner, a.criticality.value, a.exposure.value) == ("human-set", "CRITICAL", "INTERNET")   # exposure was free
+        assert j["applied"]["locked_conflicts"] == 2 and j["applied"]["fields_changed"] == 1
+        r = admin.post("/api/assets/import", params={"dry_run": "false", "override_locks": "true"},
+                       files={"file": ("a.csv", row.encode(), "text/csv")})
+        db.refresh(a)
+        assert (a.owner, a.criticality.value) == ("csv-owner", "LOW") and r.json()["applied"]["fields_changed"] == 2
+    line = [x.getMessage() for x in caplog.records if x.name == AUDIT and "asset.import" in x.getMessage()][-1]
+    assert "owner human-set->csv-owner" in line and "criticality CRITICAL->LOW" in line and "override_locks='1'" in line
+
+
+def test_ip_only_row_does_not_change_user_fields_of_a_named_host():
+    admin, _ = client_as("ADMIN")
+    row = "hostname,ip,criticality,owner\n,10.0.0.4,CRITICAL,ipowner\n"
+    with fresh_db() as db, api_on(db):
+        _upload(admin, "hostname,ip,owner\nWEB-01.corp.local,10.0.0.4,real-owner\n", dry_run=False)
+        j = _upload(admin, row).json()
+        assert j["ip_only_merges_total"] == 1 and any("chỉ có IP" in w for w in j["warnings"])
+        j = _upload(admin, row, dry_run=False).json()
+        a = db.query(Asset).one()
+        assert a.owner == "real-owner" and a.criticality.value == "MEDIUM" and j["applied"]["ip_only_skipped"] == 1
+
+
+def test_lock_errors_are_retried_then_reported_with_the_csv_line(monkeypatch):
+    from sqlalchemy.exc import OperationalError
+    from scanner.inventory import batching
+    monkeypatch.setattr(batching, "LOCK_BACKOFF", 0)
+    calls = {"n": 0}
+
+    class _Db:
+        def commit(self): pass
+        def rollback(self): pass
+
+    def flaky(rec):
+        calls["n"] += 1
+        if rec == "a" and calls["n"] <= 2:
+            raise OperationalError("x", {}, Exception("database is locked"))
+        if rec == "b":
+            raise OperationalError("x", {}, Exception("database is locked"))
+        return [("ok", None, 1)]
+    stats = {"ok": 0, "errors_total": 0, "errors": []}
+    batching.apply_in_batches(_Db(), ["a", "b"], flaky, stats, set(), "asset", describe=lambda r: f"line {ord(r)}")
+    assert stats["ok"] == 0 or stats["ok"] == 1
+    assert stats["errors_total"] == 1 and "line 98" in stats["errors"][0]       # "b" never gets through
+    assert calls["n"] > 4                                                      # retried, not given up at once
+
+
+def test_apply_errors_count_in_top_level_errors_total_with_line(monkeypatch):
+    from api.routes import asset_import as mod
+    admin, _ = client_as("ADMIN")
+    real = mod.upsert_user_asset
+
+    def boom(db, values, source, override=False):
+        if values.get("hostname") == "bad-2":
+            raise RuntimeError("disk on fire")
+        return real(db, values, source, override)
+    monkeypatch.setattr(mod, "upsert_user_asset", boom)
+    with fresh_db() as db, api_on(db):
+        j = _upload(admin, "hostname\nok-1\nbad-2\nok-3\n", dry_run=False).json()
+        assert j["errors_total"] == 1 and j["errors"][0]["line"] == 3 and db.query(Asset).count() == 2
+
+
+def test_failed_apply_is_recorded_and_audited(monkeypatch, caplog):
+    from api.routes import asset_import as mod
+    caplog.set_level(logging.INFO, logger="vulnguard.audit")
+    admin, _ = client_as("ADMIN")
+    monkeypatch.setattr(mod, "_apply", lambda *a, **k: (_ for _ in ()).throw(RuntimeError("boom")))
+    with fresh_db() as db, api_on(db):
+        r = _upload(admin, "hostname\nx\n", dry_run=False)
+        assert r.status_code == 500 and db.query(AssetImport).filter(AssetImport.dry_run.is_(False)).count() == 1
+    assert any("outcome='error'" in x.getMessage() and "asset.import" in x.getMessage() for x in caplog.records)
+
+
+def test_create_race_returns_409_not_500(monkeypatch):
+    from sqlalchemy.exc import IntegrityError
+    from api.routes import asset_import as mod
+    analyst, _ = client_as("ANALYST")
+    with fresh_db() as db, api_on(db):
+        first = analyst.post("/api/assets", json={"hostname": "race-01"}).json()["id"]
+        real_find, state = mod.find_asset, {"n": 0}
+
+        def find_stale(d, norm):                       # the first lookup misses (the other request is not committed yet)
+            state["n"] += 1
+            return None if state["n"] == 1 else real_find(d, norm)
+
+        def clash(*a, **k):
+            raise IntegrityError("x", {}, Exception("UNIQUE constraint failed: assets.dedup_key"))
+        monkeypatch.setattr(mod, "find_asset", find_stale)
+        monkeypatch.setattr(mod, "upsert_user_asset", clash)
+        r = analyst.post("/api/assets", json={"hostname": "race-01"})
+        assert r.status_code == 409 and r.json()["existing_id"] == first
+
+
+def test_header_and_quote_strictness_and_software_dedupe():
+    with pytest.raises(ImportFileError):
+        parse_csv(b"hostname,hostname\na,b\n", "assets")
+    with pytest.raises(ImportFileError):
+        parse_csv(b'hostname,owner\na,"unterminated\n', "assets")
+    admin, _ = client_as("ADMIN")
+    with fresh_db() as db, api_on(db):
+        _upload(admin, "hostname\nweb-01\n", dry_run=False)
+        raw = "hostname,name,version\nweb-01,curl,8\nweb-01,CURL,8\nweb-01,curl,9\n"
+        j = _upload(admin, raw, kind="software", dry_run=False).json()
+        assert j["applied"]["software"] == 2

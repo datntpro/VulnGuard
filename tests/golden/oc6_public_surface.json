@@ -296,7 +296,7 @@
    "/api/pentest/engagements/{eng_id}/test-accounts": "0f5b5bffe6efd8c3",
    "/api/assets/export.csv": "1ada6695c43fe93d",
    "/api/assets": "6bf8566f03b93c57",
-   "/api/assets/import": "684e5c1b77405c59",
+   "/api/assets/import": "89a9f9904d180f94",
    "/api/assets/summary": "4686890d7b085751",
    "/api/assets/{asset_id}": "c1fc37958767056b",
    "/api/assets/recompute": "284ee5278a14d6ee",
@@ -531,6 +531,6 @@
    "WebScanCreate": "9a67c06565d40357"
   },
   "rest": "ace9f937674a12fa",
-  "whole": "861010e8867dd428"
+  "whole": "48df0ed80653756c"
  }
 }
