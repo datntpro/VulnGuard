@@ -86,6 +86,36 @@ async def _kb_tick():
         logger.debug("[scheduler] KB: %s", res.get("reason"))
 
 
+_last_nvd = None
+
+
+async def _nvd_tick():
+    """Every 6 h (only with an NVD API key in Settings): fetch the CPE answers that are missing or stale, then rematch."""
+    global _last_nvd
+    from datetime import timedelta
+    from api.services import runtime_settings as rt
+    if not rt.nvd_configured():
+        return
+    now = datetime.utcnow()
+    if _last_nvd is not None and (now - _last_nvd) < timedelta(hours=6):
+        return
+    _last_nvd = now
+    from api.database import engine
+    from scanner.assets.service import BULK_LOCK
+    from scanner.inventory import matcher, nvd
+
+    def run():
+        key = rt.nvd_api_key()
+        st = nvd.refresh_cache(engine, key) if key else None
+        if st and st["fetched"]:
+            with BULK_LOCK:
+                matcher.run_matcher(engine, None)
+        return st
+    st = await asyncio.to_thread(run)
+    if st:
+        logger.info("[scheduler] NVD: %s CPE fetched, %s pending", st["fetched"], st["pending"])
+
+
 async def _connector_tick():
     """Start the syncs that are due (interval set, enabled). Each is claimed in the DB before it is queued, so a
     restart, a manual click or a second tick cannot start the same connector twice; syncs then run one at a time."""
@@ -192,6 +222,10 @@ async def _loop():
             await _kb_tick()
         except Exception as e:
             logger.warning(f"[scheduler] KB tick lỗi: {e}")
+        try:
+            await _nvd_tick()
+        except Exception as e:
+            logger.warning("[scheduler] NVD tick lỗi (%s)", type(e).__name__)
         try:
             await _ai_purge_tick()
         except Exception as e:

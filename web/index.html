@@ -1220,6 +1220,30 @@
       <div id="sonar-msg" class="text-sm" style="margin-top:8px;"></div>
     </div>
 
+    <!-- NVD API key (CPE matching) -->
+    <div class="card" id="nvd-card">
+      <div class="flex-between" style="margin-bottom:6px;">
+        <h2 style="margin-bottom:0;">🛰️ NVD API key (khớp CPE)</h2>
+        <span id="nvd-badge" class="text-sm" style="color:var(--text2);"></span>
+      </div>
+      <div class="notice" style="margin-bottom:12px;">
+        Nhập API key NVD của bạn (miễn phí tại nvd.nist.gov) để khớp phần mềm có CPE (thiết bị mạng, firmware, ứng dụng không có PURL) với CVE.
+        Key được <strong>mã hoá</strong>, chỉ ADMIN lưu/xoá được và <strong>không bao giờ hiển thị lại</strong>. Không có key: chỉ khớp theo PURL (CPE vẫn được lưu).
+      </div>
+      <div class="form-group">
+        <label>API key</label>
+        <input id="nvd-key" type="password" autocomplete="new-password" class="text-mono" placeholder="xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx">
+        <div class="field-hint"><span id="nvd-key-hint">Chưa có key nào được lưu.</span>
+          <a href="#" id="nvd-clear-key" style="display:none;margin-left:6px;color:var(--critical);" onclick="clearNvdKey();return false;">Xóa key</a></div>
+      </div>
+      <div class="flex" style="gap:8px;flex-wrap:wrap;">
+        <button class="btn btn-primary" onclick="saveNvdKey()">💾 Lưu</button>
+        <button class="btn btn-ghost" onclick="testNvdKey()">🔌 Kiểm tra</button>
+        <button class="btn btn-ghost" onclick="refreshNvdCache()">↻ Tải dữ liệu CPE</button>
+      </div>
+      <div id="nvd-msg" class="text-sm" style="margin-top:8px;"></div>
+    </div>
+
     <!-- Severity Threshold Info -->
     <div class="card">
       <h2>⚙️ Severity Threshold (Block Approve)</h2>
@@ -3883,11 +3907,53 @@ function renderCompareSection(title, vulns, cls) {
 // ─── SETTINGS ─────────────────────────────────────────────────
 async function loadSettings() {
   if (typeof aiSettingsLoad === 'function') aiSettingsLoad();   // trang AI hợp nhất (web/ai-settings.js)
-  await Promise.all([loadScannerHealth(), loadSonarConfig()]);
+  await Promise.all([loadScannerHealth(), loadSonarConfig(), loadNvdConfig()]);
   document.getElementById('threshold-info').textContent =
     '🔒 Severity threshold: HIGH — Vuln CRITICAL hoặc HIGH còn OPEN sẽ block approve. Chỉnh BLOCK_SEVERITY_THRESHOLD trong .env để thay đổi.';
 }
 
+async function loadNvdConfig() {
+  try {
+    const r = await api('/api/settings/nvd');
+    document.getElementById('nvd-key').value = '';
+    document.getElementById('nvd-key-hint').textContent = r.key_set ? 'Đã lưu một API key (không hiển thị lại) — để trống để giữ nguyên.' : 'Chưa có key nào được lưu.';
+    document.getElementById('nvd-clear-key').style.display = (r.key_set && canAdmin()) ? 'inline' : 'none';
+    document.getElementById('nvd-badge').textContent = r.key_set ? 'đã cấu hình' : 'chưa cấu hình';
+  } catch (e) { /* bỏ qua */ }
+}
+async function saveNvdKey() {
+  const msg = document.getElementById('nvd-msg');
+  const key = document.getElementById('nvd-key').value.trim();
+  if (!key) { msg.style.color = 'var(--sev-med)'; msg.textContent = 'Nhập API key trước.'; return; }
+  msg.style.color = 'var(--text2)'; msg.textContent = 'Đang lưu...';
+  try {
+    await api('/api/settings/nvd', { method: 'PUT', body: { api_key: key } });
+    msg.style.color = 'var(--low)'; msg.textContent = '✅ Đã lưu key; đang tải dữ liệu CPE ở nền';
+    loadNvdConfig();
+  } catch (e) { msg.style.color = 'var(--critical)'; msg.textContent = '❌ ' + e.message; }
+}
+async function clearNvdKey() {
+  if (!confirm('Xóa API key NVD đã lưu? Khớp CPE sẽ dừng.')) return;
+  try { await api('/api/settings/nvd', { method: 'PUT', body: { clear_key: true } }); loadNvdConfig(); }
+  catch (e) { toast('Lỗi: ' + e.message, 'error'); }
+}
+async function testNvdKey() {
+  const msg = document.getElementById('nvd-msg');
+  msg.style.color = 'var(--text2)'; msg.textContent = 'Đang kiểm tra...';
+  try {
+    const r = await api('/api/settings/nvd/test', { method: 'POST' });
+    msg.style.color = r.ok ? 'var(--low)' : 'var(--sev-med)'; msg.textContent = (r.ok ? '✅ ' : '⚠️ ') + r.message;
+  } catch (e) { msg.style.color = 'var(--critical)'; msg.textContent = '❌ ' + e.message; }
+}
+async function refreshNvdCache() {
+  const msg = document.getElementById('nvd-msg');
+  msg.style.color = 'var(--text2)'; msg.textContent = 'Đang tải dữ liệu CPE từ NVD (có giới hạn tốc độ)...';
+  try {
+    const r = await api('/api/settings/nvd/refresh', { method: 'POST' });
+    msg.style.color = r.error ? 'var(--sev-med)' : 'var(--low)';
+    msg.textContent = `Đã tải ${r.fetched} CPE, còn ${r.pending} chưa tải${r.error ? ' — ' + r.error : ''}`;
+  } catch (e) { msg.style.color = 'var(--critical)'; msg.textContent = '❌ ' + e.message; }
+}
 async function loadSonarConfig() {
   try {
     const r = await api('/api/settings/sonarqube');

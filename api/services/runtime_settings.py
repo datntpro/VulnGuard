@@ -145,3 +145,23 @@ def set_smtp(host=None, port=None, username=None, password=None, from_addr=None,
     elif password:
         upd["smtp_pass_enc"] = encrypt_secret(password.strip())
     return save(upd)
+
+
+# ── NVD API key (CPE matching) — encrypted at rest, never returned or logged ──
+def nvd_api_key() -> str:
+    from api.security import decrypt_secret
+    enc = load().get("nvd_api_key_enc")
+    return (decrypt_secret(enc) if enc else None) or ""
+
+
+def nvd_configured() -> bool:
+    return bool(load().get("nvd_api_key_enc"))
+
+
+def set_nvd(key: Optional[str] = None, clear: bool = False) -> Dict[str, Any]:
+    from api.security import encrypt_secret
+    if clear:
+        return save({"nvd_api_key_enc": None})
+    if key:
+        return save({"nvd_api_key_enc": encrypt_secret(key.strip())})
+    return load()

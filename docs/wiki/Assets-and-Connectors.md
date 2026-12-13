@@ -139,3 +139,14 @@ Dữ liệu này cũng có qua [[MCP Server|MCP-Server]].
 - Chạy sau mỗi sync làm đổi danh sách gói, sau khi import CSV phần mềm, và qua `POST /api/assets/rematch` (ADMIN, ghi audit; trả 202 và chạy nền, một lần tại một thời điểm; xem kết quả bằng `GET /api/assets/rematch`). **Inventory có sẵn chỉ được khớp khi danh sách gói của nó đổi, khi KB đổi phiên bản, hoặc khi bạn chạy rematch một lần** sau khi nâng cấp. Khi gói được nâng cấp/gỡ hoặc advisory biến mất, bộ so khớp chỉ đóng báo cáo của **chính nó**; lỗ hổng vẫn mở nếu connector khác còn báo cáo. Không có KB → không đóng gì.
 - CVE lấy từ `aliases` và `upstream` của bản ghi OSV (distro chỉ có `upstream`); một advisory nhiều CVE (DSA, ALSA) cho một finding mỗi CVE. Epoch ghi trong qualifier PURL (`?epoch=1`) được tính khi so sánh phiên bản rpm/deb.
 - Bộ so khớp chỉ **đóng** báo cáo của mình khi đánh giá đầy đủ (không bị cắt ở 2000 khớp, không bị cắt truy vấn KB, không có range không phân tích được) và, với gói còn cài, chỉ khi KB có ecosystem đó (KB build không có Debian không đóng finding Debian). Không xử lý backport/VEX.
+
+- Chạy sau mỗi sync làm đổi danh sách gói, sau khi import CSV phần mềm, và qua `POST /api/assets/rematch` (ADMIN, ghi audit). Khi gói được nâng cấp/gỡ hoặc advisory biến mất, bộ so khớp chỉ đóng báo cáo của **chính nó**; lỗ hổng vẫn mở nếu connector khác còn báo cáo. Không có KB → không đóng gì.
+- Giới hạn đã biết: advisory đa-CVE của distro (vd. một DSA nhiều CVE) chỉ mang CVE đầu tiên trong bảng range; các bản ghi theo từng CVE (`DEBIAN-CVE-…`, `UBUNTU-CVE-…`) không bị ảnh hưởng. Không xử lý backport/VEX.
+
+
+### Khớp CPE với NVD (tuỳ chọn, cần API key của bạn)
+
+- Phần mềm có CPE nêu phiên bản (thiết bị mạng, firmware, ứng dụng không có PURL) chỉ được khớp CPE khi **ADMIN nhập NVD API key** tại *Cài đặt → NVD API key*. Không có key: CPE vẫn được lưu nhưng chỉ khớp theo PURL.
+- Key được **mã hoá khi lưu**, chỉ ghi (không API nào trả lại key, kể cả gợi ý), không xuất hiện trong log/audit/thông báo lỗi và chỉ gửi trong header `apiKey`.
+- Cách chạy: VulnGuard gọi NVD API 2.0 (`cpeName` + `isVulnerable`) cho từng CPE chưa có dữ liệu mới, lưu kết quả vào bảng cache `nvd_cpe_cache` (24 giờ); bộ so khớp chỉ đọc cache nên đồng bộ connector không bao giờ chờ mạng. Giới hạn: tối đa 100 request mỗi lượt, 40 request/30 giây, 1000 CVE/CPE; lỗi mạng/429/key sai → dừng lượt, giữ dữ liệu cũ, không đóng finding nào. Lịch 6 giờ/lần, hoặc bấm "Tải dữ liệu CPE". Kết quả có `match_method = cpe_range`, `confidence = probable` (so khớp phiên bản do NVD thực hiện; điều kiện nền tảng/AND không được kiểm tra). CPE ghi phiên bản `*` không bao giờ được khớp.
+- Gỡ key → các finding CPE tự đóng ở lần khớp kế tiếp.

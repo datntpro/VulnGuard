@@ -11,7 +11,7 @@ import shutil
 import subprocess
 from typing import Dict, Any
 
-from fastapi import APIRouter, File, UploadFile, HTTPException
+from fastapi import APIRouter, File, Request, UploadFile, HTTPException
 from fastapi.responses import FileResponse
 from pydantic import BaseModel
 
@@ -346,6 +346,100 @@ async def test_sonarqube():
                 "has_scanner": bool(shutil.which("sonar-scanner"))}
     except Exception as e:
         raise HTTPException(503, f"Không kết nối được SonarQube tại {url}: {e}")
+
+
+# ── NVD API key (CPE matching). ADMIN-only writes (PUT/POST /api/settings is an ADMIN prefix). The key is write-only:
+# no endpoint returns it, not even a hint; errors and logs carry no key material. ──
+class NvdUpdate(BaseModel):
+    api_key: str | None = None
+    clear_key: bool = False
+
+
+@router.get("/nvd")
+def get_nvd_settings():
+    from api.services import runtime_settings as rt
+    return {"key_set": rt.nvd_configured()}
+
+
+@router.put("/nvd")
+async def update_nvd_settings(body: NvdUpdate, request: Request):
+    from api.services import runtime_settings as rt
+    from api.services.audit_log import audit_event
+    from scanner.inventory.nvd import valid_key
+    from api.routes.assets import _actor
+    if body.clear_key:
+        rt.set_nvd(clear=True)
+        audit_event("settings", "settings.nvd_key", _actor(request), "cleared")
+        return get_nvd_settings()
+    key = (body.api_key or "").strip()
+    if not key:
+        raise HTTPException(422, "Thiếu API key")
+    if not valid_key(key):
+        raise HTTPException(422, "API key NVD không đúng định dạng")
+    rt.set_nvd(key=key)
+    audit_event("settings", "settings.nvd_key", _actor(request), "set")       # never the value
+    asyncio.create_task(_nvd_refresh_bg())                                    # fill the cache in the background
+    return get_nvd_settings()
+
+
+async def _nvd_refresh_bg():
+    from api.database import engine
+    from api.services import runtime_settings as rt
+    from scanner.assets.service import BULK_LOCK
+    from scanner.inventory import matcher, nvd
+
+    def run():
+        key = rt.nvd_api_key()
+        if not key:
+            return None
+        st = nvd.refresh_cache(engine, key)
+        if st["fetched"]:
+            with BULK_LOCK:
+                matcher.run_matcher(engine, None)
+        return st
+    try:
+        await asyncio.to_thread(run)
+    except Exception:
+        import logging
+        logging.getLogger(__name__).warning("NVD cache refresh failed (%s)", "see error class only")
+
+
+@router.post("/nvd/test")
+async def test_nvd_key():
+    """Ask NVD for one well-known CPE with the stored key (bounded: one request)."""
+    from api.services import runtime_settings as rt
+    from scanner.inventory import nvd
+    key = rt.nvd_api_key()
+    if not key:
+        raise HTTPException(409, "Chưa lưu API key")
+
+    def probe():
+        try:
+            nvd.query_cpe(key, "cpe:2.3:a:openssl:openssl:1.0.1f:*:*:*:*:*:*:*", budget=[1])
+            return {"ok": True, "message": "NVD chấp nhận API key"}
+        except nvd.NvdError as e:
+            return {"ok": False, "message": str(e)}
+    return await asyncio.to_thread(probe)
+
+
+@router.post("/nvd/refresh")
+async def refresh_nvd_cache():
+    """Fetch the NVD answers still missing for installed software (bounded per run) and re-run the matcher."""
+    from api.database import engine
+    from api.services import runtime_settings as rt
+    from scanner.assets.service import BULK_LOCK
+    from scanner.inventory import matcher, nvd
+    key = rt.nvd_api_key()
+    if not key:
+        raise HTTPException(409, "Chưa lưu API key")
+
+    def run():
+        st = nvd.refresh_cache(engine, key)
+        if st["fetched"]:
+            with BULK_LOCK:
+                st["matcher"] = matcher.run_matcher(engine, None)
+        return st
+    return await asyncio.to_thread(run)
 
 
 @router.get("/smtp")
