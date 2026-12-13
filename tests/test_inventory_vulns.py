@@ -101,6 +101,68 @@ def test_stale_session_cannot_leave_closed_row_with_open_reporters():
             db2.close()
 
 
+def _interleave(db1, fn):
+    """Run `fn` once, right before db1 executes its compare-and-set UPDATE (i.e. after its read, before its write)."""
+    from sqlalchemy import event
+    eng, fired = db1.get_bind(), []
+
+    def hook(conn, cursor, statement, params, context, executemany):
+        if "rep_version" in statement and statement.lstrip().upper().startswith("UPDATE") and not fired:
+            fired.append(1)
+            fn()
+    event.listen(eng, "before_cursor_execute", hook)
+    return lambda: (event.remove(eng, "before_cursor_execute", hook), fired)[1]
+
+
+def test_commit_between_read_and_write_is_not_lost_upsert():
+    with fresh_db() as db1:
+        a1 = _asset(db1)
+        upsert_vuln(db1, a1, KEV, 9.8, "t", "tenable_io")
+        db1.commit()
+        db2 = db1.session_factory()
+
+        def other():
+            upsert_vuln(db2, db2.query(Asset).one(), KEV, 9.8, "t", "tenable_io", status="CLOSED")
+            db2.commit()
+        done = _interleave(db1, other)
+        try:
+            upsert_vuln(db1, a1, KEV, 9.8, "t", "qualys_vmdr")
+            db1.commit()
+            assert done()                                         # the interleaving really happened
+            db2.expire_all()
+            v = db2.query(AssetVuln).one()
+            assert v.reporters["tenable_io"]["status"] == "CLOSED"   # the other commit survived
+            assert v.reporters["qualys_vmdr"]["status"] == "OPEN" and v.status == "OPEN" and v.closed_at is None
+        finally:
+            db2.close()
+
+
+def test_commit_between_read_and_write_is_not_lost_close_report():
+    with fresh_db() as db1:
+        a1 = _asset(db1)
+        upsert_vuln(db1, a1, KEV, 9.8, "t", "tenable_io")
+        v1 = upsert_vuln(db1, a1, KEV, 9.8, "t", "qualys_vmdr")
+        db1.commit()
+        db2 = db1.session_factory()
+
+        def other():
+            upsert_vuln(db2, db2.query(Asset).one(), KEV, 9.8, "t", "wazuh")
+            upsert_vuln(db2, db2.query(Asset).one(), KEV, 9.8, "t", "tenable_io", status="CLOSED")
+            db2.commit()
+        done = _interleave(db1, other)
+        try:
+            assert close_report(db1, v1, "qualys_vmdr", "gone")
+            db1.commit()
+            assert done()
+            db2.expire_all()
+            v = db2.query(AssetVuln).one()
+            assert {k: x["status"] for k, x in v.reporters.items()} == \
+                {"tenable_io": "CLOSED", "qualys_vmdr": "CLOSED", "wazuh": "OPEN"}
+            assert v.status == "OPEN" and v.closed_at is None
+        finally:
+            db2.close()
+
+
 def test_corrupt_map_without_open_entry_is_rebuilt_from_owner():
     for bad in ({"a": {"status": 5}}, {"a": {"status": "closed"}}, {"a": {}}):
         with fresh_db() as db:

@@ -134,6 +134,7 @@ class AssetVuln(Base):
     # {source: {"status": "OPEN|CLOSED", "last_seen": iso, "external_id": str|None}}; the row is OPEN while any
     # reporter says OPEN. `source` above stays the most recent OPEN reporter (display / back-compat).
     reporters = Column(JSON(none_as_null=True), nullable=True)
+    rep_version = Column(Integer, nullable=True, default=0)   # compare-and-set counter for reporters/status
     created_at = Column(DateTime, server_default=func.now())
 
     asset = relationship("Asset", back_populates="vulns")
