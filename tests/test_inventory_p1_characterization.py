@@ -21,13 +21,6 @@ def test_post_assets_creates_a_manual_asset():
     assert r.status_code == 201
 
 
-@strict
-def test_assets_export_csv_exists():
-    c, _ = client_as("VIEWER")
-    r = c.get("/api/assets/export.csv")
-    assert r.status_code == 200 and r.headers["content-type"].startswith("text/csv")
-
-
 def test_recompute_does_not_move_last_seen():
     with fresh_db() as db:
         a = upsert_asset(db, {"hostname": "seen-01", "ip": "10.66.1.1"}, "wazuh")

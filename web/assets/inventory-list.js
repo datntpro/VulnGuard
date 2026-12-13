@@ -66,6 +66,13 @@
       `<button class="btn btn-ghost btn-sm" ${state.page + 1 >= pages ? 'disabled' : ''} onclick="invGoto(${state.page + 1})">Sau ›</button>`;
   };
 
+  // CSV of the current filters (all matches, not just this page; the server caps it and marks truncation)
+  window.invExportCsv = function () {
+    const p = window.invListParams();
+    p.delete('limit'); p.delete('offset');
+    window.location.href = API + '/api/assets/export.csv?' + p.toString();
+  };
+
   window.invGoto = function (n) { state.page = Math.max(0, n); window.loadAssets(); };
   window.invFilterChanged = function () { state.page = 0; window.loadAssets(); };
   window.invSearchTyped = function () {

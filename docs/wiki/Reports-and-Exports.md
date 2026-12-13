@@ -90,3 +90,13 @@ python3 scripts/setup.py --check      # liệt kê tool + chạy self-test này 
 - **Làm sạch trường văn bản:** mô tả/khắc phục/vị trí (`description`, `remediation`, `matched_at`…) được che secret bằng cùng bộ redactor của pentest và cắt ≤ 8 192 ký tự (vị trí ≤ 600) trước khi dàn trang.
 - **Email báo cáo định kỳ:** file PDF đính kèm do cùng engine Typst dựng; nếu engine không khả dụng, email vẫn được gửi nhưng không có đính kèm (không có renderer dự phòng).
 - Lỗi: `503 pdf_busy` + `Retry-After` khi hết slot dựng; `pdf_compile_error` / `pdf_timeout` / `pdf_worker_killed` / `pdf_input_too_large` là JSON `{code, message}` không kèm đường dẫn; không bao giờ trả HTML hay mở hộp thoại in.
+
+
+## Xuất CSV danh sách tài sản
+
+`GET /api/assets/export.csv` nhận cùng bộ lọc với `GET /api/assets` (`q`, `tag`, `owner`, `asset_type`, `criticality`, `exposure`, `band`, `source`, `min_risk`, `sort`, `order`; `limit`/`offset` bị bỏ qua) và trả CSV UTF-8 có BOM (mở được trong Excel). `include=vulns` ghi mỗi lỗ hổng OPEN của asset thành một dòng.
+
+- Ô văn bản bắt đầu bằng `=`, `+`, `-`, `@`, tab hoặc CR (kể cả sau khoảng trắng, hoặc dạng full-width) được thêm tiền tố `'` để bảng tính không chạy như công thức; ký tự điều khiển bị loại; mọi trường được đặt trong dấu nháy kép; số giữ nguyên là số.
+- Tối đa 100 000 dòng. Vượt quá: header `X-Export-Truncated: 1` và dòng cuối `# truncated`.
+- Mọi vai trò đăng nhập đều xuất được (giống danh sách); mỗi tài khoản chỉ chạy một lần xuất cùng lúc (lần thứ hai → 429); mỗi lần xuất ghi audit `asset.export` (tài khoản, bộ lọc, số dòng, cờ truncated).
+- Tên file cố định `vulnguard-assets-YYYYmmdd-HHMM.csv`, `Cache-Control: no-store`.
