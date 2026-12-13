@@ -167,6 +167,38 @@ def _s(v, n=200):
     return str(v)[:n] if v is not None else None
 
 
+def _ordered_events(eco: str, events: List[Any]) -> List[Dict[str, Any]]:
+    """Events as dicts in version order. OSV promises sorted events but files in the wild are not always; sort with
+    the ecosystem's comparator (stable: `introduced` before `fixed`/`last_affected` of the same version) and keep
+    the file order when any version cannot be compared."""
+    evs = [e for e in events if isinstance(e, dict)]
+    try:
+        from functools import cmp_to_key
+        from scanner.inventory import versions as V
+
+        def ver(e):
+            for k in ("introduced", "fixed", "last_affected", "limit"):
+                if k in e:
+                    return str(e[k]), 0 if k == "introduced" else 1
+            return None, 1
+
+        def cmp(a, b):
+            (va, ka), (vb, kb) = ver(a), ver(b)
+            if va is None or vb is None:
+                raise ValueError
+            if va == vb:
+                return ka - kb
+            if va == "0" or vb == "0":
+                return -1 if va == "0" else 1
+            c = V.compare(eco, va, vb)
+            if c is None:
+                raise ValueError
+            return c
+        return sorted(evs, key=cmp_to_key(cmp))
+    except Exception:                               # unknown ecosystem / unparseable / packaging not installed (CI)
+        return evs
+
+
 def parse_osv_ranges(rec: Dict[str, Any]) -> List[Dict[str, Any]]:
     """Pure: 1 OSV record → affected_range rows (KB v2). One row per interval of an ECOSYSTEM/SEMVER range
     (events read in order: `introduced` opens, `fixed` / `last_affected` closes; a trailing open interval has no
@@ -190,14 +222,10 @@ def parse_osv_ranges(rec: Dict[str, Any]) -> List[Dict[str, Any]]:
             if rtype not in ("ECOSYSTEM", "SEMVER"):
                 continue
             cur = None
-            for ev in (rng.get("events") or [])[:MAX_EVENTS_PER_RANGE]:
-                if not isinstance(ev, dict):
-                    continue
+            for ev in _ordered_events(eco, (rng.get("events") or [])[:MAX_EVENTS_PER_RANGE]):
                 if "introduced" in ev:
-                    if cur is not None and n < MAX_RANGES_PER_AFFECTED:      # previous interval never closed
-                        rows.append({**base, "range_type": rtype, "introduced": cur, "fixed": None,
-                                     "last_affected": None, "versions_json": None}); n += 1
-                    cur = _s(ev["introduced"]) or "0"
+                    if cur is None:                 # a second `introduced` while one is open is a no-op (OSV)
+                        cur = _s(ev["introduced"]) or "0"
                 elif ("fixed" in ev or "last_affected" in ev) and n < MAX_RANGES_PER_AFFECTED:
                     rows.append({**base, "range_type": rtype, "introduced": cur or "0",
                                  "fixed": _s(ev.get("fixed")), "last_affected": _s(ev.get("last_affected")),

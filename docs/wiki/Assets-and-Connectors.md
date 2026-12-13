@@ -130,3 +130,11 @@ Band: `CRITICAL` ≥ 80, `HIGH` ≥ 60, `MEDIUM` ≥ 35, `LOW` > 0, còn lại `
 - `GET /api/intel/status`: trạng thái feed. `POST /api/intel/refresh` (**ADMIN**): tải lại cả hai. Không có lịch tự refresh.
 
 Dữ liệu này cũng có qua [[MCP Server|MCP-Server]].
+
+
+## Khớp phần mềm → CVE (offline)
+
+- Với mỗi gói có ecosystem (kèm release distro), tên chuẩn hoá và phiên bản, bộ so khớp đối chiếu các **khoảng bị ảnh hưởng** trong KB đã ký bằng bộ so sánh phiên bản của chính ecosystem đó (dpkg, rpm, apk, PEP 440, semver, Maven, RubyGems, NuGet). Kết quả là lỗ hổng của asset với nguồn `vg_match`, `match_method` (`purl_range` | `advisory_fixed`), `confidence` (`exact` | `probable`) và `evidence` (gói, phiên bản đã cài, phiên bản sửa). Drawer hiện nhãn "khớp chính xác" / "cần xác minh".
+- KB v2 → `exact`. KB v1 (chỉ có `advisory`) → `probable`, chỉ cho ecosystem không có release (PyPI, npm, …). Gói không có phiên bản/ecosystem chỉ được đếm là "possible", không ghi gì. Phiên bản không phân tích được → bỏ qua (không đoán). Gói nhị phân Debian/Ubuntu/Alpine được tra theo *source package* trước. Tối đa 2000 khớp/asset.
+- Chạy sau mỗi sync làm đổi danh sách gói, sau khi import CSV phần mềm, và qua `POST /api/assets/rematch` (ADMIN, ghi audit). Khi gói được nâng cấp/gỡ hoặc advisory biến mất, bộ so khớp chỉ đóng báo cáo của **chính nó**; lỗ hổng vẫn mở nếu connector khác còn báo cáo. Không có KB → không đóng gì.
+- Giới hạn đã biết: advisory đa-CVE của distro (vd. một DSA nhiều CVE) chỉ mang CVE đầu tiên trong bảng range; các bản ghi theo từng CVE (`DEBIAN-CVE-…`, `UBUNTU-CVE-…`) không bị ảnh hưởng. Không xử lý backport/VEX.

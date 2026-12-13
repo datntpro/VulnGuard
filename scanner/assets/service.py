@@ -397,14 +397,15 @@ def _clean_sw(v, n: int) -> Optional[str]:
     return t[:n] or None
 
 
-def replace_software(db: Session, asset: Asset, items: List[Dict], source: str):
+def replace_software(db: Session, asset: Asset, items: List[Dict], source: str) -> bool:
     """Replace the software rows of `asset` that came from `source`. Names/versions are cleaned of control and
     bidi characters and capped; the list is capped at MAX_SOFTWARE_PER_ASSET (extra rows are dropped, logged).
     Each row gets a canonical PURL, OSV ecosystem and normalised package name when derivable; a CPE is stored
     only when it parses (wildcard vendor/product rejected)."""
     from scanner.inventory import cpe as cpe_mod, purl as purl_mod
-    db.query(AssetSoftware).filter(AssetSoftware.asset_id == asset.id,
-                                   AssetSoftware.source == source).delete()
+    q = db.query(AssetSoftware).filter(AssetSoftware.asset_id == asset.id, AssetSoftware.source == source)
+    before = sorted((r.name, r.version or "", r.purl or "", r.cpe or "") for r in q.all())
+    q.delete()
     if len(items) > MAX_SOFTWARE_PER_ASSET:
         logger.warning("software list of %s capped at %s of %s rows", asset.id, MAX_SOFTWARE_PER_ASSET, len(items))
     for it in items[:MAX_SOFTWARE_PER_ASSET]:
@@ -425,6 +426,10 @@ def replace_software(db: Session, asset: Asset, items: List[Dict], source: str):
                              vendor=_clean_sw(it.get("vendor"), 200), cpe=cpe_mod.parse(it.get("cpe")),
                              purl=purl_s, ecosystem=eco, pkg_name=pkg, source_name=src_name, source=source))
     db.flush()
+    after = sorted((r.name, r.version or "", r.purl or "", r.cpe or "")
+                   for r in db.query(AssetSoftware).filter(AssetSoftware.asset_id == asset.id,
+                                                           AssetSoftware.source == source).all())
+    return before != after                              # True when the package list actually changed
 
 
 def upsert_alert(db: Session, asset: Asset, norm: Dict, source: str):
@@ -447,6 +452,7 @@ def upsert_alert(db: Session, asset: Asset, norm: Dict, source: str):
 
 
 _VENDOR_ID_RE = re.compile(r"(QID|TENABLE|OPENVAS)-[A-Za-z0-9.\-]{1,40}", re.ASCII)
+_GHSA_RE = re.compile(r"ghsa(-[2-9cfghjmpqrvwx]{4}){3}", re.ASCII)
 _SEVERITIES = {"critical": "critical", "high": "high", "medium": "medium", "moderate": "medium",
                "low": "low", "info": "info", "informational": "info", "untriaged": "info"}
 NOT_REPORTED = "closed:not_reported"       # alert the vendor stopped reporting (reconcile)
@@ -454,12 +460,14 @@ _CLOSED_ALERT = ("closed", "resolved", "fixed", "dismissed", "false_positive", N
 
 
 def valid_vuln_id(vuln_id) -> Optional[str]:
-    """Canonical id: an uppercase CVE, or a vendor id (QID-/TENABLE-/OPENVAS-). None when invalid."""
+    """Canonical id: an uppercase CVE, a GHSA id, or a vendor id (QID-/TENABLE-/OPENVAS-). None when invalid."""
     v = str(vuln_id or "").strip()
     if not v or len(v) > 50:
         return None
     if CVE_RE.fullmatch(v.upper()):
         return v.upper()
+    if _GHSA_RE.fullmatch(v.lower()):
+        return "GHSA" + v[4:].lower()                      # advisory ids without a CVE (matcher findings)
     return v if _VENDOR_ID_RE.fullmatch(v) else None
 
 

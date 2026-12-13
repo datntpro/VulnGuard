@@ -177,3 +177,21 @@ def test_download_cap_is_configurable(monkeypatch):
     from scanner.knowledge import updater
     monkeypatch.setattr(settings, "kb_max_download_mb", 7)
     assert updater._max_download() == 7 << 20
+
+
+def test_consecutive_introduced_is_not_an_open_ended_range():
+    rec = {"id": "X", "affected": [{"package": {"ecosystem": "PyPI", "name": "a"},
+                                    "ranges": [{"type": "ECOSYSTEM", "events": [
+                                        {"introduced": "1.0"}, {"introduced": "1.5"}, {"fixed": "2.0"}]}]}]}
+    assert _ivals(kb_build.parse_osv_ranges(rec)) == [("ECOSYSTEM", "1.0", "2.0", None)]
+
+
+def test_unsorted_events_are_sorted_with_the_ecosystem_comparator():
+    rec = {"id": "X", "affected": [{"package": {"ecosystem": "npm", "name": "a"},
+                                    "ranges": [{"type": "SEMVER", "events": [
+                                        {"fixed": "2.0.0"}, {"introduced": "1.0.0"}, {"introduced": "3.0.0"},
+                                        {"fixed": "3.1.0"}]}]}]}
+    assert _ivals(kb_build.parse_osv_ranges(rec)) == [("SEMVER", "1.0.0", "2.0.0", None), ("SEMVER", "3.0.0", "3.1.0", None)]
+    unknown = {"id": "Y", "affected": [{"package": {"ecosystem": "Hex", "name": "a"},
+                                        "ranges": [{"type": "ECOSYSTEM", "events": [{"introduced": "1"}, {"fixed": "2"}]}]}]}
+    assert _ivals(kb_build.parse_osv_ranges(unknown)) == [("ECOSYSTEM", "1", "2", None)]     # file order kept

@@ -192,12 +192,22 @@ def _apply(bind, parsed: ParsedCsv, override_locks: bool, stats: Dict) -> Dict:
                        for r in rows):
                     rows.append(values)                      # identical (name, version) rows are one package
 
+            changed: List[str] = []
+
             def _do_sw(asset_id):
                 a = db.get(Asset, asset_id)
-                replace_software(db, a, by_asset[asset_id], SOURCE_CSV)
+                if replace_software(db, a, by_asset[asset_id], SOURCE_CSV):
+                    changed.append(asset_id)
                 return [("software", asset_id, len(by_asset[asset_id]))]
             apply_in_batches(db, list(by_asset), _do_sw, stats, touched, "software", BATCH_SIZE,
                              describe=lambda aid: f"line {first_line[aid]}")
+            if changed:
+                from scanner.inventory.matcher import run_matcher
+                try:
+                    m = run_matcher(bind, changed)
+                    stats["sw_matched"], stats["sw_closed"] = m["matched"], m["closed"]
+                except Exception:
+                    logger.exception("software matcher after CSV import failed")
     stats["assets_touched"] = len(touched)
     return stats
 

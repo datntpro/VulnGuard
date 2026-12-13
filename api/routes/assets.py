@@ -101,6 +101,7 @@ def _asset_out(a: Asset, detail: bool = False) -> dict:
                        "reported_again": bool(v.reported_again), "cve": v.cve, "title": v.title, "cvss_score": v.cvss_score, "epss": v.epss,
                        "kev": v.kev, "risk_score": v.risk_score, "severity": v.severity,
                        "source": v.source, "status": v.status, "external_id": v.external_id,
+                       "match_method": v.match_method, "confidence": v.confidence, "evidence": v.evidence,
                        "first_seen": v.first_seen, "last_seen": v.last_seen,
                        "reporters": _reporter_list(v)}
                       for v in sorted(a.vulns, key=lambda x: (x.status != "OPEN", -(x.risk_score or 0)))]
@@ -203,6 +204,19 @@ def delete_asset(asset_id: str, request: Request, db: Session = Depends(get_db),
     db.commit()
     audit_event("assets", "asset.delete", _actor(request), "ok", **info)
     return None
+
+
+@router.post("/rematch")
+async def rematch(request: Request, db: Session = Depends(get_db), _admin=Depends(require_admin)):
+    """Re-run the software matcher over every asset with software (ADMIN). Runs in a worker thread."""
+    import asyncio
+    from scanner.inventory.matcher import run_matcher
+    bind = db.get_bind()
+    db.rollback()
+    res = await asyncio.to_thread(run_matcher, bind, None)
+    audit_event("assets", "asset.rematch", _actor(request), "ok", assets=res["assets"], matched=res["matched"],
+                closed=res["closed"], kb=str(res["kb"]))
+    return res
 
 
 @router.post("/recompute")
