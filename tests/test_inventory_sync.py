@@ -101,12 +101,24 @@ def test_legacy_tenable_workbench_records_are_skipped(monkeypatch):
         assert cfg.last_sync_stats["skipped_no_key"] == len(legacy)
 
 
+def _poison_on(monkeypatch, bad_prefix):
+    """upsert_asset that, for hostnames starting with bad_prefix, flushes a UNIQUE violation (real IntegrityError)."""
+    real = service.upsert_asset
+
+    def wrapper(db, norm, source):
+        if (norm.get("hostname") or "").startswith(bad_prefix):
+            db.add(Asset(dedup_key="host:dup"))
+            db.add(Asset(dedup_key="host:dup"))
+            db.flush()
+        return real(db, norm, source)
+    monkeypatch.setattr(sync, "upsert_asset", wrapper)
+
+
 def test_one_bad_record_does_not_poison_the_batch(monkeypatch):
-    """Two assets forced onto the same dedup key: the second hits UNIQUE, the others still commit."""
-    monkeypatch.setattr(service, "_find_existing", lambda *a, **k: None)
-    monkeypatch.setattr(service, "compute_dedup_key", lambda m, h, i: "host:" + (h or "x"))
+    """A record that violates a UNIQUE constraint is counted; the others in the same batch still commit."""
+    _poison_on(monkeypatch, "bad")
     with fresh_db() as db:
-        fake = FakeConnector(assets=[NormAsset(hostname="a"), NormAsset(hostname="a"), NormAsset(hostname="b")])
+        fake = FakeConnector(assets=[NormAsset(hostname="a"), NormAsset(hostname="bad"), NormAsset(hostname="b")])
         cfg = run_sync_with(db, "FORTINAC", fake, monkeypatch)
         assert sorted(a.dedup_key for a in db.query(Asset).all()) == ["host:a", "host:b"]
         assert cfg.last_sync_status == "ok"
@@ -115,12 +127,11 @@ def test_one_bad_record_does_not_poison_the_batch(monkeypatch):
 
 
 def test_error_list_is_capped(monkeypatch):
-    monkeypatch.setattr(service, "_find_existing", lambda *a, **k: None)
-    monkeypatch.setattr(service, "compute_dedup_key", lambda m, h, i: "host:same")
+    _poison_on(monkeypatch, "bad")
     with fresh_db() as db:
-        fake = FakeConnector(assets=[NormAsset(hostname=f"n{i}") for i in range(60)])
+        fake = FakeConnector(assets=[NormAsset(hostname=f"bad{i}") for i in range(60)])
         stats = run_async(_run(db, fake, monkeypatch))
-        assert stats["errors_total"] == 59 and len(stats["errors"]) == 20
+        assert stats["errors_total"] == 60 and len(stats["errors"]) == 20
 
 
 async def _run(db, fake, monkeypatch):
