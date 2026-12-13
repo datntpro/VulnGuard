@@ -10,7 +10,7 @@ from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field, StringConstraints, field_validator
 from sqlalchemy import func, update
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import IntegrityError, OperationalError
 from sqlalchemy.orm import Session
 
 from api.asset_models import Asset, AssetImport, AssetSoftware, AssetType, Criticality, Exposure
@@ -384,6 +384,11 @@ def _apply_sbom(bind, asset_id: str, sbom) -> int:
             AssetSoftware.asset_id == asset_id, AssetSoftware.source == sbom.source).scalar() or 0
 
 
+def _is_lock_error(e: Exception) -> bool:
+    m = str(e).lower()
+    return "database is locked" in m or "lock timeout" in m or "deadlock" in m or "could not obtain lock" in m
+
+
 def _cap_message(n: int) -> str:
     return (f"Asset đã có {n} SBOM khác nhau (tối đa {MAX_SBOMS_PER_ASSET}); "
             "xoá bớt bằng DELETE /api/assets/{id}/software?source=sbom:...")
@@ -437,6 +442,13 @@ async def _import_sbom(request: Request, db: Session, asset_id: Optional[str], d
             _sbom_reject(actor, base, 404, "Asset không tồn tại")
         except SbomCapReached as e:
             _sbom_reject(actor, base, 409, _cap_message(e.n))
+        except OperationalError as e:
+            if not _is_lock_error(e):
+                logger.exception("SBOM import failed")
+                _record_sbom(db, base, actor, counts)
+                audit_event("assets", "asset.import", actor, "error", error=type(e).__name__, **base)
+                raise HTTPException(status_code=500, detail="Nhập SBOM bị lỗi")
+            _sbom_reject(actor, base, 409, "Asset đang được nhập SBOM khác; thử lại sau ít giây")
         except Exception as e:
             logger.exception("SBOM import failed")
             _record_sbom(db, base, actor, counts)

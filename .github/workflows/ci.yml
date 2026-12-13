@@ -19,7 +19,7 @@ jobs:
     # a real PostgreSQL for the migration test (VG_TEST_PG_URL); locally the test skips without the variable
     services:
       postgres:
-        image: postgres:16-alpine
+        image: postgres:16-alpine@sha256:38fc304aa5b136f221507ef048367b45c83eb46f171b72bb944de128966a79d6
         env:
           POSTGRES_USER: vgtest
           POSTGRES_PASSWORD: vgtest
