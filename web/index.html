@@ -6659,21 +6659,26 @@ async function deleteAsset(id) {
     loadAssets();
   } catch (e) { toast('Lỗi: ' + e.message, 'error'); }
 }
+let _recomputePollId = 0;       // a newer poll or leaving the Assets page ends the running loop
 async function recomputeAssets() {
+  const pollId = ++_recomputePollId;
+  const stale = () => pollId !== _recomputePollId || !document.getElementById('page-assets')?.classList.contains('active');
   try {
     const r = await api('/api/assets/recompute', { method: 'POST' });
     toast(r.started ? 'Đang tính lại điểm rủi ro…' : 'Đang có một lần tính lại chạy — chờ kết quả…', 'info');
     for (let i = 0; i < 600; i++) {
       await new Promise(res => setTimeout(res, 1000));
+      if (stale()) return;
       const st = await api('/api/assets/recompute');
+      if (stale()) return;
       if (st.running) continue;
       if (st.error) { toast('Lỗi tính lại điểm: ' + st.error, 'error'); return; }
       toast(`Đã tính lại điểm cho ${st.result?.recomputed ?? 0} tài sản`, 'success');
       loadAssets();
       return;
     }
-    toast('Việc tính lại vẫn đang chạy; tải lại trang sau ít phút', 'warn');
-  } catch (e) { toast('Lỗi: ' + e.message, 'error'); }
+    if (!stale()) toast('Việc tính lại vẫn đang chạy; tải lại trang sau ít phút', 'warn');
+  } catch (e) { if (!stale()) toast('Lỗi: ' + e.message, 'error'); }
 }
 async function loadIntelStatus() {
   const chip = document.getElementById('intel-chip');
