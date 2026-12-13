@@ -1,1 +1,1 @@
-"""Inventory helpers shared by connector sync and the import routes."""
+"""Inventory helpers shared by connectors, importers and the matcher (software identity: PURL, CPE)."""

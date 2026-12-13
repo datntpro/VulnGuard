@@ -90,8 +90,10 @@ def _asset_out(a: Asset, detail: bool = False) -> dict:
     }
     if detail:
         d["risk_factors"] = a.risk_factors or {}
-        d["software"] = [{"name": s.name, "version": s.version, "vendor": s.vendor, "source": s.source}
-                         for s in a.software]
+        d["software_count"] = len(a.software)
+        d["software"] = [{"name": s.name, "version": s.version, "vendor": s.vendor, "source": s.source,
+                          "purl": s.purl, "ecosystem": s.ecosystem, "cpe": s.cpe}
+                         for s in a.software[:500]]
         d["overdue_count"] = sum(1 for v in a.vulns if R.is_overdue(v))
         d["vulns"] = [{"id": v.id, "assignee": v.assignee, "due_at": v.due_at,
                        "workflow_status": v.workflow_status or "NEW", "workflow_reason": v.workflow_reason,

@@ -28,7 +28,8 @@ logger = logging.getLogger(__name__)
 def _norm_asset_dict(na: NormAsset) -> Dict:
     d = asdict(na)
     d["software"] = [{"name": s["name"], "version": s.get("version"), "vendor": s.get("vendor"),
-                      "cpe": s.get("cpe")} for s in d.get("software", [])]
+                      "cpe": s.get("cpe"), "purl": s.get("purl"), "source_name": s.get("source_name")}
+                     for s in d.get("software", [])]
     return d
 
 
@@ -128,8 +129,8 @@ def _apply_phase_db(db: Session, cfg_id: str, source: str, assets: List[NormAsse
             return [("skipped_no_key", None, 1)]
         a = upsert_asset(db, d, source)
         if na.software:
-            replace_software(db, a, [{"name": s.name, "version": s.version, "vendor": s.vendor,
-                                      "cpe": s.cpe} for s in na.software], source)
+            replace_software(db, a, [{"name": s.name, "version": s.version, "vendor": s.vendor, "cpe": s.cpe,
+                                      "purl": s.purl, "source_name": s.source_name} for s in na.software], source)
         return [("assets", a.id, 1), ("software", None, len(na.software))]
 
     _apply_in_batches(db, assets, _do_asset, stats, touched, "asset")

@@ -110,6 +110,10 @@ class AssetSoftware(Base):
     vendor = Column(String(200), nullable=True)
     source = Column(String(50), nullable=True)
     cpe = Column(String(300), nullable=True)
+    purl = Column(String(500), nullable=True)            # canonical Package URL, when derivable
+    ecosystem = Column(String(40), nullable=True)        # OSV ecosystem incl. release, e.g. "Debian:12", "PyPI"
+    pkg_name = Column(String(300), nullable=True)        # normalised name used for knowledge-base lookup
+    source_name = Column(String(300), nullable=True)     # deb/rpm source package
     created_at = Column(DateTime, server_default=func.now())
 
     asset = relationship("Asset", back_populates="software")

@@ -19,6 +19,9 @@ class NormSoftware:
     version: Optional[str] = None
     vendor: Optional[str] = None
     cpe: Optional[str] = None
+    purl: Optional[str] = None                 # canonical Package URL when the source gives one (or can be built)
+    arch: Optional[str] = None
+    source_name: Optional[str] = None          # deb/rpm source package
 
 
 @dataclass
