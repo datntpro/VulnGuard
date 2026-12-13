@@ -10,6 +10,14 @@ on:
   schedule:
     - cron: "17 14 * * *"   # 14:17 UTC — sau khi EPSS publish (~13:30 UTC) để lấy bản mới nhất
   workflow_dispatch:        # chạy tay khi cần
+    inputs:
+      ecosystems:
+        description: >-
+          OSV ecosystems (comma separated). Default = the 8 language ecosystems of the scheduled build. Add the
+          distro ecosystems (Debian,Ubuntu,Alpine,Rocky Linux,AlmaLinux) here for the owner's dry run; record size,
+          time and row counts, then change the scheduled default in this file.
+        required: false
+        default: ""
 
 permissions: {}
 
@@ -31,6 +39,9 @@ jobs:
           python -m pip install -q --only-binary :all: --require-hashes -r .github/kb-build-requirements.txt
 
       - name: Build KB from OSV
+        env:
+          # scheduled build = language ecosystems only; distros only through the workflow_dispatch input
+          KB_ECOSYSTEMS: ${{ github.event.inputs.ecosystems || 'PyPI,npm,Go,Maven,RubyGems,crates.io,Packagist,NuGet' }}
         run: |
           python -m scanner.knowledge.build kb.sqlite
 
@@ -40,6 +51,33 @@ jobs:
           set -euo pipefail
           VERSION=$(python -c "import json;from scanner.knowledge.store import get_meta;print(get_meta('kb.sqlite').get('version'))")
           gzip -k -9 kb.sqlite
+          # size guard: a release asset must not silently balloon (distro ecosystems are large)
+          GZ_BYTES=$(stat -c %s kb.sqlite.gz)
+          SQLITE_BYTES=$(stat -c %s kb.sqlite)
+          MAX_GZ_BYTES=$(( ${KB_MAX_GZ_MB:-400} * 1048576 ))
+          # clients refuse to gunzip more than kb_max_uncompressed_mb (default 1800): keep the build below it
+          MAX_SQLITE_BYTES=$(( ${KB_MAX_SQLITE_MB:-1700} * 1048576 ))
+          SIZE_MB=$(( GZ_BYTES / 1048576 ))
+          MAX_MB="${KB_MAX_GZ_MB:-400}"
+          python - <<'PY' | tee -a "$GITHUB_STEP_SUMMARY"
+          import json, sqlite3
+          c = sqlite3.connect("kb.sqlite")
+          meta = {k: json.loads(v) for k, v in c.execute("SELECT key, value FROM meta")}
+          print("### KB build")
+          print(f"schema_version `{meta.get('schema_version')}`, advisories `{c.execute('SELECT COUNT(*) FROM advisory').fetchone()[0]}`, ranges `{meta.get('range_total')}`")
+          print("\n| ecosystem | rows |\n|---|---|")
+          bad = []
+          for k, v in (meta.get("ecosystems") or {}).items():
+              print(f"| {k} | {v} |")
+              if not k.startswith("_") and (not isinstance(v, int) or v <= 0):
+                  bad.append(k)
+          if bad:
+              print(f"::error::ecosystem(s) failed or empty: {', '.join(bad)}")
+              raise SystemExit(1)
+          PY
+          echo "kb.sqlite.gz: ${GZ_BYTES} bytes (limit ${MAX_GZ_BYTES}); kb.sqlite: ${SQLITE_BYTES} bytes (limit ${MAX_SQLITE_BYTES})" | tee -a "$GITHUB_STEP_SUMMARY"
+          if [ "$GZ_BYTES" -gt "$MAX_GZ_BYTES" ]; then echo "::error::kb.sqlite.gz is ${GZ_BYTES} bytes, over KB_MAX_GZ_MB=${KB_MAX_GZ_MB:-400}"; exit 1; fi
+          if [ "$SQLITE_BYTES" -gt "$MAX_SQLITE_BYTES" ]; then echo "::error::kb.sqlite is ${SQLITE_BYTES} bytes, over KB_MAX_SQLITE_MB=${KB_MAX_SQLITE_MB:-1700}"; exit 1; fi
           SHA=$(sha256sum kb.sqlite.gz | cut -d' ' -f1)
           COUNT=$(python -c "from scanner.knowledge.store import get_meta;print(get_meta('kb.sqlite').get('advisory_count',0))")
           URL="https://github.com/${GITHUB_REPOSITORY}/releases/download/kb-latest/kb.sqlite.gz"

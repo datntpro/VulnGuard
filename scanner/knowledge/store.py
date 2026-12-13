@@ -24,6 +24,14 @@ CREATE TABLE IF NOT EXISTS advisory (
 CREATE INDEX IF NOT EXISTS ix_adv_cve ON advisory(cve);
 CREATE INDEX IF NOT EXISTS ix_adv_pkg ON advisory(ecosystem, package);
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT);
+-- KB v2: một dòng / khoảng bị ảnh hưởng (introduced <= v < fixed, hoặc <= last_affected) theo
+-- (ecosystem ĐẦY ĐỦ gồm release, vd "Debian:12") + package; range_type VERSIONS = danh sách phiên bản liệt kê.
+CREATE TABLE IF NOT EXISTS affected_range (
+  adv_id TEXT, cve TEXT, ecosystem TEXT, package TEXT, range_type TEXT,
+  introduced TEXT, fixed TEXT, last_affected TEXT, versions_json TEXT, source_package TEXT
+);
+CREATE INDEX IF NOT EXISTS ix_range_pkg ON affected_range(ecosystem, package);
+CREATE INDEX IF NOT EXISTS ix_range_cve ON affected_range(cve);
 -- EPSS (FIRST): xác suất bị khai thác theo CVE, keyed riêng vì EPSS theo CVE
 -- chứ không theo package. Join khi enrich.
 CREATE TABLE IF NOT EXISTS epss (
@@ -80,8 +88,12 @@ def get_meta(path: Optional[str] = None) -> Dict[str, Any]:
                 nk = c.execute("SELECT COUNT(*) FROM kev").fetchone()[0]
             except sqlite3.OperationalError:
                 nk = 0
+            try:
+                nr = c.execute("SELECT COUNT(*) FROM affected_range").fetchone()[0]
+            except sqlite3.OperationalError:
+                nr = 0                                   # KB v1
         out = {r["key"]: json.loads(r["value"]) for r in rows}
-        out.update({"available": True, "advisory_count": n, "epss_count": ne, "kev_count": nk})
+        out.update({"available": True, "advisory_count": n, "epss_count": ne, "kev_count": nk, "range_count": nr})
         return out
     except Exception:
         return {"available": False}
@@ -96,6 +108,39 @@ def bulk_insert(path: str, rows: List[Dict[str, Any]]) -> int:
             [[r.get(k) for k in cols] for r in rows])
         c.commit()
     return len(rows)
+
+
+_RANGE_COLS = ["adv_id", "cve", "ecosystem", "package", "range_type", "introduced", "fixed", "last_affected",
+               "versions_json", "source_package"]
+
+
+def bulk_insert_ranges(path: str, rows: List[Dict[str, Any]]) -> int:
+    with closing(_connect(path)) as c:
+        c.executemany(
+            f"INSERT INTO affected_range({','.join(_RANGE_COLS)}) VALUES({','.join('?' * len(_RANGE_COLS))})",
+            [[r.get(k) for k in _RANGE_COLS] for r in rows])
+        c.commit()
+    return len(rows)
+
+
+MAX_RANGES_PER_LOOKUP = 5000
+
+
+def lookup_ranges(ecosystem: str, package: str, path: Optional[str] = None) -> List[Dict[str, Any]]:
+    """Affected ranges of one package in one ecosystem (full name with release, e.g. "Debian:12"; exact match).
+    Returns [] when the KB is missing or is a v1 KB without the table, so callers degrade to `advisory`."""
+    path = path or kb_path()
+    if not ecosystem or not package or not os.path.exists(path):
+        return []
+    from scanner.inventory.names import canonical_ecosystem
+    ecosystem = canonical_ecosystem(ecosystem)
+    try:
+        with closing(_connect(path)) as c:
+            rows = c.execute("SELECT * FROM affected_range WHERE ecosystem=? AND package=? LIMIT ?",
+                             (ecosystem, package, MAX_RANGES_PER_LOOKUP)).fetchall()
+    except sqlite3.OperationalError:
+        return []
+    return [dict(r) for r in rows]
 
 
 def set_epss(path: str, rows: List[Dict[str, Any]]) -> int:
