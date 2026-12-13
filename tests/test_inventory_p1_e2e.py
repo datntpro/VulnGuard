@@ -274,10 +274,25 @@ def _boot(db_path: Path):
     env = {**os.environ, "DATABASE_URL": f"sqlite:///{db_path}", "AUTH_ENABLED": "true", "APP_ENV": "development",
            "AI_CONFIG_FILE": str(db_path.parent / "ai.json"), "VULNGUARD_SETUP_TOKEN": "t", "PYTHONPATH": str(ROOT),
            "VULNGUARD_SCHEDULER": "0"}
-    r = subprocess.run([sys.executable, "-c", "import api.main"], cwd=str(ROOT), env=env, capture_output=True,
+    log_file = db_path.parent / "boot_errors.txt"
+    # the logging records are captured by a handler attached before the import (not read back from stderr, whose
+    # format and destination are the application's business)
+    code = (
+        "import logging, sys\n"
+        "class H(logging.Handler):\n"
+        "    def emit(self, rec):\n"
+        "        with open(sys.argv[1], 'a', encoding='utf-8') as f:\n"
+        "            f.write(rec.getMessage().replace('\\n', ' ') + '\\n')\n"
+        "h = H(level=logging.ERROR)\n"
+        "logging.getLogger().addHandler(h)\n"
+        "logging.getLogger('api.pentest_migrations').addHandler(h)\n"
+        "import api.main\n")
+    r = subprocess.run([sys.executable, "-c", code, str(log_file)], cwd=str(ROOT), env=env, capture_output=True,
                        text=True, timeout=300)
     assert r.returncode == 0, r.stderr[-2000:]
-    assert "FAILED" not in r.stderr, [l for l in r.stderr.splitlines() if "FAILED" in l][:5]   # the runner logs and carries on
+    errors = log_file.read_text(encoding="utf-8").splitlines() if log_file.exists() else []
+    failed = [l for l in errors if "FAILED" in l]
+    assert not failed, failed[:5]            # the runner logs and carries on, so a failed migration shows only here
 
 
 def _snap(db_path: Path):
@@ -335,7 +350,7 @@ def test_p0_database_migrates_to_head_and_second_boot_changes_nothing(tmp_path):
 
 
 @pytest.mark.skipif(not os.environ.get("VG_TEST_PG_URL"),
-                    reason="needs a PostgreSQL server (VG_TEST_PG_URL); the CI job has no Postgres service")
+                    reason="needs a PostgreSQL server (VG_TEST_PG_URL); CI provides one, a local run skips it")
 def test_migrations_run_twice_on_postgres():
     """Head schema + migrations twice on PostgreSQL, in a private schema that is dropped afterwards. (It checks that
     the DDL is valid and idempotent there; the upgrade from a P0 shape is covered on SQLite above.)"""
@@ -347,10 +362,13 @@ def test_migrations_run_twice_on_postgres():
     from api.database import Base
     schema = "vg_t_" + uuid.uuid4().hex[:12]
     root = create_engine(os.environ["VG_TEST_PG_URL"])
-    with root.begin() as c:
-        c.execute(text(f'CREATE SCHEMA "{schema}"'))
-    eng = create_engine(os.environ["VG_TEST_PG_URL"], connect_args={"options": f"-csearch_path={schema}"})
+    eng = None
+    created = False
     try:
+        with root.begin() as c:
+            c.execute(text(f'CREATE SCHEMA "{schema}"'))
+        created = True
+        eng = create_engine(os.environ["VG_TEST_PG_URL"], connect_args={"options": f"-csearch_path={schema}"})
         Base.metadata.create_all(bind=eng)
         pm.run(eng)
         with eng.connect() as c:
@@ -359,7 +377,11 @@ def test_migrations_run_twice_on_postgres():
         with eng.connect() as c:
             assert c.execute(text("SELECT COUNT(*) FROM pentest_schema_migrations")).scalar() == n1
     finally:
-        eng.dispose()
-        with root.begin() as c:
-            c.execute(text(f'DROP SCHEMA "{schema}" CASCADE'))
-        root.dispose()
+        if eng is not None:
+            eng.dispose()
+        try:
+            if created:
+                with root.begin() as c:
+                    c.execute(text(f'DROP SCHEMA "{schema}" CASCADE'))
+        finally:
+            root.dispose()

@@ -12,6 +12,7 @@ Dữ liệu:
              Indexer — nếu endpoint 404 thì bỏ qua, không làm hỏng sync)
 base_url ví dụ: https://wazuh-manager:55000
 """
+import contextlib
 import logging
 import re
 import time
@@ -130,6 +131,30 @@ class WazuhConnector(BaseConnector):
         self._saw_404 = False
         self._token: Optional[str] = None
         self._token_exp = 0.0
+        self._client: Optional[httpx.AsyncClient] = None
+
+    @contextlib.asynccontextmanager
+    async def _session(self):
+        """One HTTP client for a whole sync (connection reuse), closed on exit even when a call raised. Nested use
+        shares the outer client; outside of it every request falls back to a one-off client."""
+        if self._client is not None:
+            yield self._client
+            return
+        client = httpx.AsyncClient(timeout=30, trust_env=False, verify=self._verify())  # nosec B501
+        self._client = client
+        try:
+            yield client
+        finally:
+            self._client = None
+            await client.aclose()
+
+    @contextlib.asynccontextmanager
+    async def _http(self):
+        if self._client is not None:
+            yield self._client
+        else:
+            async with httpx.AsyncClient(timeout=30, trust_env=False, verify=self._verify()) as c:  # nosec B501
+                yield c
 
     def _verify(self) -> bool:
         return str(self.config.get("verify_tls", "")).lower() in ("1", "true", "yes")
@@ -141,8 +166,8 @@ class WazuhConnector(BaseConnector):
         if not user or not pw:
             raise ConnectorError("Thiếu username/password Wazuh")
         url = f"{self.base_url}/security/user/authenticate?raw=true"
-        async with httpx.AsyncClient(timeout=20, trust_env=False, verify=self._verify()) as c:  # nosec B501
-            r = await c.post(url, auth=(user, pw))
+        async with self._http() as c:
+            r = await c.post(url, auth=(user, pw), timeout=20)
             r.raise_for_status()
             self._token = r.text.strip()
         self._token_exp = time.time() + 800          # token Wazuh mặc định ~900s
@@ -150,7 +175,7 @@ class WazuhConnector(BaseConnector):
 
     async def _get(self, path: str) -> List[Dict]:
         token = await self._get_token()
-        async with httpx.AsyncClient(timeout=30, trust_env=False, verify=self._verify()) as c:  # nosec B501
+        async with self._http() as c:
             r = await c.get(self.base_url + path, headers={"Authorization": f"Bearer {token}"})
             if r.status_code == 404:
                 self._saw_404 = True       # callers that must tell "no data" from "no such endpoint" check this
@@ -161,13 +186,18 @@ class WazuhConnector(BaseConnector):
 
     async def test_connection(self) -> Dict[str, Any]:
         try:
-            await self._get_token()
-            agents = await self._get("/agents?limit=1")
+            async with self._session():
+                await self._get_token()
+                agents = await self._get("/agents?limit=1")
             return {"ok": True, "message": f"Kết nối Wazuh OK ({len(agents)}+ agent)", "detail": ""}
         except Exception as e:
             return {"ok": False, "message": describe_error(e)[:300], "detail": ""}
 
     async def fetch_assets(self) -> List[NormAsset]:
+        async with self._session():
+            return await self._fetch_assets()
+
+    async def _fetch_assets(self) -> List[NormAsset]:
         limit = int(self.config.get("max_agents", 2000) or 2000)
         agents = await self._get(f"/agents?limit={min(limit, 100000)}&select=id,name,ip,os,status,group")
         out = []
@@ -230,6 +260,10 @@ class WazuhConnector(BaseConnector):
         return out[:cap], True
 
     async def fetch_vulns(self) -> List[NormVuln]:
+        async with self._session():
+            return await self._fetch_vulns()
+
+    async def _fetch_vulns(self) -> List[NormVuln]:
         """CVE theo từng agent (Wazuh 4.x). Bản mới (Indexer) sẽ trả rỗng — không lỗi."""
         out: List[NormVuln] = []
         self.vuln_scope = None

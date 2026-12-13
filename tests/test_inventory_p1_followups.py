@@ -246,6 +246,7 @@ def test_a_queued_sync_renews_its_lease_while_it_waits(monkeypatch):
         tok = sync.claim_sync(db, cid, NOW)                          # claimed long ago; the run is then queued
         monkeypatch.setattr(routes, "SessionLocal", db.session_factory)
         seen = []
+        floor = datetime.utcnow() - timedelta(minutes=5)     # the claim was made at the fixed, older NOW; a heartbeat renews it to the real now
 
         async def go():
             sem = routes._sync_semaphore()
@@ -254,7 +255,7 @@ def test_a_queued_sync_renews_its_lease_while_it_waits(monkeypatch):
             for _ in range(500):                                     # poll (max 10 s) until a heartbeat has landed
                 await asyncio.sleep(0.02)
                 started = _row(db, cid).sync_started_at
-                if started is not None and started > datetime(2026, 12, 1):
+                if started is not None and started > floor:
                     break
             seen.append(_row(db, cid).sync_started_at)
             t.cancel()
@@ -264,4 +265,4 @@ def test_a_queued_sync_renews_its_lease_while_it_waits(monkeypatch):
                 pass
             sem.release()
         run_async(go())
-        assert seen[0] is not None and seen[0] > datetime(2026, 12, 1)       # renewed although it never started
+        assert seen[0] is not None and seen[0] > floor       # renewed although it never started
