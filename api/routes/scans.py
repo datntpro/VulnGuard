@@ -17,6 +17,7 @@ from api.database import get_db, SessionLocal
 from api.models import Project, Scan, Vulnerability, ScanStatus, Severity, ACTIVE_VULN_STATUS_VALUES
 from api.schemas import ScanCreate, ScanOut, VulnOut
 from api.config import settings
+from api.services.csv_safe import cell
 from scanner.cloud_ai import sanitize_error, redact_text_basic
 
 router = APIRouter(prefix="/api/projects", tags=["scans"])
@@ -974,7 +975,7 @@ def _export_csv(scan: Scan, vulns: list, filename_base: str) -> StreamingRespons
     ])
     sorted_vulns = sorted(vulns, key=lambda v: SEVERITY_ORDER.get(v.severity.value, 99))
     for v in sorted_vulns:
-        writer.writerow([
+        writer.writerow([cell(c) for c in [
             v.severity.value, v.status.value, v.scan_type.value, v.tool,
             v.title, v.cve or v.rule_id or "", v.cwe or "", v.cvss_score or "",
             v.file_path or "", v.line_start or "",
@@ -985,7 +986,7 @@ def _export_csv(scan: Scan, vulns: list, filename_base: str) -> StreamingRespons
             v.waiver.approver_name if v.waiver else "",
             v.waiver.reason if v.waiver else "",
             v.fingerprint or "",
-        ])
+        ]])
     content = output.getvalue()
     return StreamingResponse(
         io.BytesIO(content.encode("utf-8-sig")),
