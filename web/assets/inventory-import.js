@@ -98,12 +98,15 @@
     kind.addEventListener('change', () => {
       const sbom = kind.value === 'cyclonedx';
       assetRow.style.display = sbom ? '' : 'none';
+      overrideRow.style.display = sbom ? 'none' : 'flex';
       file.setAttribute('accept', sbom ? '.json,application/json' : '.csv,text/csv');
       tpl.style.display = sbom ? 'none' : '';
       tpl.setAttribute('href', '/static/assets/templates/' + (kind.value === 'software' ? 'software' : 'assets') + '-template.csv');
     });
     let applyBtn;
     const override = el('input', { type: 'checkbox', id: 'ai-override' });
+    const overrideRow = el('label', { style: 'display:flex;gap:8px;align-items:center;cursor:pointer;' }, override,
+      el('span', { text: 'Ghi đè các trường do người dùng đặt (override_locks)' }));
     const resetApply = () => { if (applyBtn) applyBtn.disabled = true; };
     file.addEventListener('change', resetApply);
     kind.addEventListener('change', resetApply);
@@ -148,7 +151,9 @@
       const lines = [`Component: ${r.components}/${r.components_seen} · không có purl: ${r.without_purl} · purl lỗi: ${r.purl_invalid} · bị loại: ${r.rejected_total}`,
         'Hệ sinh thái: ' + (Object.entries(r.by_ecosystem || {}).map(([k, v]) => k + '=' + v).join(', ') || '—'),
         'Loại: ' + (Object.entries(r.by_type || {}).map(([k, v]) => k + '=' + v).join(', ') || '—') + (r.distro ? ' · distro: ' + r.distro : ''),
-        'Nguồn: ' + r.source];
+        'Nguồn: ' + r.source + (r.replaces_rows ? ` (thay ${r.replaces_rows} dòng của lần nhập trước)` : '') +
+          (r.other_sboms ? ` · asset có ${r.other_sboms} SBOM khác` : '')];
+      if (r.truncated) lines.push(`⚠ ${r.truncated} component vượt giới hạn mỗi asset sẽ không được lưu`);
       if (r.applied) lines.push('Đã ghi: ' + r.applied.software + ' phần mềm');
       lines.forEach(t => out.appendChild(el('div', { text: t })));
       if ((r.rejected || []).length) {
@@ -164,7 +169,7 @@
     dialog('asset-import-modal', 'Nhập dữ liệu', [
       el('div', { class: 'field-hint', text: 'Chỉ ADMIN. Giá trị được lưu nguyên dạng văn bản; công thức không bao giờ được thực thi và được vô hiệu hoá khi xuất CSV. Độ quan trọng/phơi bày/chủ sở hữu/tag trong file được coi là do người dùng đặt (connector không ghi đè).' }),
       field('Loại dữ liệu', kind), assetRow, field('File', file),
-      el('label', { style: 'display:flex;gap:8px;align-items:center;cursor:pointer;' }, override, el('span', { text: 'Ghi đè các trường do người dùng đặt (override_locks)' })), el('div', {}, tpl), out,
+      overrideRow, el('div', {}, tpl), out,
     ], [
       el('button', { class: 'btn btn-ghost', text: 'Đóng', onclick: () => document.getElementById('asset-import-modal').remove() }),
       el('button', { class: 'btn btn-ghost', text: 'Xem trước', onclick: () => run(true) }),

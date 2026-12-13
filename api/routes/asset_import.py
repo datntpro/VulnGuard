@@ -9,17 +9,18 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field, StringConstraints, field_validator
+from sqlalchemy import func
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from api.asset_models import Asset, AssetImport, AssetType, Criticality, Exposure
+from api.asset_models import Asset, AssetImport, AssetSoftware, AssetType, Criticality, Exposure
 from api.config import settings
 from api.database import get_db
 from api.routes.assets import _Owner, _Tag, _actor, _asset_out, _no_control_chars
 from api.routes.auth import require_admin
 from api.services.audit_log import LongValue, audit_event
 from scanner.assets.service import (
-    MAX_HOSTNAME_LEN, SOURCE_CSV, SOURCE_MANUAL, TAGS_MAX, classify_user_fields, find_asset, has_identity, norm_ip,
+    MAX_HOSTNAME_LEN, MAX_SOFTWARE_PER_ASSET, SOURCE_CSV, SOURCE_MANUAL, TAGS_MAX, classify_user_fields, find_asset, has_identity, norm_ip,
     norm_mac, recompute_asset_risk, replace_software, upsert_user_asset,
 )
 from scanner.inventory import importers
@@ -316,36 +317,66 @@ def _plan_in_thread(bind, parsed: ParsedCsv, override_locks: bool = False) -> Di
 
 
 # ── CycloneDX SBOM ───────────────────────────────────────────────────────────
+MAX_SBOMS_PER_ASSET = 10          # distinct ``sbom:`` sources per asset (the same SBOM re-imported replaces itself)
+
+
+def _sbom_sources(db: Session, asset_id: str) -> Dict[str, int]:
+    rows = (db.query(AssetSoftware.source, func.count(AssetSoftware.id))
+            .filter(AssetSoftware.asset_id == asset_id, AssetSoftware.source.like("sbom:%"))
+            .group_by(AssetSoftware.source).all())
+    return {src: n for src, n in rows}
+
+
 def _apply_sbom(bind, asset_id: str, sbom) -> int:
+    """Replace the rows of this SBOM's source; returns the number of rows really stored."""
     with Session(bind=bind) as s:
         a = s.get(Asset, asset_id)
         if a is None:
             raise LookupError("asset")
         replace_software(s, a, sbom.components, sbom.source)
         s.commit()
-        return len(sbom.components)
+        return s.query(func.count(AssetSoftware.id)).filter(
+            AssetSoftware.asset_id == asset_id, AssetSoftware.source == sbom.source).scalar() or 0
+
+
+def _sbom_reject(actor: str, base: Dict, status: int, detail: str, outcome: str = "rejected"):
+    audit_event("assets", "asset.import", actor, outcome, reason=detail[:100], status=status, **base)
+    raise HTTPException(status_code=status, detail=detail)
 
 
 async def _import_sbom(request: Request, db: Session, asset_id: Optional[str], dry_run: bool):
-    if not asset_id:
-        raise HTTPException(status_code=422, detail="Cần asset_id cho kind=cyclonedx")
-    if db.get(Asset, asset_id) is None:
-        raise HTTPException(status_code=404, detail="Asset không tồn tại")
-    raw, filename = await _read_upload(request, settings.sbom_max_bytes)
     actor = _actor(request)
+    base = dict(kind="cyclonedx", filename="-", sha256="-", dry_run=int(dry_run), asset_id=asset_id or "-")
+    if not asset_id:
+        _sbom_reject(actor, base, 422, "Cần asset_id cho kind=cyclonedx")
+    if db.get(Asset, asset_id) is None:
+        _sbom_reject(actor, base, 404, "Asset không tồn tại")
+    try:
+        raw, filename = await _read_upload(request, settings.sbom_max_bytes)
+    except HTTPException as e:
+        _sbom_reject(actor, base, e.status_code, str(e.detail))
     digest = hashlib.sha256(raw).hexdigest()
-    base = dict(kind="cyclonedx", filename=filename, sha256=digest, dry_run=int(dry_run), asset_id=asset_id)
+    base.update(filename=filename, sha256=digest)
     try:
         sbom = await run_in_threadpool(parse_cyclonedx, raw, settings.sbom_max_bytes)
     except SbomError as e:
-        audit_event("assets", "asset.import", actor, "rejected", reason=str(e)[:100], **base)
-        raise HTTPException(status_code=e.status, detail=str(e))
+        _sbom_reject(actor, base, e.status, str(e))
+    others = {k: v for k, v in _sbom_sources(db, asset_id).items() if k != sbom.source}
+    if len(others) >= MAX_SBOMS_PER_ASSET:
+        _sbom_reject(actor, base, 409, f"Asset đã có {len(others)} SBOM khác nhau (tối đa {MAX_SBOMS_PER_ASSET}); "
+                                       "xoá bớt bằng DELETE /api/assets/{id}/software?source=sbom:...")
+    existing = _sbom_sources(db, asset_id).get(sbom.source, 0)
+    storable = min(len(sbom.components), MAX_SOFTWARE_PER_ASSET)
     result = {"kind": "cyclonedx", "dry_run": dry_run, "asset_id": asset_id, "source": sbom.source,
+              "replaces_rows": existing, "other_sboms": len(others),
               "spec_version": sbom.spec_version, "distro": sbom.distro, "components_seen": sbom.total_seen,
-              "components": len(sbom.components), "by_type": sbom.by_type, "by_ecosystem": sbom.by_ecosystem,
+              "components": len(sbom.components), "truncated": len(sbom.components) - storable,
+              "by_type": sbom.by_type, "by_ecosystem": sbom.by_ecosystem,
               "without_purl": sbom.without_purl, "purl_invalid": sbom.purl_invalid,
               "skipped_types": sbom.skipped_types, "rejected_total": sbom.rejected_total,
               "rejected": sbom.rejected}
+    if result["truncated"]:
+        result["warning"] = f"Chỉ lưu {MAX_SOFTWARE_PER_ASSET} component đầu tiên cho mỗi asset"
     counts = {k: v for k, v in result.items() if isinstance(v, int) and not isinstance(v, bool)}
     counts["asset_id"] = asset_id
     outcome = "ok"
@@ -353,17 +384,16 @@ async def _import_sbom(request: Request, db: Session, asset_id: Optional[str], d
         try:
             result["applied"] = {"software": await run_in_threadpool(_apply_sbom, db.get_bind(), asset_id, sbom)}
         except LookupError:
-            raise HTTPException(status_code=404, detail="Asset không tồn tại")
+            _sbom_reject(actor, base, 404, "Asset không tồn tại")
         except Exception as e:
             logger.exception("SBOM import failed")
-            outcome = "error"
             _record_sbom(db, base, actor, counts)
-            audit_event("assets", "asset.import", actor, outcome, error=type(e).__name__, **base)
+            audit_event("assets", "asset.import", actor, "error", error=type(e).__name__, **base)
             raise HTTPException(status_code=500, detail="Nhập SBOM bị lỗi")
         counts["applied"] = result["applied"]
     _record_sbom(db, base, actor, counts)
     audit_event("assets", "asset.import", actor, outcome, components=len(sbom.components), rejected=sbom.rejected_total,
-                source=sbom.source, **base)
+                source=sbom.source, truncated=result["truncated"], **base)
     return result
 
 
@@ -373,3 +403,18 @@ def _record_sbom(db: Session, base: Dict, actor: str, counts: Dict) -> None:
     except Exception:
         db.rollback()
         logger.exception("could not record SBOM import")
+
+
+@router.delete("/{asset_id}/software")
+def delete_sbom_software(asset_id: str, request: Request,
+                         source: str = Query(..., min_length=6, max_length=50, pattern=r"^sbom:[A-Za-z0-9._\-]+$"),
+                         db: Session = Depends(get_db), _admin=Depends(require_admin)):
+    """ADMIN: remove the software rows of one imported SBOM (``source=sbom:...``) from an asset. Only ``sbom:`` sources
+    can be removed here; connector and CSV software is untouched."""
+    a = db.get(Asset, asset_id)
+    if a is None:
+        raise HTTPException(status_code=404, detail="Asset không tồn tại")
+    n = db.query(AssetSoftware).filter(AssetSoftware.asset_id == asset_id, AssetSoftware.source == source).delete()
+    db.commit()
+    audit_event("assets", "asset.software.delete", _actor(request), "ok", asset_id=asset_id, source=source, rows=n)
+    return {"deleted": n, "source": source}

@@ -16,6 +16,7 @@ ADMIN_ONLY_CALLS = [
     ("DELETE", "/api/assets/x"),
     ("POST", "/api/assets/recompute"),
     ("POST", "/api/assets/import"),
+    ("DELETE", "/api/assets/x/software?source=sbom:abc"),
 ]
 
 

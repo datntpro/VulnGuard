@@ -19,13 +19,15 @@ from scanner.inventory import cpe as cpe_mod, purl as purl_mod
 MAX_DEPTH = 64                 # JSON nesting
 MAX_COMPONENT_DEPTH = 16       # components[].components[]...
 MAX_COMPONENTS = 50_000
+MAX_CONTAINERS = 1_000_000     # "[" and "{" characters: bounds the Python objects json.loads would build
+MAX_MEMBERS = 2_000_000        # ":" characters (object members)
+MAX_ITEMS = 4_000_000          # "," characters (array items / separators)
 MAX_NAME, MAX_VERSION, MAX_VENDOR = 300, 100, 200
 MAX_REJECTED_LISTED = 100
 SPEC_VERSIONS = {"1.4", "1.5", "1.6"}
 COMPONENT_TYPES = {"library", "framework", "application", "operating-system", "container", "firmware"}
 _CTRL = re.compile(r"[\x00-\x1f\x7f-\x9f\u200e\u200f\u202a-\u202e\u2066-\u2069]")
 _TOKEN = re.compile(r'"[^"\\]*(?:\\.[^"\\]*)*"|[\[\]{}]|"')       # string | bracket | lone quote (= unterminated)
-_SERIAL_OK = re.compile(r"[^A-Za-z0-9\-]")
 
 
 class SbomError(ValueError):
@@ -51,6 +53,12 @@ class Sbom:
 
 
 def _check_depth(text: str) -> None:
+    # character counts run at C speed and are upper bounds (they also count characters inside strings): a document
+    # that would make json.loads build millions of objects is refused before any object exists
+    if text.count("{") + text.count("[") > MAX_CONTAINERS:
+        raise SbomError("JSON có quá nhiều object/mảng")
+    if text.count(":") > MAX_MEMBERS or text.count(",") > MAX_ITEMS:
+        raise SbomError("JSON có quá nhiều phần tử")
     depth = 0
     for m in _TOKEN.finditer(text):
         t = m.group()
@@ -90,14 +98,42 @@ def _clean(v: Any, limit: int) -> Optional[str]:
     return s[:limit] or None
 
 
-def _distro_from_os(md_component: Any) -> Optional[str]:
-    if not isinstance(md_component, dict) or md_component.get("type") != "operating-system":
+def _distro_from_os(comp: Any) -> Optional[str]:
+    """``debian-12`` style distro id from an operating-system component (name + version, or the syft
+    ``syft:distro:id`` / ``syft:distro:versionID`` properties)."""
+    if not isinstance(comp, dict) or comp.get("type") != "operating-system":
         return None
-    name, ver = _clean(md_component.get("name"), 60), _clean(md_component.get("version"), 40)
-    if not name or not ver:
+    cands = []
+    name, ver = _clean(comp.get("name"), 60), _clean(comp.get("version"), 40)
+    if name and ver:
+        cands.append((name, ver))
+    props = comp.get("properties")
+    if isinstance(props, list):
+        kv = {p.get("name"): p.get("value") for p in props[:200] if isinstance(p, dict)}
+        did, dver = _clean(kv.get("syft:distro:id"), 60), _clean(kv.get("syft:distro:versionID"), 40)
+        if did and dver:
+            cands.append((did, dver))
+    for n, v in cands:
+        cand = f"{n.lower().replace(' ', '')}-{v}"
+        if purl_mod._distro_ecosystem(cand):
+            return cand
+    return None
+
+
+def _identity(md_component: Any) -> Optional[str]:
+    """Stable identity of what the SBOM describes (its main component), so that re-running the generator replaces
+    the earlier import: type + name, without version, tag or digest (an updated image or app replaces the old one)."""
+    if not isinstance(md_component, dict):
         return None
-    cand = f"{name.lower().replace(' ', '')}-{ver}"
-    return cand if purl_mod._distro_ecosystem(cand) else None
+    name = _clean(md_component.get("name"), 200)
+    if not name:
+        return None
+    name = name.split("@", 1)[0].lower()
+    last = name.rsplit("/", 1)[-1]
+    if ":" in last:
+        name = name[: len(name) - len(last)] + last.split(":", 1)[0]
+    ctype = _clean(md_component.get("type"), 30) or "-"
+    return hashlib.sha256(f"{ctype}|{name}".encode()).hexdigest()[:12]
 
 
 def _with_distro(p: PackageURL, distro: Optional[str]) -> PackageURL:
@@ -143,14 +179,17 @@ def parse_cyclonedx(raw: bytes, max_bytes: int) -> Sbom:
     if not isinstance(comps, list):
         raise SbomError("components phải là danh sách")
 
-    serial = doc.get("serialNumber")
-    ident = None
-    if isinstance(serial, str):
-        ident = _SERIAL_OK.sub("", serial.replace("urn:uuid:", ""))[:16] or None
-    ident = ident or hashlib.sha256(raw).hexdigest()[:12]
-    res = Sbom(source=f"sbom:{ident}", spec_version=spec)
     md = doc.get("metadata")
-    res.distro = _distro_from_os(md.get("component") if isinstance(md, dict) else None)
+    main = md.get("component") if isinstance(md, dict) else None
+    # generators (syft, cdxgen) put a fresh random serialNumber in every run, so the serial cannot identify the SBOM:
+    # the main component does; without one every unnamed SBOM of an asset shares the label "main" and replaces the last
+    res = Sbom(source=f"sbom:{_identity(main) or 'main'}", spec_version=spec)
+    res.distro = _distro_from_os(main)
+    if res.distro is None:                       # syft/cdxgen list the OS as a top-level component of the SBOM
+        for c in comps[:5000]:
+            res.distro = _distro_from_os(c)
+            if res.distro:
+                break
 
     seen_keys = set()
     stack: List[Tuple[list, int]] = [(comps, 1)]

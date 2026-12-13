@@ -1,0 +1,109 @@
+{
+ "bomFormat": "CycloneDX",
+ "specVersion": "1.5",
+ "serialNumber": "urn:uuid:9d8c7b6a-5f4e-4d3c-b2a1-0e9f8a7b6c5d",
+ "version": 1,
+ "metadata": {
+  "timestamp": "2026-12-01T10:05:00Z",
+  "tools": [
+   {
+    "vendor": "cyclonedx",
+    "name": "cdxgen",
+    "version": "11.0.0"
+   }
+  ],
+  "authors": [
+   {
+    "name": "OWASP Foundation"
+   }
+  ],
+  "component": {
+   "group": "",
+   "name": "demo-app",
+   "version": "1.0.0",
+   "type": "application",
+   "bom-ref": "pkg:npm/demo-app@1.0.0",
+   "purl": "pkg:npm/demo-app@1.0.0"
+  }
+ },
+ "components": [
+  {
+   "group": "",
+   "name": "lodash",
+   "version": "4.17.20",
+   "scope": "required",
+   "hashes": [
+    {
+     "alg": "SHA-512",
+     "content": "abc123"
+    }
+   ],
+   "licenses": [
+    {
+     "license": {
+      "id": "MIT"
+     }
+    }
+   ],
+   "purl": "pkg:npm/lodash@4.17.20",
+   "type": "library",
+   "bom-ref": "pkg:npm/lodash@4.17.20",
+   "evidence": {
+    "identity": {
+     "field": "purl",
+     "confidence": 1,
+     "methods": [
+      {
+       "technique": "manifest-analysis",
+       "confidence": 1,
+       "value": "package-lock.json"
+      }
+     ]
+    }
+   },
+   "properties": [
+    {
+     "name": "SrcFile",
+     "value": "package-lock.json"
+    },
+    {
+     "name": "ResolvedUrl",
+     "value": "https://registry.npmjs.org/lodash/-/lodash-4.17.20.tgz"
+    }
+   ]
+  },
+  {
+   "group": "@angular",
+   "name": "core",
+   "version": "16.0.0",
+   "scope": "required",
+   "purl": "pkg:npm/%40angular/core@16.0.0",
+   "type": "framework",
+   "bom-ref": "pkg:npm/%40angular/core@16.0.0",
+   "properties": []
+  },
+  {
+   "group": "",
+   "name": "requests",
+   "version": "2.31.0",
+   "scope": "required",
+   "purl": "pkg:pypi/requests@2.31.0",
+   "type": "library",
+   "bom-ref": "pkg:pypi/requests@2.31.0"
+  }
+ ],
+ "services": [],
+ "dependencies": [
+  {
+   "ref": "pkg:npm/demo-app@1.0.0",
+   "dependsOn": [
+    "pkg:npm/lodash@4.17.20",
+    "pkg:npm/%40angular/core@16.0.0"
+   ]
+  },
+  {
+   "ref": "pkg:npm/lodash@4.17.20",
+   "dependsOn": []
+  }
+ ]
+}
