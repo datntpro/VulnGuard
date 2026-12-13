@@ -1,0 +1,29 @@
+{
+ "bomFormat": "CycloneDX",
+ "specVersion": "1.5",
+ "version": 1,
+ "components": [
+  {
+   "type": "application",
+   "name": "outer",
+   "version": "1",
+   "purl": "pkg:npm/outer@1",
+   "components": [
+    {
+     "type": "library",
+     "name": "inner",
+     "version": "2",
+     "purl": "pkg:npm/inner@2",
+     "components": [
+      {
+       "type": "library",
+       "name": "innermost",
+       "version": "3",
+       "purl": "pkg:npm/innermost@3"
+      }
+     ]
+    }
+   ]
+  }
+ ]
+}
