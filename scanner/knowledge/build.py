@@ -16,13 +16,21 @@ from typing import Any, Dict, List
 from urllib.parse import quote
 
 OSV_BASE = "https://osv-vulnerabilities.storage.googleapis.com"
-DEFAULT_ECOSYSTEMS = ["PyPI", "npm", "Go", "Maven", "RubyGems", "crates.io", "Packagist", "NuGet",
-                      "Debian", "Ubuntu", "Alpine", "Rocky Linux", "AlmaLinux"]
+DEFAULT_ECOSYSTEMS = ["PyPI", "npm", "Go", "Maven", "RubyGems", "crates.io", "Packagist", "NuGet"]
+# Distribution ecosystems (D3). Not part of the scheduled build until the owner's dry run has recorded their size,
+# build time and row counts: enable them with KB_ECOSYSTEMS / the workflow_dispatch input.
+DISTRO_ECOSYSTEMS = ["Debian", "Ubuntu", "Alpine", "Rocky Linux", "AlmaLinux"]
 KB_SCHEMA_VERSION = 2
 MAX_ENTRY_BYTES = 20 << 20          # one OSV record larger than this is skipped (zip bomb / junk)
 MAX_RANGES_PER_AFFECTED = 500
 MAX_EVENTS_PER_RANGE = 2000
 MAX_VERSIONS_PER_AFFECTED = 2000
+
+
+def failed_ecosystems(per: Dict[str, Any]) -> List[str]:
+    """Ecosystems of a build result that failed to download/parse or came back empty. Keys starting with `_` are
+    side sources (epss/kev) and are not ecosystems."""
+    return [k for k, v in per.items() if not k.startswith("_") and (not isinstance(v, int) or v <= 0)]
 
 
 def selected_ecosystems() -> List[str]:
@@ -172,7 +180,8 @@ def parse_osv_ranges(rec: Dict[str, Any]) -> List[Dict[str, Any]]:
         eco, name = _s(pkg.get("ecosystem"), 80), _s(pkg.get("name"), 300)
         if not eco or not name:
             continue
-        from scanner.inventory.names import normalize_name
+        from scanner.inventory.names import canonical_ecosystem, normalize_name
+        eco = canonical_ecosystem(eco)
         name = normalize_name(eco, name)
         base = {"adv_id": adv, "cve": cve, "ecosystem": eco, "package": name, "source_package": None}
         n = 0
@@ -271,4 +280,9 @@ def build(dest_path: str, ecosystems: List[str] = None, _fetch=None) -> Dict[str
 if __name__ == "__main__":
     import sys
     dest = sys.argv[1] if len(sys.argv) > 1 else "kb.sqlite"
-    print(json.dumps(build(dest), ensure_ascii=False, indent=2))
+    result = build(dest)
+    print(json.dumps(result, ensure_ascii=False, indent=2))
+    bad = failed_ecosystems(result["ecosystems"])
+    if bad:                      # never publish a KB that silently lacks an ecosystem
+        print(f"ERROR: ecosystem(s) failed or empty: {', '.join(bad)}", file=sys.stderr)
+        sys.exit(2)

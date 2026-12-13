@@ -110,7 +110,8 @@ def test_v1_kb_has_no_ranges_and_lookup_degrades(tmp_path):
 
 def test_selected_ecosystems_env(monkeypatch):
     monkeypatch.delenv("KB_ECOSYSTEMS", raising=False)
-    assert "Debian" in kb_build.selected_ecosystems() and "Rocky Linux" in kb_build.selected_ecosystems()
+    default = kb_build.selected_ecosystems()
+    assert "PyPI" in default and not set(kb_build.DISTRO_ECOSYSTEMS) & set(default)   # distros: not scheduled yet
     monkeypatch.setenv("KB_ECOSYSTEMS", " PyPI , Alpine ,,")
     assert kb_build.selected_ecosystems() == ["PyPI", "Alpine"]
 
@@ -126,6 +127,49 @@ def test_pypi_names_are_normalised_in_ranges():
     rec = {"id": "P", "affected": [{"package": {"ecosystem": "PyPI", "name": "Foo_Bar.baz"},
                                     "ranges": [{"type": "ECOSYSTEM", "events": [{"fixed": "1"}]}]}]}
     assert kb_build.parse_osv_ranges(rec)[0]["package"] == "foo-bar-baz"
+
+
+UBUNTU = load_fixture("osv_ubuntu_real.json")[0]
+
+
+def test_ubuntu_lts_ecosystem_is_canonicalised_on_both_sides(tmp_path):
+    from scanner.inventory.names import canonical_ecosystem
+    assert UBUNTU["affected"][0]["package"]["ecosystem"] == "Ubuntu:22.04:LTS"        # the real OSV spelling
+    rows = kb_build.parse_osv_ranges(UBUNTU)
+    assert {r["ecosystem"] for r in rows} == {"Ubuntu:22.04", "Ubuntu:24.04"}
+    p = str(tmp_path / "kb.sqlite")
+    init_db(p)
+    bulk_insert_ranges(p, rows)
+    for spelling in ("Ubuntu:22.04", "Ubuntu:22.04:LTS"):                     # purl side gives the short form
+        assert lookup_ranges(spelling, "glibc", p)[0]["fixed"] == "2.35-0ubuntu3.4"
+    assert canonical_ecosystem("Ubuntu:Pro:22.04:LTS") == "Ubuntu:Pro:22.04"
+    assert canonical_ecosystem("Ubuntu:Pro:FIPS:22.04:LTS") == "Ubuntu:Pro:22.04"
+    assert canonical_ecosystem("Ubuntu:22.04") == "Ubuntu:22.04" and canonical_ecosystem("Ubuntu:devel") == "Ubuntu:devel"
+    assert canonical_ecosystem("Debian:12") == "Debian:12" and canonical_ecosystem(None) is None
+    assert lookup_ranges("Ubuntu:Pro:22.04", "glibc", p) == []                 # Pro never mixes with the archive
+
+
+def test_failed_or_empty_ecosystems_are_reported():
+    assert kb_build.failed_ecosystems({"PyPI": 10, "Debian": "ERR: boom", "Alpine": 0, "_epss_error": "x"}) == ["Debian", "Alpine"]
+    assert kb_build.failed_ecosystems({"PyPI": 1, "npm": 2}) == []
+
+
+def test_cli_exits_non_zero_when_an_ecosystem_failed(tmp_path, monkeypatch):
+    import runpy
+    import sys
+    monkeypatch.setattr(sys, "argv", ["build", str(tmp_path / "kb.sqlite")])
+    monkeypatch.setenv("KB_ECOSYSTEMS", "PyPI")
+    monkeypatch.setattr("httpx.get", lambda *a, **k: (_ for _ in ()).throw(RuntimeError("net down")))
+    with pytest.raises(SystemExit) as e:
+        runpy.run_module("scanner.knowledge.build", run_name="__main__")
+    assert e.value.code == 2
+
+
+def test_kb_has_its_own_uncompressed_cap(monkeypatch):
+    from api.config import settings
+    from scanner.knowledge import updater
+    monkeypatch.setattr(settings, "kb_max_uncompressed_mb", 5)
+    assert updater._max_uncompressed() == 5 << 20
 
 
 def test_download_cap_is_configurable(monkeypatch):

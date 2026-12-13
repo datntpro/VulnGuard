@@ -16,7 +16,6 @@ MAX_PURL = 500
 _CTRL = re.compile(r"[\x00-\x1f\x7f-\x9f\u200e\u200f\u202a-\u202e\u2066-\u2069]")
 
 # purl distro qualifier ("debian-12", "ubuntu-22.04", "alpine-3.19") -> OSV ecosystem
-_PEP503 = re.compile(r"[-_.]+")
 _REL = re.compile(r"[0-9]{1,4}", re.ASCII)               # distro major release: 1-4 ASCII digits
 _UBU = re.compile(r"[0-9]{2}\.[0-9]{2}", re.ASCII)
 _ALP = re.compile(r"v?[0-9]{1,3}\.[0-9]{1,3}(\.[0-9]{1,3})?", re.ASCII)

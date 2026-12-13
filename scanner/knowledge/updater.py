@@ -176,9 +176,9 @@ def _max_download() -> int:
 def _max_uncompressed() -> int:
     try:
         from api.config import settings
-        return int(settings.upload_max_uncompressed_bytes)
+        return max(1, int(settings.kb_max_uncompressed_mb)) << 20
     except Exception:
-        return 2 << 30
+        return 1800 << 20
 
 
 def import_file(src_path: str, dest_path: str, expected_sha256: Optional[str] = None,

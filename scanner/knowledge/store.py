@@ -132,6 +132,8 @@ def lookup_ranges(ecosystem: str, package: str, path: Optional[str] = None) -> L
     path = path or kb_path()
     if not ecosystem or not package or not os.path.exists(path):
         return []
+    from scanner.inventory.names import canonical_ecosystem
+    ecosystem = canonical_ecosystem(ecosystem)
     try:
         with closing(_connect(path)) as c:
             rows = c.execute("SELECT * FROM affected_range WHERE ecosystem=? AND package=? LIMIT ?",

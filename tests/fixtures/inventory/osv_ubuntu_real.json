@@ -1,0 +1,50 @@
+[
+ {
+  "id": "UBUNTU-CVE-2023-4911",
+  "published": "2023-10-03T17:00:00Z",
+  "modified": "2026-11-24T14:53:15.429049644Z",
+  "summary": "A buffer overflow was discovered in the GNU C Library's dynamic loader ld.so while processing the GLIBC_TUNABLES environment variable. This issue could allow a local attacker to use maliciously crafte",
+  "affected": [
+   {
+    "package": {
+     "name": "glibc",
+     "ecosystem": "Ubuntu:22.04:LTS",
+     "purl": "pkg:deb/ubuntu/glibc?arch=source&distro=jammy"
+    },
+    "ranges": [
+     {
+      "type": "ECOSYSTEM",
+      "events": [
+       {
+        "introduced": "0"
+       },
+       {
+        "fixed": "2.35-0ubuntu3.4"
+       }
+      ]
+     }
+    ]
+   },
+   {
+    "package": {
+     "name": "glibc",
+     "ecosystem": "Ubuntu:24.04:LTS",
+     "purl": "pkg:deb/ubuntu/glibc?arch=source&distro=noble"
+    },
+    "ranges": [
+     {
+      "type": "ECOSYSTEM",
+      "events": [
+       {
+        "introduced": "0"
+       },
+       {
+        "fixed": "2.38-1ubuntu6"
+       }
+      ]
+     }
+    ]
+   }
+  ]
+ }
+]
