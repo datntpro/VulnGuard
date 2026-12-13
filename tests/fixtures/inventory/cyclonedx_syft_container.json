@@ -1,0 +1,108 @@
+{
+ "$schema": "http://cyclonedx.org/schema/bom-1.6.schema.json",
+ "bomFormat": "CycloneDX",
+ "specVersion": "1.6",
+ "serialNumber": "urn:uuid:5b6f1c2e-9a47-4a3e-8c11-0f6d2e7a9b10",
+ "version": 1,
+ "metadata": {
+  "timestamp": "2026-12-01T10:00:00Z",
+  "tools": {
+   "components": [
+    {
+     "type": "application",
+     "author": "anchore",
+     "name": "syft",
+     "version": "1.18.1"
+    }
+   ]
+  },
+  "component": {
+   "bom-ref": "4a0c3f7d1b2e9a55",
+   "type": "container",
+   "name": "registry.example.internal/base/debian",
+   "version": "sha256:0f1e2d3c4b5a69788796a5b4c3d2e1f00f1e2d3c4b5a69788796a5b4c3d2e1f0"
+  }
+ },
+ "components": [
+  {
+   "bom-ref": "pkg:deb/debian/openssl@3.0.11-1~deb12u1?arch=amd64&distro=debian-12&package-id=aa11",
+   "type": "library",
+   "publisher": "Debian OpenSSL Maintainers",
+   "name": "openssl",
+   "version": "3.0.11-1~deb12u1",
+   "licenses": [
+    {
+     "license": {
+      "name": "Apache-2.0"
+     }
+    }
+   ],
+   "cpe": "cpe:2.3:a:openssl:openssl:3.0.11-1~deb12u1:*:*:*:*:*:*:*",
+   "purl": "pkg:deb/debian/openssl@3.0.11-1~deb12u1?arch=amd64&upstream=openssl&distro=debian-12",
+   "properties": [
+    {
+     "name": "syft:package:foundBy",
+     "value": "dpkg-db-cataloger"
+    },
+    {
+     "name": "syft:package:type",
+     "value": "deb"
+    },
+    {
+     "name": "syft:location:0:path",
+     "value": "/var/lib/dpkg/status"
+    }
+   ]
+  },
+  {
+   "bom-ref": "b2c3",
+   "type": "library",
+   "name": "libssl3",
+   "version": "3.0.11-1~deb12u1",
+   "purl": "pkg:deb/debian/libssl3@3.0.11-1~deb12u1?arch=amd64&upstream=openssl",
+   "properties": [
+    {
+     "name": "syft:package:foundBy",
+     "value": "dpkg-db-cataloger"
+    }
+   ]
+  },
+  {
+   "bom-ref": "c4d5",
+   "type": "library",
+   "name": "bash",
+   "version": "5.2.15-2+b2",
+   "purl": "pkg:deb/debian/bash@5.2.15-2+b2?arch=amd64&distro=debian-12",
+   "properties": []
+  },
+  {
+   "bom-ref": "os:debian-12",
+   "type": "operating-system",
+   "name": "debian",
+   "version": "12",
+   "description": "Debian GNU/Linux 12 (bookworm)",
+   "properties": [
+    {
+     "name": "syft:distro:id",
+     "value": "debian"
+    },
+    {
+     "name": "syft:distro:versionID",
+     "value": "12"
+    },
+    {
+     "name": "syft:distro:prettyName",
+     "value": "Debian GNU/Linux 12 (bookworm)"
+    }
+   ]
+  }
+ ],
+ "dependencies": [
+  {
+   "ref": "4a0c3f7d1b2e9a55",
+   "dependsOn": [
+    "b2c3"
+   ]
+  }
+ ]
+}

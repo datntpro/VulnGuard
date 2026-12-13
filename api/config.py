@@ -141,6 +141,7 @@ class Settings(BaseSettings):
     body_max_bytes: int = 300 * 1024 * 1024
     # Inventory CSV import (POST /api/assets/import): rejected before the multipart body is spooled
     asset_import_max_bytes: int = 5 * 1024 * 1024
+    sbom_max_bytes: int = 20 * 1024 * 1024        # CycloneDX JSON import (same route, kind=cyclonedx)
 
     @property
     def storage_dir(self) -> str:

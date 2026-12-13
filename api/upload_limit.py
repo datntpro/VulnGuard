@@ -4,6 +4,8 @@ Content-Length vượt giới hạn → 413 ngay, không đọc body. Body chunk
 Content-Length) được đếm byte khi đọc; vượt giới hạn → middleware tự trả 413 và báo
 `http.disconnect` cho app bên trong. Mọi POST/PUT/PATCH đều bị giới hạn:
 `/scan-upload` dùng UPLOAD_MAX_BYTES, các route còn lại dùng BODY_MAX_BYTES (RV-4)."""
+from urllib.parse import parse_qs
+
 from api.config import settings
 
 _MARGIN = 1 << 20  # overhead multipart
@@ -15,7 +17,9 @@ def _limit_for(scope) -> int | None:
     if scope["path"].endswith("/scan-upload"):
         return settings.upload_max_bytes + _MARGIN
     if scope["path"] == "/api/assets/import":
-        return settings.asset_import_max_bytes + _MARGIN
+        kinds = parse_qs((scope.get("query_string") or b"").decode("latin-1"), keep_blank_values=True).get("kind", [])
+        big = bool(kinds) and kinds[-1] == "cyclonedx"          # exact value of the (last) kind parameter
+        return (settings.sbom_max_bytes if big else settings.asset_import_max_bytes) + _MARGIN
     return settings.body_max_bytes + _MARGIN
 
 

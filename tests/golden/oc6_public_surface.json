@@ -77,6 +77,7 @@
   "GET /api/assets/export.csv",
   "POST /api/assets",
   "POST /api/assets/import",
+  "DELETE /api/assets/{asset_id}/software",
   "GET /api/assets",
   "GET /api/assets/summary",
   "GET /api/assets/{asset_id}",
@@ -298,7 +299,8 @@
    "/api/pentest/engagements/{eng_id}/test-accounts": "0f5b5bffe6efd8c3",
    "/api/assets/export.csv": "3809bc095ccaee42",
    "/api/assets": "6d12ae8d29f48fb2",
-   "/api/assets/import": "89a9f9904d180f94",
+   "/api/assets/import": "2cb7e900d7a3e18b",
+   "/api/assets/{asset_id}/software": "29957565fca71d54",
    "/api/assets/summary": "4686890d7b085751",
    "/api/assets/{asset_id}": "c1fc37958767056b",
    "/api/assets/recompute": "284ee5278a14d6ee",
@@ -537,6 +539,6 @@
    "Workflow": "f9d6c7cee120d963"
   },
   "rest": "ace9f937674a12fa",
-  "whole": "0ee1f1620add5bc2"
+  "whole": "0d4704d05f99cb1c"
  }
 }
