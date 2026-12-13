@@ -332,7 +332,7 @@ def test_audit_lines_carry_old_and_new_values(caplog):
     assert "old_status" in bulk and "RISK_ACCEPTED" in bulk and "second" in bulk and "bulk-owner" in bulk
 
 
-def test_acceptance_without_expiry_is_not_excluded_and_renewal_survives_the_tick():
+def test_acceptance_without_expiry_is_not_excluded():
     with fresh_db() as db:
         a = _asset(db)
         v = _vuln(db, a, cvss=9.0, sev="critical")
@@ -340,16 +340,6 @@ def test_acceptance_without_expiry_is_not_excluded_and_renewal_survives_the_tick
         db.commit()
         recompute_asset_risk(db, a)
         assert a.risk_score > 0 and a.risk_factors["excluded"] == []
-        v.accepted_until = datetime.utcnow() - timedelta(hours=1)
-        db.commit()
-        other = db.session_factory()                    # an ADMIN renews between the tick's read and its write
-        o = other.get(AssetVuln, v.id)
-        o.accepted_until = datetime.utcnow() + timedelta(days=30)
-        other.commit()
-        other.close()
-        assert R.expire_acceptances(db) == 0
-        db.refresh(v)
-        assert v.workflow_status == "RISK_ACCEPTED"
 
 
 def test_m0024_applies_twice_on_a_pre_m0024_table(tmp_path):
@@ -376,3 +366,31 @@ def test_m0024_applies_twice_on_a_pre_m0024_table(tmp_path):
                 "workflow_at", "reported_again"} <= cols
         marks = [r[0] for r in c.execute(text("SELECT name FROM pentest_schema_migrations"))]
         assert "inventory_remediation_pending" in marks and marks.count("m0024_asset_vuln_remediation") == 1
+
+
+def test_renewal_racing_the_expiry_tick_is_not_reset(monkeypatch):
+    """An ADMIN renews the acceptance after the tick read the expired row and before it wrote: the conditional
+    UPDATE must leave the renewal alone (the earlier test renews before the read, so it proves nothing)."""
+    with fresh_db() as db:
+        a = _asset(db)
+        v = _vuln(db, a, cvss=9.0, sev="critical")
+        v.workflow_status, v.accepted_until = "RISK_ACCEPTED", datetime.utcnow() - timedelta(hours=1)
+        db.commit()
+        vid = v.id
+        real_execute, fired = db.execute, []
+
+        def racing_execute(stmt, *args, **kw):
+            if not fired:
+                fired.append(1)
+                other = db.session_factory()
+                row = other.get(AssetVuln, vid)
+                row.accepted_until = datetime.utcnow() + timedelta(days=30)        # renewal committed in between
+                other.commit()
+                other.close()
+            return real_execute(stmt, *args, **kw)
+        monkeypatch.setattr(db, "execute", racing_execute)
+        assert R.expire_acceptances(db) == 0 and fired
+        monkeypatch.undo()
+        db.expire_all()
+        v2 = db.get(AssetVuln, vid)
+        assert v2.workflow_status == "RISK_ACCEPTED" and v2.accepted_until > datetime.utcnow()
