@@ -22,8 +22,6 @@ ASSET_COLUMNS = ("hostname", "ip", "mac", "asset_type", "os", "os_version", "cri
 SOFTWARE_COLUMNS = ("hostname", "ip", "mac", "name", "version", "vendor", "purl", "cpe")
 KINDS = {"assets": ASSET_COLUMNS, "software": SOFTWARE_COLUMNS}
 
-_PURL_RE = re.compile(r"pkg:[a-z][a-z0-9.+\-]*/[^\s]{1,}", re.ASCII)
-_CPE_RE = re.compile(r"cpe:(2\.3:|/)[^\s]{3,}", re.ASCII)
 
 
 class ImportFileError(ValueError):
@@ -138,11 +136,18 @@ def _software_row(row: Dict) -> Dict:
     out["version"] = _text(row.get("version"), "version", 100)
     out["vendor"] = _text(row.get("vendor"), "vendor", 200)
     purl = _text(row.get("purl"), "purl", 500)
-    if purl and not _PURL_RE.fullmatch(purl):
-        raise ValueError("purl: không đúng dạng pkg:<type>/<name>")
+    if purl:
+        from scanner.inventory import purl as purl_mod
+        p = purl_mod.parse(purl)
+        if p is None:
+            raise ValueError("purl: không đúng dạng pkg:<type>/<name>")
+        purl = p.to_string()
     cpe = _text(row.get("cpe"), "cpe", 300)
-    if cpe and not _CPE_RE.fullmatch(cpe):
-        raise ValueError("cpe: không đúng dạng CPE 2.2/2.3")
+    if cpe:
+        from scanner.inventory import cpe as cpe_mod
+        cpe = cpe_mod.parse(cpe)
+        if cpe is None:
+            raise ValueError("cpe: không đúng dạng CPE 2.2/2.3 (vendor/product không được là wildcard)")
     out["purl"], out["cpe"] = purl, cpe
     return {k: v for k, v in out.items() if v is not None}
 

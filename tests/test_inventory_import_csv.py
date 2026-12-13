@@ -214,7 +214,7 @@ def test_software_import_replaces_the_source_list_and_flags_unknown_hosts():
         assert [s.name for s in web.software] == ["curl"]                      # whole csv_import list replaced
 
 
-@pytest.mark.parametrize("row", ["h,x,1,,not-a-purl,", "h,x,1,,,not-a-cpe", "h,,1,,,", "h,x," + "9" * 101 + ",,,"])
+@pytest.mark.parametrize("row", ["h,x,1,,not-a-purl,", "h,x,1,,pkg:npm/%00,", "h,x,1,,,cpe:2.3:a:*:*:1:*:*:*:*:*:*:*", "h,x,1,,,not-a-cpe", "h,,1,,,", "h,x," + "9" * 101 + ",,,"])
 def test_software_row_validation(row):
     res = parse_csv(("hostname,name,version,vendor,purl,cpe\n" + row + "\n").encode(), "software")
     assert not res.rows and res.errors_total == 1
