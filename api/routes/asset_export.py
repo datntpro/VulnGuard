@@ -176,6 +176,8 @@ def export_assets(request: Request, f: Annotated[ExportFilter, Query()], db: Ses
 
     def advance():
         with gen_lock:
+            if state["closed"]:                    # cleanup already ran (stream cancelled): start nothing new
+                return None
             if state["s"] is None:
                 state["s"] = Session(bind=bind)    # own session: the request session may be closed before the end
                 state["gen"] = chunks(state["s"])
