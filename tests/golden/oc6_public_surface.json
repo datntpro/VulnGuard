@@ -87,6 +87,8 @@
   "POST /api/assets/{asset_id}/links",
   "DELETE /api/assets/{asset_id}/links/{link_id}",
   "GET /api/assets/{asset_id}/linked-findings",
+  "PATCH /api/assets/{asset_id}/vulns/{vuln_id}",
+  "POST /api/assets/vulns/bulk",
   "GET /api/intel/status",
   "POST /api/intel/refresh",
   "GET /api/connectors/kinds",
@@ -294,8 +296,8 @@
    "/api/pentest/engagements/{eng_id}/proxy/stop": "3a98d91c494d2e3a",
    "/api/pentest/internal/traffic": "7608dc67b7fa7219",
    "/api/pentest/engagements/{eng_id}/test-accounts": "0f5b5bffe6efd8c3",
-   "/api/assets/export.csv": "1ada6695c43fe93d",
-   "/api/assets": "6bf8566f03b93c57",
+   "/api/assets/export.csv": "3809bc095ccaee42",
+   "/api/assets": "6d12ae8d29f48fb2",
    "/api/assets/import": "89a9f9904d180f94",
    "/api/assets/summary": "4686890d7b085751",
    "/api/assets/{asset_id}": "c1fc37958767056b",
@@ -303,6 +305,8 @@
    "/api/assets/{asset_id}/links": "9f7c46519a288f45",
    "/api/assets/{asset_id}/links/{link_id}": "efab39b97697c31a",
    "/api/assets/{asset_id}/linked-findings": "cf2f5ffa317a46fe",
+   "/api/assets/{asset_id}/vulns/{vuln_id}": "830c3aa3399e8eec",
+   "/api/assets/vulns/bulk": "3f179eff02d77096",
    "/api/intel/status": "f9ebd21804ec3b09",
    "/api/intel/refresh": "aaa94d56de599de8",
    "/api/connectors/kinds": "8fdbf6b705a0725c",
@@ -433,6 +437,7 @@
    "Body_scan_upload_api_projects__project_id__scan_upload_post": "8830dfe1a3d9183e",
    "Body_upload_new_version_api_docreview_documents__document_id__versions_post": "ac20ced15b3c60e8",
    "Body_upload_report_logo_api_settings_report_branding_logo_post": "20294ab3b924ebca",
+   "BulkIn": "fdb556f69a2b9a49",
    "ChangePasswordIn": "f11b314a6d06cd9e",
    "ChatMessage": "e50beb401e3112dc",
    "ChatResponse": "a70614486c417f33",
@@ -528,9 +533,10 @@
    "WaiverCreate": "2beff5c09a3b5872",
    "WaiverOut": "727ed005f35332fb",
    "WebFindingStatus": "77924ff448177e70",
-   "WebScanCreate": "9a67c06565d40357"
+   "WebScanCreate": "9a67c06565d40357",
+   "Workflow": "f9d6c7cee120d963"
   },
   "rest": "ace9f937674a12fa",
-  "whole": "48df0ed80653756c"
+  "whole": "0ee1f1620add5bc2"
  }
 }
