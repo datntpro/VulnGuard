@@ -187,7 +187,6 @@ def test_image_link_projection_and_tag_matching():
         _scan(db, p, ["CVE-2024-0201"], scan_type=ScanType.CONTAINER, image="docker.io/library/nginx:1.26")
         L.project_link(db, exact)
         L.project_link(db, alltags)
-        assert _open(db, a) == ["CVE-2024-0200"] or _open(db, a) == []     # last container scan of the project wins
         # only the latest CONTAINER scan counts: it holds nginx:1.26
         assert _open(db, b) == ["CVE-2024-0201"]
         assert _open(db, a) == []
@@ -331,3 +330,187 @@ def test_hook_never_raises(monkeypatch):
         raise RuntimeError("x")
     monkeypatch.setattr(L, "project_target", boom)
     L.after_scan("project", "whatever")
+
+
+# ── verify round 1 (#278) ──
+def test_sast_only_rescan_does_not_close_sca_reports():
+    with fresh_db() as db:
+        a, p = _asset(db), _project(db)
+        _link(db, a, "project", p.id)
+        _scan(db, p, ["CVE-2024-0001", "CVE-2024-0002"])
+        L.project_target(db, "project", p.id)
+        _scan(db, p, [], scan_type=ScanType.SAST)
+        L.project_target(db, "project", p.id)
+        assert len(_open(db, a)) == 2
+
+
+def test_sca_rescan_closes_only_its_own_dropped_cve_and_keeps_container_ones():
+    with fresh_db() as db:
+        a, p = _asset(db), _project(db)
+        _link(db, a, "project", p.id)
+        _scan(db, p, ["CVE-2024-0010"], scan_type=ScanType.CONTAINER, image="app:1")
+        _scan(db, p, ["CVE-2024-0011", "CVE-2024-0012"])
+        L.project_target(db, "project", p.id)
+        assert len(_open(db, a)) == 3
+        _scan(db, p, ["CVE-2024-0011"])                       # SCA rescan drops 0012; the container scan is older
+        L.project_target(db, "project", p.id)
+        assert _open(db, a) == ["CVE-2024-0010", "CVE-2024-0011"]
+        _scan(db, p, [], scan_type=ScanType.CONTAINER, image="app:1")        # a clean container rescan closes 0010
+        L.project_target(db, "project", p.id)
+        assert _open(db, a) == ["CVE-2024-0011"]
+
+
+def test_web_scan_with_engine_error_closes_nothing():
+    with fresh_db() as db:
+        a = _asset(db)
+        d = Domain(name="d2", url="https://d2.example")
+        db.add(d)
+        db.commit()
+        _link(db, a, "domain", d.id)
+
+        def scan(cves, err=None):
+            s = WebScan(domain_id=d.id, status=WebScanStatus.COMPLETED, completed_at=datetime.utcnow(),
+                        summary={}, error_message=err)
+            db.add(s)
+            db.flush()
+            for c in cves:
+                db.add(WebFinding(scan_id=s.id, template_id="t", name="n", severity="high", cve=c))
+            db.commit()
+        scan(["CVE-2024-0400"])
+        L.project_target(db, "domain", d.id)
+        scan([], err="nuclei failed")
+        L.project_target(db, "domain", d.id)
+        assert _open(db, a) == ["CVE-2024-0400"]
+
+
+def test_crash_mid_projection_then_rerun_converges(monkeypatch):
+    monkeypatch.setattr(L, "BATCH", 2)
+    with fresh_db() as db:
+        a, p = _asset(db), _project(db)
+        link = _link(db, a, "project", p.id)
+        _scan(db, p, [f"CVE-2024-{7100 + i}" for i in range(7)])
+        real, n = L.upsert_vuln, [0]
+
+        def crashing(*args, **kw):
+            n[0] += 1
+            if n[0] == 5:
+                raise RuntimeError("process died")
+            return real(*args, **kw)
+        monkeypatch.setattr(L, "upsert_vuln", crashing)
+        with pytest.raises(RuntimeError):
+            L.project_link(db, link)
+        db.rollback()
+        assert 0 < len(_open(db, a)) < 7                      # batches already committed are kept, nothing closed
+        monkeypatch.setattr(L, "upsert_vuln", real)
+        L.project_link(db, db.get(AssetLink, link.id))
+        assert len(_open(db, a)) == 7                         # re-run is idempotent and converges
+
+
+def test_projection_racing_an_unlink_leaves_nothing_open(monkeypatch):
+    with fresh_db() as db:
+        a, p = _asset(db), _project(db)
+        link = _link(db, a, "project", p.id)
+        _scan(db, p, [f"CVE-2024-{7000 + i}" for i in range(5)])
+        other = db.session_factory()
+        real = L.upsert_vuln
+        calls = []
+
+        def racing(*args, **kw):
+            if not calls:                                       # the unlink commits while the projection writes
+                calls.append(1)
+                other.delete(other.get(AssetLink, link.id))
+                other.commit()
+            return real(*args, **kw)
+        monkeypatch.setattr(L, "upsert_vuln", racing)
+        L.project_link(db, link)
+        other.close()
+        assert _open(db, a) == []
+
+
+def test_project_target_skips_a_link_deleted_meanwhile(monkeypatch):
+    with fresh_db() as db:
+        a, b, p = _asset(db), _asset(db, "lk-9", "10.20.0.9"), _project(db)
+        l1, l2 = _link(db, a, "project", p.id), _link(db, b, "project", p.id)
+        _scan(db, p, ["CVE-2024-0600"])
+        real = L.project_link
+        done = []
+
+        def deleting(d, link, *args, **kw):
+            if not done:                                        # while the first link is projected the second is deleted
+                done.append(1)
+                s2 = db.session_factory()
+                s2.delete(s2.get(AssetLink, l2.id))
+                s2.commit()
+                s2.close()
+            return real(d, link, *args, **kw)
+        monkeypatch.setattr(L, "project_link", deleting)
+        L.project_target(db, "project", p.id)
+        assert _open(db, a) == ["CVE-2024-0600"] and _open(db, b) == []
+
+
+def test_projection_commits_in_batches(monkeypatch):
+    monkeypatch.setattr(L, "BATCH", 100)
+    with fresh_db() as db:
+        a, p = _asset(db), _project(db)
+        link = _link(db, a, "project", p.id)
+        _scan(db, p, [f"CVE-2024-{8000 + i}" for i in range(450)])
+        commits = []
+        real = db.commit
+        monkeypatch.setattr(db, "commit", lambda: (commits.append(1), real())[1])
+        out = L.project_link(db, link)
+        assert out["written"] == 450 and len(commits) >= 5
+        assert len(_open(db, a)) == 450
+
+
+def test_link_add_and_remove_defer_the_work_until_after_the_response(monkeypatch):
+    called = []
+    monkeypatch.setattr(L, "project_link_bg", lambda lid: called.append(("add", lid)))
+    monkeypatch.setattr(L, "close_source_bg", lambda aid, src: called.append(("close", aid, src)))
+    aid, pid = _api_asset(), _api_project()
+    analyst, ha = _client(UserRole.ANALYST)
+    r = analyst.post(f"/api/assets/{aid}/links", json={"kind": "project", "target_id": pid}, headers=ha)
+    assert r.status_code == 201 and called == [("add", r.json()["id"])]
+    assert analyst.delete(f"/api/assets/{aid}/links/{r.json()['id']}", headers=ha).status_code == 204
+    assert called[-1][0] == "close" and called[-1][2] == f"vgp:{pid}"
+
+
+def test_deferred_close_closes_the_reports_of_a_removed_link():
+    with fresh_db() as db:
+        a, p = _asset(db), _project(db)
+        link = _link(db, a, "project", p.id)
+        _scan(db, p, ["CVE-2024-0700", "CVE-2024-0701"])
+        L.project_link(db, link)
+        pending = []
+        L.remove_links(db, [link], defer=lambda fn, *args: pending.append((fn, args)))
+        assert db.query(AssetLink).count() == 0 and len(_open(db, a)) == 2       # link gone, reports closed later
+        fn, args = pending[0]
+        assert fn is L.close_source_bg and args == (a.id, f"vgp:{p.id}")
+        L.close_source_reports(db, *args)
+        assert _open(db, a) == []
+
+
+def test_image_projection_uses_a_fixed_number_of_queries():
+    from sqlalchemy import event
+    with fresh_db() as db:
+        a = _asset(db)
+        for i in range(15):
+            _link(db, a, "image", image_ref=L.normalize_image_ref(f"app/svc{i}:1"))
+        for i in range(5):
+            _scan(db, _project(db, f"pp{i}"), [f"CVE-2024-{9000 + i}"], scan_type=ScanType.CONTAINER,
+                  image=f"app/svc{i}:1")
+        n = []
+        event.listen(db.get_bind(), "before_cursor_execute", lambda *args: n.append(1))
+        L.project_images_after_project_scan(db)
+        assert len(n) < 400, len(n)                            # was projects x links queries per hook
+        assert len(_open(db, a)) == 5
+
+
+def test_expired_waiver_does_not_hide_a_finding():
+    with fresh_db() as db:
+        a, p = _asset(db), _project(db)
+        _link(db, a, "project", p.id)
+        _scan(db, p, ["CVE-2024-0500"], waive=True)
+        db.query(Waiver).first().expiry_date = datetime.utcnow() - timedelta(days=1)
+        db.commit()
+        L.project_target(db, "project", p.id)
+        assert _open(db, a) == ["CVE-2024-0500"]

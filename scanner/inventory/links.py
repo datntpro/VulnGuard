@@ -339,9 +339,12 @@ def project_target(db: Session, kind: str, target_id: str) -> int:
     if not links:
         return 0
     findings, closable = _findings_for(db, links[0])
+    ids = [l.id for l in links]                       # ids up front: a link deleted meanwhile is skipped, not fatal
     n = 0
-    for link in links:
-        n += project_link(db, link, findings, closable)["written"]
+    for lid in ids:
+        link = db.get(AssetLink, lid)
+        if link is not None:
+            n += project_link(db, link, findings, closable)["written"]
     return n
 
 
@@ -350,7 +353,12 @@ def project_images_after_project_scan(db: Session) -> int:
     if not links:
         return 0
     index = container_index(db)                        # once for every image link
-    return sum(project_link(db, l, index=index)["written"] for l in links)
+    n = 0
+    for lid in [l.id for l in links]:
+        link = db.get(AssetLink, lid)
+        if link is not None:
+            n += project_link(db, link, index=index)["written"]
+    return n
 
 
 def after_scan(kind: str, target_id: str) -> None:
