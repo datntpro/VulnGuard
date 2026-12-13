@@ -14,6 +14,8 @@ def _limit_for(scope) -> int | None:
         return None
     if scope["path"].endswith("/scan-upload"):
         return settings.upload_max_bytes + _MARGIN
+    if scope["path"] == "/api/assets/import":
+        return settings.asset_import_max_bytes + _MARGIN
     return settings.body_max_bytes + _MARGIN
 
 

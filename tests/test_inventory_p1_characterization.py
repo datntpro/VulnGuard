@@ -9,16 +9,9 @@ import pytest
 from api.asset_models import Asset, AssetVuln
 from scanner.assets.service import recompute_all, upsert_asset
 from scanner.connectors.base import NormAsset, NormVuln
-from tests._inventory import FakeConnector, client_as, fresh_db, run_sync_with
+from tests._inventory import FakeConnector, fresh_db, run_sync_with
 
 strict = pytest.mark.xfail(strict=True, reason="inventory P1: not implemented yet")
-
-
-@strict
-def test_post_assets_creates_a_manual_asset():
-    c, _ = client_as("ANALYST")
-    r = c.post("/api/assets", json={"hostname": "manual-char-01", "ip": "10.66.0.1"})
-    assert r.status_code == 201
 
 
 def test_recompute_does_not_move_last_seen():

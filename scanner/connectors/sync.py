@@ -20,6 +20,7 @@ from scanner.assets.service import (
 )
 from scanner.connectors.base import NormAlert, NormAsset, NormVuln, brief_error
 from scanner.connectors.registry import build_connector
+from scanner.inventory.batching import BATCH_SIZE, add_error as _add_error, apply_in_batches as _apply_in_batches
 
 logger = logging.getLogger(__name__)
 
@@ -39,46 +40,6 @@ def connector_from_config(cfg: ConnectorConfig):
 
 
 MAX_CVES_PER_FINDING = 50
-MAX_ERRORS_LISTED = 20
-BATCH_SIZE = 200
-
-
-def _add_error(stats: Dict, msg: str) -> None:
-    stats["errors_total"] += 1
-    if len(stats["errors"]) < MAX_ERRORS_LISTED:
-        stats["errors"].append(msg[:200])
-
-
-def _apply_in_batches(db: Session, records: List, fn: Callable, stats: Dict, touched: set,
-                      label: str, size: int = BATCH_SIZE) -> None:
-    """Run ``fn(record) -> [(counter_key, asset_id, n), ...] | None`` over records, committing every ``size``.
-
-    A failing batch is rolled back and replayed one record per commit, so one bad record is
-    counted and skipped instead of poisoning the whole sync. ``fn`` returns None for a skipped record.
-    """
-    def _commit_results(results):
-        db.commit()
-        for r in results:
-            for key, asset_id, n in (r or []):
-                stats[key] += n
-                if asset_id:
-                    touched.add(asset_id)
-
-    for i in range(0, len(records), size):
-        batch = records[i:i + size]
-        try:
-            _commit_results([fn(rec) for rec in batch])
-            continue
-        except Exception:
-            db.rollback()
-        for rec in batch:                      # replay one by one
-            try:
-                _commit_results([fn(rec)])
-            except Exception as e:
-                db.rollback()
-                _add_error(stats, f"{label}: {brief_error(e)}")
-
-
 async def run_sync(db: Session, cfg: ConnectorConfig, force_reconcile: bool = False,
                    claim: Optional[str] = None) -> Dict:
     """Fetch from the vendor (async, network only), then apply to the database in a worker thread.

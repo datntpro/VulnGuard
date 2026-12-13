@@ -74,6 +74,7 @@ ADMIN_ONLY = [
     # Asset inventory: xoá tài sản + tính lại toàn bộ chỉ ADMIN (PATCH owner/criticality vẫn cho ANALYST)
     ("DELETE", "/api/assets"),
     ("POST", "/api/assets/recompute"),
+    ("POST", "/api/assets/import"),      # bulk CSV/SBOM import: ADMIN only (single create stays ANALYST)
     ("POST", "/api/intel/refresh"),
     # File Assistant đọc file theo đường dẫn tuyệt đối trên host → chỉ ADMIN (H2).
     # (WebSocket stream được chặn riêng trong route vì middleware HTTP không chạy cho WS.)

@@ -130,6 +130,8 @@ class Settings(BaseSettings):
     upload_max_ratio: int = 200
     # Giới hạn body cho mọi route POST/PUT/PATCH khác (docreview, knowledge import, logo…)
     body_max_bytes: int = 300 * 1024 * 1024
+    # Inventory CSV import (POST /api/assets/import): rejected before the multipart body is spooled
+    asset_import_max_bytes: int = 5 * 1024 * 1024
 
     @property
     def storage_dir(self) -> str:

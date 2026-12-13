@@ -718,6 +718,8 @@
       <div class="flex" style="flex-wrap:wrap;">
         <span id="intel-chip" class="chip" title="Trạng thái feed threat intel"><span class="vg-skeleton" style="width:150px;height:14px;display:inline-block;border-radius:4px;"></span></span>
         <button class="btn btn-ghost btn-sm" id="intel-refresh-btn" onclick="refreshIntel()">↻ Cập nhật feed</button>
+        <button class="btn btn-ghost btn-sm" id="assets-add-btn" onclick="invOpenCreateAsset()">+ Thêm tài sản</button>
+        <button class="btn btn-ghost btn-sm" id="assets-import-btn" onclick="invOpenImport()" style="display:none">⬆ Nhập CSV</button>
         <button class="btn btn-ghost btn-sm" id="assets-export-btn" onclick="invExportCsv()" title="Xuất CSV theo bộ lọc hiện tại (an toàn với công thức bảng tính)">⬇ Xuất CSV</button>
         <button class="btn btn-ghost btn-sm" id="assets-recompute-btn" onclick="recomputeAssets()" style="display:none">🧮 Tính lại điểm</button>
       </div>
@@ -6341,6 +6343,9 @@ async function loadAssets() {
   loadIntelStatus();
   const rb = document.getElementById('assets-recompute-btn');   // chỉ ADMIN (server cưỡng chế; auth tắt → bị khoá)
   if (rb) rb.style.display = isSignedInAdmin() ? '' : 'none';
+  const addb = document.getElementById('assets-add-btn');       // VIEWER cannot create (server returns 403)
+  if (addb) addb.style.display = currentUser?.role === 'VIEWER' ? 'none' : '';
+  if (window.invImportInit) invImportInit();                   // web/assets/inventory-import.js
   const statsEl = document.getElementById('assets-stats');
   const tableEl = document.getElementById('assets-table');
   try {
@@ -7080,5 +7085,6 @@ if (location.hash === '#settings-ai') window.addEventListener('load', () => navi
 <script src="/static/ai-settings.js"></script>
 <script src="/static/assets/inventory-list.js"></script>
 <script src="/static/assets/inventory-links.js"></script>
+<script src="/static/assets/inventory-import.js"></script>
 </body>
 </html>
