@@ -731,12 +731,21 @@ def recompute_asset_risk(db: Session, asset: Asset) -> float:
     return asset.risk_score
 
 
-def recompute_all(db: Session) -> int:
-    assets = db.query(Asset).all()
-    for a in assets:
-        recompute_asset_risk(db, a)
-    db.commit()
-    return len(assets)
+RECOMPUTE_BATCH = 500
+# One bulk risk/match pass at a time: manual /recompute, the post-KB-update hook and /rematch wait for each other.
+BULK_LOCK = threading.Lock()
+
+
+def recompute_all(db: Session, batch: int = RECOMPUTE_BATCH) -> int:
+    """Recompute every asset's risk, committing every `batch` assets (a long run no longer holds one huge write
+    transaction). Takes BULK_LOCK, so it queues behind the post-KB-update rescoring instead of racing it."""
+    with BULK_LOCK:
+        ids = [r[0] for r in db.query(Asset.id).order_by(Asset.id).all()]
+        for i in range(0, len(ids), batch):
+            for a in db.query(Asset).filter(Asset.id.in_(ids[i:i + batch])).all():
+                recompute_asset_risk(db, a)
+            db.commit()
+        return len(ids)
 
 
 def backfill_hostname_short(engine) -> int:

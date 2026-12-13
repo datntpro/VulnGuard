@@ -83,3 +83,10 @@ Xem thêm [[Scanning and Triage|Scanning-and-Triage]] và [[Configuration]].
 - CI từ chối build nếu `kb.sqlite.gz` > `KB_MAX_GZ_MB` (mặc định 400) hoặc `kb.sqlite` > `KB_MAX_SQLITE_MB` (mặc định 1700, thấp hơn trần giải nén của client) và in số dòng theo ecosystem vào job summary. Client giới hạn kích thước tải về bằng `kb_max_download_mb` (mặc định 600) và kích thước sau giải nén bằng `kb_max_uncompressed_mb` (mặc định 1800, riêng cho KB, không dùng chung giới hạn upload).
 - `store.lookup_ranges(ecosystem, package)` trả `[]` với KB v1 (không có bảng) để bộ so khớp quay về dùng `advisory.introduced/fixed`.
 - Khi đọc file OSV: tên member chứa `..`/đường dẫn tuyệt đối hoặc lớn hơn 20 MB bị bỏ qua; mỗi record bị chặn ở 2000 event/range và 500 khoảng/package.
+
+
+## EPSS / KEV cho chấm điểm tài sản
+
+- Chấm điểm asset đọc EPSS và KEV từ **KB đã ký** (bảng `epss`/`kev`): tra theo khoá chính qua một kết nối chỉ-đọc, có cache LRU nhỏ và tự bỏ cache khi file KB được thay. Chỉ khi KB không có hoặc không chứa dữ liệu EPSS/KEV mới dùng cache JSON cũ trong `<storage>/intel/`. `GET /api/intel/status` trả thêm `source` (`kb` | `legacy-cache` | `none`) và phiên bản KB.
+- `POST /api/intel/refresh` (ADMIN) giờ kiểm tra/cài KB đã ký (cùng đường với cập nhật theo lịch) rồi tính lại điểm. Tải trực tiếp từ nguồn ngoài mặc định **tắt**; bật bằng `INTEL_DIRECT_FETCH=true` — khi đó KEV lấy từ bản sao `cisagov/kev-data` trên GitHub, không theo redirect sang host khác, giới hạn 50 MB tải về và 200 MB sau giải nén gzip.
+- Khi KB đổi phiên bản (cập nhật theo lịch, hoặc lần khởi động đầu sau khi nâng cấp), một tác vụ nền tính lại điểm mọi asset (500 asset/commit) và chạy lại bộ so khớp phần mềm, đúng một lần cho mỗi phiên bản KB. `/api/assets/recompute`, `/api/assets/rematch` và tác vụ này chờ nhau (một khoá chung).

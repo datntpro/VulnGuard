@@ -77,6 +77,12 @@ async def _kb_tick():
         logger.info("[scheduler] KB cập nhật %s → %s", res.get("from"), res.get("to"))
     else:
         logger.debug("[scheduler] KB: %s", res.get("reason"))
+    # new KB (also after a restart that missed one): rescore every asset and re-run the matcher, once per version
+    from api.database import engine
+    from scanner.assets.intel_refresh import kb_changed
+    out = await asyncio.to_thread(kb_changed, engine)
+    if out.get("ran"):
+        logger.info("[scheduler] KB %s: rescored %s asset(s)", out.get("version"), out.get("rescored"))
 
 
 async def _connector_tick():
