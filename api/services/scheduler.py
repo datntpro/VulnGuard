@@ -115,6 +115,30 @@ def _spawn(coro):
     t.add_done_callback(_bg_tasks.discard)
 
 
+_last_accept_expiry = None
+
+
+async def _remediation_tick():
+    """Daily: risk acceptances past accepted_until go back to NEW and the asset is rescored."""
+    global _last_accept_expiry
+    now = datetime.utcnow()
+    if _last_accept_expiry is not None and (now - _last_accept_expiry).total_seconds() < 86400:
+        return
+    _last_accept_expiry = now
+
+    def _run():
+        from api.database import SessionLocal
+        from scanner.assets.remediation import expire_acceptances
+        db = SessionLocal()
+        try:
+            return expire_acceptances(db)
+        finally:
+            db.close()
+    n = await asyncio.to_thread(_run)
+    if n:
+        logger.info("[scheduler] %s risk acceptance(s) expired", n)
+
+
 _last_ai_purge = None
 
 
@@ -153,6 +177,10 @@ async def _loop():
             await _connector_tick()
         except Exception as e:
             logger.warning(f"[scheduler] connector tick lỗi: {e}")
+        try:
+            await _remediation_tick()
+        except Exception as e:
+            logger.warning(f"[scheduler] remediation tick lỗi: {e}")
         try:
             await _kb_tick()
         except Exception as e:

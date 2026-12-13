@@ -110,6 +110,13 @@ class Settings(BaseSettings):
     sync_heartbeat_seconds: int = 60
     sync_timeout_minutes: float = 120      # hard limit of one sync run (a hung vendor must not hold the queue)
 
+    # ── Remediation SLA (days from first report; D6) ──
+    sla_days_critical: int = 15
+    sla_days_high: int = 30
+    sla_days_medium: int = 90
+    sla_days_low: int = 180
+    sla_kev_days: int = 7
+
     # ── Inventory: an asset no connector has reported for this many days is shown as stale ──
     stale_days: int = 30
 

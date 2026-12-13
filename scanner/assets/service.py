@@ -551,6 +551,8 @@ def _upsert_vuln_once(db, asset, cve, cvss, title, source, severity, status, ext
     # (a stale session must not write a status computed from an outdated map)
     v = (db.query(AssetVuln).filter(AssetVuln.asset_id == asset.id, AssetVuln.cve == vid)
          .populate_existing().first())
+    is_new = v is None
+    prev_status, prev_closed = (None, None) if v is None else (v.status, v.closed_at)
     if v is None:
         v = AssetVuln(asset_id=asset.id, cve=vid, status=VULN_OPEN, first_seen=now, rep_version=0)
         try:
@@ -586,6 +588,8 @@ def _upsert_vuln_once(db, asset, cve, cvss, title, source, severity, status, ext
     if CVE_RE.fullmatch(vid):
         v.epss = epss_for(vid)
         v.kev = is_kev(vid)
+    from scanner.assets import remediation
+    remediation.on_report(v, asset, is_new, prev_status, prev_closed, now)
     db.flush()
     return v
 
@@ -641,11 +645,19 @@ def recompute_asset_risk(db: Session, asset: Asset) -> float:
     asset.active_alert_count = active_alerts
     scores = []
     closed = 0
+    excluded = []                                         # set aside by a person (false positive / accepted risk)
+    now = datetime.utcnow()
     top = None   # factors của vuln rủi ro cao nhất — để giải thích threat/context trên asset
     for v in asset.vulns:
         if v.status != VULN_OPEN:
             v.risk_score = 0.0
             closed += 1
+            continue
+        from scanner.assets.remediation import is_excluded
+        if is_excluded(v, now):                           # D13: scored 0 until the acceptance expires
+            v.risk_score = 0.0
+            excluded.append({"cve": v.cve, "reason": v.workflow_status,
+                             "until": v.accepted_until.isoformat() if v.accepted_until else None})
             continue
         if CVE_RE.fullmatch(v.cve or ""):
             if v.epss is None:
@@ -660,7 +672,7 @@ def recompute_asset_risk(db: Session, asset: Asset) -> float:
     agg = asset_risk(scores, active_alerts)
     asset.risk_score = agg["score"]
     factors = {**agg["factors"], "band": band(agg["score"]), "vuln_count": len(scores),
-               "open_vuln_count": len(scores), "closed_vuln_count": closed}
+               "open_vuln_count": len(scores), "closed_vuln_count": closed, "excluded": excluded}
     if top:
         factors["top_cve"] = top[1]
         factors["threat_mult"] = top[2].get("threat_mult")
@@ -750,6 +762,11 @@ def recompute_if_pending(engine) -> int:
         backfill_vuln_reporters(engine)
     except Exception:
         logger.exception("vuln reporters backfill failed (will retry next boot)")
+    try:
+        from scanner.assets.remediation import backfill_due_dates
+        backfill_due_dates(engine)
+    except Exception:
+        logger.exception("remediation due date backfill failed (will retry next boot)")
     try:
         with engine.connect() as conn:
             pending = conn.execute(text("SELECT 1 FROM pentest_schema_migrations "

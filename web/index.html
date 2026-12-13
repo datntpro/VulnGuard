@@ -6531,6 +6531,7 @@ function renderAssetDrawer(a) {
       </tr>`).join('')}</tbody></table></div>` : '<div class="field-hint">Không có dữ liệu phần mềm.</div>'}
   `;
   if (window.invLinksRender) invLinksRender(a.id);      // web/assets/inventory-links.js
+  if (window.invRemediationRender) invRemediationRender(a);   // web/assets/inventory-remediation.js
 }
 
 // A field edited by hand is locked against connector overwrites; the badge offers to hand it back.
@@ -7086,5 +7087,6 @@ if (location.hash === '#settings-ai') window.addEventListener('load', () => navi
 <script src="/static/assets/inventory-list.js"></script>
 <script src="/static/assets/inventory-links.js"></script>
 <script src="/static/assets/inventory-import.js"></script>
+<script src="/static/assets/inventory-remediation.js"></script>
 </body>
 </html>

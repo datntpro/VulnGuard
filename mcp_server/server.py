@@ -66,7 +66,9 @@ def get_asset(host_or_ip: str) -> dict:
                 "risk_score": a.risk_score, "risk_factors": a.risk_factors or {},
                 "active_alert_count": a.active_alert_count, "edr_agent_present": a.edr_agent_present,
                 "vulns": [{"cve": v.cve, "cvss": v.cvss_score, "epss": v.epss, "kev": v.kev,
-                           "risk_score": v.risk_score} for v in a.vulns if v.status == "OPEN"],
+                           "risk_score": v.risk_score, "assignee": v.assignee,
+                           "due_at": v.due_at.isoformat() if v.due_at else None,
+                           "workflow_status": v.workflow_status or "NEW"} for v in a.vulns if v.status == "OPEN"],
                 "closed_vuln_count": sum(1 for v in a.vulns if v.status != "OPEN"),
                 "alerts": [{"title": al.title, "severity": al.severity, "status": al.status,
                             "technique": al.technique, "source": al.source} for al in a.alerts]}
