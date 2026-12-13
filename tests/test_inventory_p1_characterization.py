@@ -28,7 +28,6 @@ def test_assets_export_csv_exists():
     assert r.status_code == 200 and r.headers["content-type"].startswith("text/csv")
 
 
-@strict
 def test_recompute_does_not_move_last_seen():
     with fresh_db() as db:
         a = upsert_asset(db, {"hostname": "seen-01", "ip": "10.66.1.1"}, "wazuh")
@@ -40,12 +39,13 @@ def test_recompute_does_not_move_last_seen():
         assert db.get(Asset, a.id).last_seen.year == 2020
 
 
-@strict
 def test_host_scanned_without_a_previously_open_finding_closes_it(monkeypatch):
     host = NormAsset(hostname="rec-01", ip="10.66.2.1")
     v = NormVuln(hostname="rec-01", ip="10.66.2.1", vuln_id="CVE-2024-0001", cves=["CVE-2024-0001"], cvss=9.0,
                  severity="critical", external_id="1001")
     with fresh_db() as db:
         run_sync_with(db, "QUALYS_VMDR", FakeConnector(assets=[host], vulns=[v], emits_alerts=False), monkeypatch)
-        run_sync_with(db, "QUALYS_VMDR", FakeConnector(assets=[host], vulns=[], emits_alerts=False), monkeypatch)
+        second = FakeConnector(assets=[host], vulns=[], emits_alerts=False)
+        second.vuln_scope = [{"hostname": "rec-01", "ip": "10.66.2.1", "mac": None}]    # the connector declares the host complete
+        run_sync_with(db, "QUALYS_VMDR", second, monkeypatch)
         assert db.query(AssetVuln).filter(AssetVuln.status == "OPEN").count() == 0

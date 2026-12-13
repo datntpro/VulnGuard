@@ -134,6 +134,14 @@ class BaseConnector:
 
     def __init__(self, base_url: Optional[str], config: Dict[str, Any], secrets: Dict[str, str]):
         self.warnings: List[str] = []              # non-fatal problems of the last fetch (shown in the sync message)
+        # Reconcile scope: host keys ({hostname, ip, mac}) whose findings are COMPLETE in the last fetch. After a
+        # successful sync, open reports of this source on those hosts that were not reported again are closed.
+        # None (default) = no reconcile; a connector sets it only when it can prove the list is not cut short.
+        self.vuln_scope: Optional[List[Dict[str, Optional[str]]]] = None
+        self.alert_scope: Optional[List[Dict[str, Optional[str]]]] = None
+        # vendor lists that only cover findings seen after this time (Tenable export window): reports this source last
+        # made before it are not judged by absence
+        self.reconcile_since = None
         self.base_url = (base_url or "").rstrip("/")
         self.config = config or {}
         self.secrets = secrets or {}

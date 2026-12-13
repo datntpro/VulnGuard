@@ -7,7 +7,7 @@ import random
 from datetime import datetime, timedelta
 from typing import Any, Dict, List, Optional
 
-from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request
 from pydantic import BaseModel, field_validator
 from sqlalchemy.orm import Session
 
@@ -335,7 +335,8 @@ def claim_due_connectors(db, now: datetime) -> List[tuple]:
 
 
 @router.post("/{cid}/sync")
-def sync_connector(cid: str, background: BackgroundTasks, _=Depends(require_admin), db: Session = Depends(get_db)):
+def sync_connector(cid: str, background: BackgroundTasks, request: Request, force_reconcile: bool = False,
+                   _=Depends(require_admin), db: Session = Depends(get_db)):
     c = db.query(ConnectorConfig).filter(ConnectorConfig.id == cid).first()
     if not c:
         raise HTTPException(status_code=404, detail="Connector không tồn tại")
@@ -345,5 +346,10 @@ def sync_connector(cid: str, background: BackgroundTasks, _=Depends(require_admi
     token = claim_sync(db, cid)
     if not token:
         raise HTTPException(status_code=409, detail="Đang đồng bộ")
-    background.add_task(_sync_bg, cid, False, token)
+    if force_reconcile:
+        from api.services.audit_log import audit_event
+        user = getattr(request.state, "user", None)
+        audit_event("connectors", "connector.sync.force_reconcile", f"{getattr(user, 'id', '?')}/{getattr(user, 'email', '?')}",
+                    "started", connector_id=cid, connector=c.name)
+    background.add_task(_sync_bg, cid, force_reconcile, token)
     return {"started": True}

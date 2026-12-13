@@ -110,6 +110,9 @@ class Settings(BaseSettings):
     sync_heartbeat_seconds: int = 60
     sync_timeout_minutes: float = 120      # hard limit of one sync run (a hung vendor must not hold the queue)
 
+    # ── Inventory: an asset no connector has reported for this many days is shown as stale ──
+    stale_days: int = 30
+
     # ── Plugin (docs/PLUGINS.md) ──
     # VG_PLUGINS_DIR: thư mục chứa plugin đã ký. Rỗng → không nạp plugin nào.
     plugins_dir: str = Field(default="", validation_alias="VG_PLUGINS_DIR")

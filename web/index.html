@@ -745,6 +745,7 @@
         <option value="35">≥ 35 — Trung bình</option>
       </select>
       <select id="asset-source" onchange="invFilterChanged()" title="Lọc theo nguồn dữ liệu"><option value="">Mọi nguồn</option></select>
+      <select id="asset-stale" onchange="invFilterChanged()" title="Asset không connector nào báo cáo gần đây"><option value="">Mọi tình trạng</option><option value="true">Stale</option><option value="false">Còn mới</option></select>
       <select id="asset-sort" onchange="invFilterChanged()" title="Sắp xếp">
         <option value="risk">Sắp xếp: Rủi ro ↓</option>
         <option value="hostname">Sắp xếp: Hostname A→Z</option>
@@ -6393,7 +6394,7 @@ function renderAssetsTable(rows) {
       <tr class="vuln-row" style="cursor:pointer;" onclick="openAssetDrawer('${jsStr(a.id)}')">
         <td><div style="font-weight:600;">${escHtml(a.hostname || '—')}</div><div class="text-mono text-sm">${escHtml(a.ip || '')}</div></td>
         <td class="text-sm">${escHtml(a.os || '—')}${a.os_version ? ' <span style="color:var(--text3)">' + escHtml(a.os_version) + '</span>' : ''}</td>
-        <td>${riskScoreCell(a.risk_score, a.risk_band)}</td>
+        <td style="${a.stale ? 'opacity:.55;' : ''}">${riskScoreCell(a.risk_score, a.risk_band)}${a.stale ? ' <span class="badge badge-info" title="Không connector nào báo cáo asset này gần đây">stale</span>' : ''}</td>
         <td class="text-sm">${escHtml(EXPOSURE_LABEL[a.exposure] || a.exposure || '—')}</td>
         <td class="text-sm">${escHtml(CRITICALITY_LABEL[a.criticality] || a.criticality || '—')}</td>
         <td style="text-align:center;">${a.active_alert_count > 0 ? `<span style="color:var(--critical);font-weight:700;">⚠ ${a.active_alert_count}</span>` : '<span style="color:var(--text3)">0</span>'}</td>
@@ -6428,7 +6429,8 @@ function closeAssetDrawer() {
 
 function renderAssetDrawer(a) {
   assetEditOrig = a;
-  document.getElementById('asset-drawer-band').innerHTML = riskScoreCell(a.risk_score, a.risk_band);
+  document.getElementById('asset-drawer-band').innerHTML = riskScoreCell(a.risk_score, a.risk_band) +
+    (a.stale ? ' <span class="badge badge-info" title="Không connector nào báo cáo asset này gần đây">stale</span>' : '');
   document.getElementById('asset-drawer-host').textContent = a.hostname || a.ip || 'Asset';
   document.getElementById('asset-drawer-ip').textContent = [a.ip, a.mac].filter(Boolean).join('  ·  ');
   const rf = a.risk_factors || {};

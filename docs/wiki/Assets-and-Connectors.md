@@ -23,6 +23,13 @@ Endpoint:
 | POST | `/api/connectors/{cid}/sync` | Đồng bộ asset + alert (chạy nền; 409 nếu đang chạy) |
 | GET | `/api/connectors/scheduler` | `{enabled}`: scheduler có đang chạy không (ADMIN) |
 
+### Reconcile và asset "stale"
+
+- Sau một lần đồng bộ **thành công**, vuln mà connector này không còn báo cáo sẽ được đóng — chỉ với các host connector khai báo là đầy đủ: Qualys (danh sách detection không bị cắt), Tenable (export không chạm `max_records`), OpenVAS (danh sách kết quả dưới giới hạn 1000 dòng), Wazuh (agent gọi thành công và trả ít hơn một trang 500). Lỗi fetch, danh sách bị cắt hoặc lỗi ghi record → không đóng gì. Vuln còn được connector khác báo cáo vẫn **OPEN**. Trường workflow (owner/SLA…) không bị đụng.
+- **Guard**: nếu một lần chạy sẽ đóng > 50 % số vuln đang mở của connector (và > 20 dòng) thì không đóng gì, tin nhắn sync ghi "reconcile skipped … (guard)". ADMIN chạy lại bằng `POST /api/connectors/{id}/sync?force_reconcile=true` (ghi audit `connector.sync.force_reconcile`).
+- Alert EDR: cơ chế có sẵn (`alert_scope`, trạng thái `closed:not_reported`) nhưng **tắt** cho Trellix/Trend Micro cho tới khi xác minh API lọc alert mở.
+- `last_seen` = lần cuối một connector/import báo cáo asset (PATCH và recompute không còn đổi nó); `source_last_seen` lưu theo từng nguồn. Asset có ít nhất một nguồn connector mà không connector nào báo cáo trong `STALE_DAYS` (mặc định 30) là **stale**: hiện badge, không tính vào số đếm theo band của `/api/assets/summary` (trả riêng `stale`). Asset nhập tay/import không bao giờ stale. Không có gì bị xoá tự động.
+
 ### Connector quét lỗ hổng (VM): Qualys, OpenVAS, Wazuh, Tenable
 
 Các connector này ghi kết quả vào danh sách **Vulnerabilities** của asset (CVE, CVSS, trạng thái `OPEN`/`CLOSED`), **không** tạo alert EDR; alert chỉ đến từ connector EDR/XDR (Trellix, Trend Micro). Chỉ vuln `OPEN` được tính vào điểm risk.

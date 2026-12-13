@@ -37,6 +37,7 @@ class AssetFilter(BaseModel):
     band: Optional[Literal["CRITICAL", "HIGH", "MEDIUM", "LOW", "INFO"]] = None
     source: Optional[str] = Field(default=None, max_length=50)
     min_risk: float = Field(default=0, ge=0, le=100)
+    stale: Optional[bool] = None          # True: only stale assets, False: only fresh ones (see stale_clause)
     sort: Literal["risk", "hostname", "last_seen", "first_seen"] = "risk"
     order: Optional[Literal["asc", "desc"]] = None      # default: asc for hostname, desc for the others
     limit: int = Field(default=500, ge=1, le=MAX_LIMIT)
@@ -71,6 +72,30 @@ def _band_clause(band: str):
     return and_(*conds)
 
 
+def stale_clause(db: Session):
+    """SQL for "no connector reported this asset for STALE_DAYS": it has a connector source and ``last_seen`` is
+    older than the cut-off. Manual/import-only assets are never stale. ``last_seen`` is also moved by imports, so
+    an asset that a connector stopped reporting but a manual import touched counts as fresh here (the per-asset
+    ``stale`` flag of the API looks at the connector sources only)."""
+    from datetime import datetime, timedelta
+    from api.config import settings
+    from scanner.assets.service import connector_sources
+    if settings.stale_days <= 0:
+        return literal(False)
+    cutoff = datetime.utcnow() - timedelta(days=settings.stale_days)
+    has_conn = or_(*[_json_array_has(db, Asset.sources, s) for s in sorted(connector_sources())])
+    if db.get_bind().dialect.name != "sqlite":
+        return and_(Asset.last_seen.isnot(None), Asset.last_seen < cutoff, has_conn)
+    # same rule as is_stale(): newest report of any connector source (source_last_seen), falling back to last_seen
+    # for rows that have no per-source stamp of a connector
+    je = func.json_each(Asset.source_last_seen).table_valued("key", "value")
+    conn_keys = sorted(connector_sources())
+    recent = select(literal(1)).select_from(je).where(je.c.key.in_(conn_keys), je.c.value >= cutoff.isoformat()).exists()
+    any_stamp = select(literal(1)).select_from(je).where(je.c.key.in_(conn_keys)).exists()
+    fresh = or_(recent, and_(~any_stamp, Asset.last_seen >= cutoff))
+    return and_(has_conn, ~fresh)
+
+
 def asset_query(db: Session, f: AssetFilter, paged: bool = True) -> Query:
     qry = db.query(Asset)
     if f.q:
@@ -98,6 +123,9 @@ def asset_query(db: Session, f: AssetFilter, paged: bool = True) -> Query:
         qry = qry.filter(_json_array_has(db, Asset.sources, f.source.strip()))
     if f.min_risk:
         qry = qry.filter(func.coalesce(Asset.risk_score, 0.0) >= f.min_risk)
+    if f.stale is not None:
+        sc = stale_clause(db)
+        qry = qry.filter(sc if f.stale else ~sc)
     desc = (f.order or ("asc" if f.sort == "hostname" else "desc")) == "desc"
     if f.sort == "hostname":
         key = func.lower(func.coalesce(Asset.hostname, Asset.ip, ""))
@@ -114,17 +142,20 @@ def asset_count(db: Session, f: AssetFilter) -> int:
 
 
 def asset_aggregates(db: Session) -> dict:
-    """Totals per band and assets with active alerts, in one query."""
+    """Totals per band and assets with active alerts, in one query. Stale assets are counted in ``total`` and
+    ``stale`` only, not in the bands."""
     score = func.coalesce(Asset.risk_score, 0.0)
+    fresh = ~stale_clause(db)
     row = db.query(
         func.count(Asset.id),
-        func.coalesce(func.sum(case((score >= 80, 1), else_=0)), 0),
-        func.coalesce(func.sum(case((and_(score >= 60, score < 80), 1), else_=0)), 0),
-        func.coalesce(func.sum(case((and_(score >= 35, score < 60), 1), else_=0)), 0),
-        func.coalesce(func.sum(case((and_(score > 0, score < 35), 1), else_=0)), 0),
-        func.coalesce(func.sum(case((score <= 0, 1), else_=0)), 0),
+        func.coalesce(func.sum(case((and_(score >= 80, fresh), 1), else_=0)), 0),
+        func.coalesce(func.sum(case((and_(score >= 60, score < 80, fresh), 1), else_=0)), 0),
+        func.coalesce(func.sum(case((and_(score >= 35, score < 60, fresh), 1), else_=0)), 0),
+        func.coalesce(func.sum(case((and_(score > 0, score < 35, fresh), 1), else_=0)), 0),
+        func.coalesce(func.sum(case((and_(score <= 0, fresh), 1), else_=0)), 0),
         func.coalesce(func.sum(case((func.coalesce(Asset.active_alert_count, 0) > 0, 1), else_=0)), 0),
+        func.coalesce(func.sum(case((~fresh, 1), else_=0)), 0),
     ).one()
     return {"total": row[0],
             "by_band": {"CRITICAL": row[1], "HIGH": row[2], "MEDIUM": row[3], "LOW": row[4], "INFO": row[5]},
-            "with_active_alerts": row[6]}
+            "with_active_alerts": row[6], "stale": row[7]}

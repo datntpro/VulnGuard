@@ -15,7 +15,7 @@ from api.routes.auth import require_admin
 from api.services.audit_log import LongValue, audit_event
 from scanner.assets.query import AssetFilter, asset_aggregates, asset_count, asset_query
 from scanner.assets.scoring import band
-from scanner.assets.service import OWNER_MAX, has_bad_chars, TAG_MAX, TAGS_MAX, recompute_all, recompute_asset_risk
+from scanner.assets.service import OWNER_MAX, has_bad_chars, is_stale, TAG_MAX, TAGS_MAX, recompute_all, recompute_asset_risk
 
 router = APIRouter(prefix="/api/assets", tags=["assets"])
 
@@ -84,7 +84,7 @@ def _asset_out(a: Asset, detail: bool = False) -> dict:
         "edr_agent_present": a.edr_agent_present, "edr_health": a.edr_health,
         "active_alert_count": a.active_alert_count, "sources": a.sources or [],
         "risk_score": a.risk_score, "risk_band": band(a.risk_score or 0),
-        "last_seen": a.last_seen, "first_seen": a.first_seen,
+        "last_seen": a.last_seen, "first_seen": a.first_seen, "stale": is_stale(a),
         "user_set_fields": list(a.user_set_fields or []),
     }
     if detail:

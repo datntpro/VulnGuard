@@ -85,7 +85,10 @@ class Asset(Base):
     risk_score = Column(Float, default=0.0, index=True)  # 0..100 (điểm rủi ro tổng hợp)
     risk_factors = Column(JSON, nullable=True)           # breakdown để giải thích
     first_seen = Column(DateTime, server_default=func.now())
-    last_seen = Column(DateTime, server_default=func.now(), onupdate=func.now(), index=True)
+    # Last time a connector or import reported this asset. Set only by upsert_asset: a PATCH or a risk recompute
+    # must not look like "seen" (stale detection depends on it).
+    last_seen = Column(DateTime, server_default=func.now(), index=True)
+    source_last_seen = Column(JSON, nullable=True)       # {source: iso time of that source's last report}
     created_at = Column(DateTime, server_default=func.now())
 
     software = relationship("AssetSoftware", back_populates="asset", cascade="all, delete-orphan")

@@ -17,6 +17,7 @@ import asyncio
 import json
 import logging
 import time
+from datetime import datetime, timedelta
 from typing import Any, Dict, List, Optional
 
 import httpx
@@ -261,6 +262,13 @@ class TenableConnector(BaseConnector):
                         out.append(nv)
                 if self.truncated:
                     break
+        self.vuln_scope = None
+        # the export only lists findings seen within the window: older reports cannot be judged by absence
+        self.reconcile_since = datetime.utcnow() - timedelta(days=window)
+        if not self.truncated:
+            # hosts present in the export; one with zero OPEN findings is closed by its explicit FIXED rows
+            hosts = {(v.hostname, v.ip, v.mac): {"hostname": v.hostname, "ip": v.ip, "mac": v.mac} for v in out}
+            self.vuln_scope = list(hosts.values())
         if self.truncated:
             log.warning("Tenable export truncated at max_records=%d", max_records)
         if self.skipped_records:
