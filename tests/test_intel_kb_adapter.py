@@ -122,20 +122,37 @@ def test_direct_fetch_over_60mb_body_is_aborted(monkeypatch):
 def test_refresh_route_uses_the_signed_updater(monkeypatch):
     from scanner.knowledge import updater
     seen = []
-    monkeypatch.setattr(updater, "check_and_update", lambda *a, **k: (seen.append(1), {"updated": False, "reason": "đã mới nhất"})[1])
+    monkeypatch.setattr(updater, "check_and_update", lambda *a, **k: (seen.append(1), {"updated": False, "from": "1", "to": "1", "reason": "đã mới nhất"})[1])
     monkeypatch.setattr(feeds, "refresh_epss", lambda *a, **k: pytest.fail("direct download must not run"))
     assert client_as("ANALYST")[0].post("/api/intel/refresh").status_code == 403
     r = client_as("ADMIN")[0].post("/api/intel/refresh")
     assert r.status_code == 200 and r.json()["mode"] == "kb" and r.json()["epss"]["ok"] is True and seen
 
 
-def test_refresh_route_rescores_after_an_update(monkeypatch):
+def test_refresh_route_starts_the_rescoring_in_the_background(monkeypatch, caplog):
+    import logging
     from scanner.knowledge import updater
     monkeypatch.setattr(updater, "check_and_update", lambda *a, **k: {"updated": True, "from": "1", "to": "2"})
     called = []
-    monkeypatch.setattr(intel_refresh, "kb_changed", lambda bind, force=False: (called.append(1), {"ran": True})[1])
+    monkeypatch.setattr(intel_refresh, "start_background", lambda bind, force=False: called.append(1) or True)
+    caplog.set_level(logging.INFO, logger="vulnguard.audit")
     r = client_as("ADMIN")[0].post("/api/intel/refresh")
-    assert r.status_code == 200 and called and r.json()["after"] == {"ran": True}
+    assert r.status_code == 200 and called == [1] and r.json()["after"]["started"] is True
+    line = next(rec.getMessage() for rec in caplog.records if rec.getMessage().startswith("intel.refresh "))
+    assert "admin" not in line.split("actor=")[1][:8] if "actor=" in line else True
+
+
+def test_manual_kb_update_and_import_trigger_the_rescoring(monkeypatch, tmp_path):
+    from scanner.knowledge import updater
+    started = []
+    monkeypatch.setattr(intel_refresh, "start_background", lambda bind, force=False: started.append(1) or True)
+    monkeypatch.setattr(settings, "kb_manifest_url", "https://example.invalid/m.json")
+    monkeypatch.setattr(updater, "check_and_update", lambda *a, **k: {"updated": True})
+    c = client_as("ADMIN")[0]
+    assert c.post("/api/knowledge/update").status_code == 200 and started == [1]
+    monkeypatch.setattr(updater, "import_file", lambda *a, **k: {"version": "x", "advisory_count": 1})
+    r = c.post("/api/knowledge/import", files={"file": ("kb.sqlite", b"x")})
+    assert r.status_code == 200 and started == [1, 1]
 
 
 def test_direct_mode_is_opt_in(monkeypatch):
@@ -186,9 +203,60 @@ def test_scheduler_tick_runs_the_hook(monkeypatch):
     monkeypatch.setattr(scheduler, "_last_kb_check", None)
     monkeypatch.setattr(updater, "check_and_update", lambda *a, **k: {"updated": False, "reason": "đã mới nhất"})
     seen = []
-    monkeypatch.setattr(intel_refresh, "kb_changed", lambda bind, force=False: (seen.append(1), {"ran": False})[1])
+    monkeypatch.setattr(intel_refresh, "pending", lambda: True)
+    monkeypatch.setattr(intel_refresh, "start_background", lambda bind, force=False: seen.append(1) or True)
     asyncio.new_event_loop().run_until_complete(scheduler._kb_tick())
-    assert seen == [1]
+    assert seen == [1]                                           # started as a background job, not awaited
+
+
+def test_scheduler_rescoring_runs_even_with_auto_update_off(monkeypatch):
+    import asyncio
+    from api.services import scheduler
+    monkeypatch.setattr(settings, "kb_auto_update", False)
+    seen = []
+    monkeypatch.setattr(intel_refresh, "pending", lambda: True)
+    monkeypatch.setattr(intel_refresh, "start_background", lambda bind, force=False: seen.append(1) or True)
+    asyncio.new_event_loop().run_until_complete(scheduler._kb_tick())
+    assert seen == [1]                                           # the air-gapped case: import_file was the only update
+
+
+def test_pending_follows_the_processed_marker(kb):
+    with fresh_db() as db:
+        assert intel_refresh.pending() is False
+        kb.use(kb(version="2026.12.07"))
+        assert intel_refresh.pending() is True
+        intel_refresh.kb_changed(db.get_bind())
+        assert intel_refresh.pending() is False
+
+
+def test_kb_update_refreshes_epss_of_existing_rows(kb):
+    with fresh_db() as db:
+        a = _asset_with_vuln(db)
+        kb.use(kb(epss=[{"cve": "CVE-2024-0001", "epss": 0.1}], version="2026.12.01"))
+        intel_refresh.kb_changed(db.get_bind())
+        db.expire_all()
+        assert db.query(svc.AssetVuln).one().epss == 0.1
+        kb.use(kb("b", epss=[{"cve": "CVE-2024-0001", "epss": 0.8}], kev=[{"cve": "CVE-2024-0001"}], version="2026.12.02"))
+        intel_refresh.kb_changed(db.get_bind())
+        db.expire_all()
+        v = db.query(svc.AssetVuln).one()
+        assert v.epss == 0.8 and v.kev is True                   # overwritten, not only filled when empty
+
+
+def test_second_run_rechecks_the_version_after_waiting_for_the_lock(kb):
+    with fresh_db() as db:
+        _asset_with_vuln(db)
+        kb.use(kb(epss=[{"cve": "CVE-2024-0001", "epss": 0.1}], version="2026.12.03"))
+        results = []
+        svc.BULK_LOCK.acquire()
+        ts = [threading.Thread(target=lambda: results.append(intel_refresh.kb_changed(db.get_bind()))) for _ in range(2)]
+        for t in ts:
+            t.start()
+        time.sleep(0.3)
+        svc.BULK_LOCK.release()
+        for t in ts:
+            t.join(10)
+        assert sorted(r.get("ran") for r in results) == [False, True]            # the loser did not redo the pass
 
 
 # ── recompute: batched commits + shared lock ──

@@ -2,6 +2,7 @@
 Knowledge Base API — trạng thái KB, cập nhật ngay, import offline, tra cứu enrich.
 Chỉ admin được cập nhật/import. KB là file sqlite riêng, swap atomically (updater.py).
 """
+import asyncio
 import os
 import tempfile
 from typing import Optional
@@ -45,11 +46,16 @@ def status():
 
 
 @router.post("/update")
-def update_now(force: bool = False, _: object = Depends(require_admin)):
-    """Kiểm tra manifest vendor và tải bản mới nếu có (đồng bộ, trả kết quả)."""
+async def update_now(force: bool = False, _: object = Depends(require_admin)):
+    """Kiểm tra manifest vendor và tải bản mới nếu có; KB mới được tính lại điểm/khớp phần mềm ở nền."""
     if not settings.kb_manifest_url:
         raise HTTPException(400, "Chưa cấu hình kb_manifest_url")
-    return updater.check_and_update(force=force)
+    res = await asyncio.to_thread(updater.check_and_update, force=force)
+    if res.get("updated"):
+        from api.database import engine
+        from scanner.assets.intel_refresh import start_background
+        start_background(engine)
+    return res
 
 
 @router.post("/import")
@@ -64,7 +70,10 @@ async def import_offline(file: UploadFile = File(...), sha256: Optional[str] = N
     try:
         tmp.write(await file.read())
         tmp.close()
-        meta = updater.import_file(tmp.name, store.kb_path(), expected_sha256=sha256)
+        meta = await asyncio.to_thread(updater.import_file, tmp.name, store.kb_path(), expected_sha256=sha256)
+        from api.database import engine
+        from scanner.assets.intel_refresh import start_background
+        start_background(engine)                       # air-gapped installs get the same rescoring as auto-updates
         return {"ok": True, "version": meta.get("version"),
                 "advisory_count": meta.get("advisory_count", 0)}
     except ValueError as e:

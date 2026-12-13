@@ -12,6 +12,7 @@ import io
 import json
 import logging
 import os
+import threading
 import time
 import zlib
 from collections import OrderedDict
@@ -92,21 +93,16 @@ def _gunzip(data: bytes) -> bytes:
 
 # ── Knowledge-base adapter ──
 _KB_CACHE_MAX = 50_000
-_kb_lru: "OrderedDict[Tuple[str, str], object]" = OrderedDict()
-_kb_sig = None
+_kb_lru: "OrderedDict[Tuple[object, str, str], object]" = OrderedDict()
+_kb_lock = threading.Lock()                 # the LRU is shared by the API threads, the scheduler and the job threads
 
 
 def _kb():
-    """The (thread-local) KB reader when the KB carries EPSS or KEV data, else None. Drops the LRU when the file
-    was swapped by an update."""
-    global _kb_sig
+    """The (thread-local) KB reader when the KB carries EPSS or KEV data, else None."""
     from scanner.knowledge.reader import get_reader
     r = get_reader()
     if r is None:
         return None
-    if _kb_sig != (r.path, r.sig):
-        _kb_lru.clear()
-        _kb_sig = (r.path, r.sig)
     return r if r.has_intel else None
 
 
@@ -114,14 +110,16 @@ def _kb_lookup(kind: str, cve: str):
     r = _kb()
     if r is None:
         return False, None
-    key = (kind, cve)
-    if key in _kb_lru:
-        _kb_lru.move_to_end(key)
-        return True, _kb_lru[key]
+    key = ((r.path, r.sig), kind, cve)              # a swapped KB file has another signature: old entries never hit
+    with _kb_lock:
+        if key in _kb_lru:
+            _kb_lru.move_to_end(key)
+            return True, _kb_lru[key]
     val = r.epss(cve) if kind == "epss" else r.is_kev(cve)
-    _kb_lru[key] = val
-    if len(_kb_lru) > _KB_CACHE_MAX:
-        _kb_lru.popitem(last=False)
+    with _kb_lock:
+        _kb_lru[key] = val
+        while len(_kb_lru) > _KB_CACHE_MAX:
+            _kb_lru.popitem(last=False)
     return True, val
 
 

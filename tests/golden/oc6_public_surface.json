@@ -416,7 +416,7 @@
    "/api/scm/schedules": "7fa7d09ed023d765",
    "/api/scm/schedules/{sch_id}": "c52e6ba390d60fbb",
    "/api/knowledge/status": "56335b32fbe936ac",
-   "/api/knowledge/update": "1cd957f844d678c7",
+   "/api/knowledge/update": "b70a6e06eced9db9",
    "/api/knowledge/import": "9be6051fec0395fa",
    "/api/knowledge/cwe": "69f488e5410e176e",
    "/api/knowledge/enrich": "18f092fff4ae4a7b",
@@ -542,6 +542,6 @@
    "Workflow": "f9d6c7cee120d963"
   },
   "rest": "ace9f937674a12fa",
-  "whole": "1e6a1f92508b6fc5"
+  "whole": "8f148bb032d7cb6f"
  }
 }

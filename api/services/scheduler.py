@@ -59,11 +59,17 @@ async def _tick():
 
 
 async def _kb_tick():
-    """Kiểm tra + tải bản KB mới theo chu kỳ kb_update_interval_hours."""
+    """Kiểm tra + tải bản KB mới theo chu kỳ kb_update_interval_hours; rescoring/matching chạy nền (single-flight)."""
     global _last_kb_check
     from datetime import timedelta
 
     from api.config import settings
+    from api.database import engine
+    from scanner.assets import intel_refresh
+    # a KB that arrived by manual import/update (or while the API was down) is rescored whatever the auto-update
+    # settings are; the work itself runs as a background job so this loop never waits for it
+    if intel_refresh.pending():
+        intel_refresh.start_background(engine)
     if not (settings.kb_auto_update and settings.kb_manifest_url):
         return
     now = datetime.utcnow()
@@ -75,14 +81,9 @@ async def _kb_tick():
     res = await asyncio.to_thread(updater.check_and_update)
     if res.get("updated"):
         logger.info("[scheduler] KB cập nhật %s → %s", res.get("from"), res.get("to"))
+        intel_refresh.start_background(engine)
     else:
         logger.debug("[scheduler] KB: %s", res.get("reason"))
-    # new KB (also after a restart that missed one): rescore every asset and re-run the matcher, once per version
-    from api.database import engine
-    from scanner.assets.intel_refresh import kb_changed
-    out = await asyncio.to_thread(kb_changed, engine)
-    if out.get("ran"):
-        logger.info("[scheduler] KB %s: rescored %s asset(s)", out.get("version"), out.get("rescored"))
 
 
 async def _connector_tick():

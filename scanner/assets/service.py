@@ -682,12 +682,18 @@ def backfill_vuln_reporters(engine) -> int:
     return n
 
 
-def recompute_asset_risk(db: Session, asset: Asset) -> float:
-    """Enrich + chấm điểm từng vuln MỞ, rồi tổng hợp điểm asset. Vuln đã đóng không tính. Trả risk_score."""
-    active_alerts = db.query(AssetAlert).filter(
-        AssetAlert.asset_id == asset.id,
-        func.lower(AssetAlert.status).notin_(_CLOSED_ALERT),
-    ).count()
+def recompute_asset_risk(db: Session, asset: Asset, refresh_intel: bool = False,
+                         active_alerts: Optional[int] = None) -> float:
+    """Enrich + chấm điểm từng vuln MỞ, rồi tổng hợp điểm asset. Vuln đã đóng không tính. Trả risk_score.
+
+    `refresh_intel=True` overwrites each row's EPSS/KEV with the current intel (used after a knowledge-base update:
+    without it only empty values are filled and old EPSS stays). `active_alerts` lets a batch caller pass a count it
+    already computed with one grouped query."""
+    if active_alerts is None:
+        active_alerts = db.query(AssetAlert).filter(
+            AssetAlert.asset_id == asset.id,
+            func.lower(AssetAlert.status).notin_(_CLOSED_ALERT),
+        ).count()
     asset.active_alert_count = active_alerts
     scores = []
     closed = 0
@@ -706,10 +712,13 @@ def recompute_asset_risk(db: Session, asset: Asset) -> float:
                              "until": v.accepted_until.isoformat() if v.accepted_until else None})
             continue
         if CVE_RE.fullmatch(v.cve or ""):
-            if v.epss is None:
-                v.epss = epss_for(v.cve)
-            if not v.kev:
-                v.kev = is_kev(v.cve)
+            if refresh_intel:
+                v.epss, v.kev = epss_for(v.cve), is_kev(v.cve)
+            else:
+                if v.epss is None:
+                    v.epss = epss_for(v.cve)
+                if not v.kev:
+                    v.kev = is_kev(v.cve)
         r = score_vuln_row(v, asset)
         v.risk_score = r["score"]
         scores.append(r["score"])

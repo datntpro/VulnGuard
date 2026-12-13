@@ -35,8 +35,21 @@ def _mark(kb_file: str, version: str) -> None:
     os.replace(tmp, _marker(kb_file))
 
 
+def pending() -> bool:
+    """True when a KB is installed whose version has not been rescored yet (cheap: one stat + one small file)."""
+    from scanner.knowledge.reader import get_reader
+    from scanner.knowledge.store import kb_path
+    r = get_reader()
+    return bool(r is not None and r.version and processed_version(kb_path()) != r.version)
+
+
 def kb_changed(bind, force: bool = False) -> Dict[str, Any]:
-    """Rescore + rematch when the KB version differs from the last processed one. Returns what was done."""
+    """Rescore + rematch when the KB version differs from the last processed one. Returns what was done.
+    Blocking and long: start it with `scanner.assets.jobs.start("kb_changed", kb_changed, engine)`."""
+    from sqlalchemy import func
+    from sqlalchemy.orm import selectinload, sessionmaker
+    from api.asset_models import AssetAlert
+    from scanner.assets.service import _CLOSED_ALERT
     from scanner.inventory.matcher import run_matcher
     from scanner.knowledge.reader import get_reader
     from scanner.knowledge.store import kb_path
@@ -48,15 +61,20 @@ def kb_changed(bind, force: bool = False) -> Dict[str, Any]:
     if not force and version and processed_version(path) == version:
         return {"ran": False, "reason": "already processed", "version": version}
     with BULK_LOCK:
-        from sqlalchemy.orm import sessionmaker
+        if not force and version and processed_version(path) == version:     # another run finished while we waited
+            return {"ran": False, "reason": "already processed", "version": version}
         maker = sessionmaker(autocommit=False, autoflush=False, bind=bind)
         n = 0
         with maker() as db:
             ids = [r[0] for r in db.query(Asset.id).order_by(Asset.id).all()]
         for i in range(0, len(ids), RECOMPUTE_BATCH):
+            chunk = ids[i:i + RECOMPUTE_BATCH]
             with maker() as db:
-                for a in db.query(Asset).filter(Asset.id.in_(ids[i:i + RECOMPUTE_BATCH])).all():
-                    recompute_asset_risk(db, a)
+                alerts = dict(db.query(AssetAlert.asset_id, func.count(AssetAlert.id))
+                              .filter(AssetAlert.asset_id.in_(chunk), func.lower(AssetAlert.status).notin_(_CLOSED_ALERT))
+                              .group_by(AssetAlert.asset_id).all())
+                for a in db.query(Asset).options(selectinload(Asset.vulns)).filter(Asset.id.in_(chunk)).all():
+                    recompute_asset_risk(db, a, refresh_intel=True, active_alerts=alerts.get(a.id, 0))
                     n += 1
                 db.commit()
         logger.info("[intel] KB %s: %s asset(s) rescored", version, n)
@@ -66,3 +84,9 @@ def kb_changed(bind, force: bool = False) -> Dict[str, Any]:
         if version:
             _mark(path, version)
     return {"ran": True, "version": version, "rescored": n, "matcher": m}
+
+
+def start_background(bind, force: bool = False) -> bool:
+    """Start `kb_changed` as the single-flight background job (needs a running event loop). True when started."""
+    from scanner.assets import jobs
+    return jobs.start("kb_changed", kb_changed, bind, force)
