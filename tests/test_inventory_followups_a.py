@@ -408,3 +408,12 @@ def test_failed_recompute_job_is_audited(monkeypatch, caplog):
                                  for r in caplog.records))
         jobs._status.pop("recompute", None)
         jobs._tasks.pop("recompute", None)
+
+
+def test_unconfirmed_binary_match_ignores_variant_matcher_sources():
+    from types import SimpleNamespace
+    open_ = {"status": "OPEN"}
+    mk = lambda rep: SimpleNamespace(match_method="binary_name", reporters=rep)
+    assert svc._unconfirmed_binary_match(mk({"vg_match": open_}))
+    assert svc._unconfirmed_binary_match(mk({"vg_match_cpe": open_}))             # variant source: not a scanner
+    assert not svc._unconfirmed_binary_match(mk({"vg_match_cpe": open_, "tenable_io": open_}))

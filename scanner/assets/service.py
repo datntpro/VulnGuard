@@ -686,7 +686,7 @@ def _unconfirmed_binary_match(v) -> bool:
     """A finding only the matcher's binary-name fallback reports (no scanner confirms it): too weak to raise risk."""
     if getattr(v, "match_method", None) != "binary_name":
         return False
-    return not any(k != "vg_match" and (x or {}).get("status") == VULN_OPEN for k, x in (v.reporters or {}).items())
+    return not any(not k.startswith(MATCHER_SOURCE) and (x or {}).get("status") == VULN_OPEN for k, x in (v.reporters or {}).items())
 
 
 def recompute_asset_risk(db: Session, asset: Asset, refresh_intel: bool = False,
