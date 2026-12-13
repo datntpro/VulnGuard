@@ -66,7 +66,7 @@ class Asset(Base):
 
     criticality = Column(Enum(Criticality), default=Criticality.MEDIUM)
     exposure = Column(Enum(Exposure), default=Exposure.UNKNOWN)
-    owner = Column(String(200), nullable=True)
+    owner = Column(String(200), nullable=True, index=True)
     tags = Column(JSON, default=list)
     user_set_fields = Column(JSON, default=list)         # fields edited by a user; connectors do not overwrite them
 
@@ -82,10 +82,10 @@ class Asset(Base):
     active_alert_count = Column(Integer, default=0)
 
     sources = Column(JSON, default=list)                 # ["fortinac","trellix",...]
-    risk_score = Column(Float, default=0.0)              # 0..100 (điểm rủi ro tổng hợp)
+    risk_score = Column(Float, default=0.0, index=True)  # 0..100 (điểm rủi ro tổng hợp)
     risk_factors = Column(JSON, nullable=True)           # breakdown để giải thích
     first_seen = Column(DateTime, server_default=func.now())
-    last_seen = Column(DateTime, server_default=func.now(), onupdate=func.now())
+    last_seen = Column(DateTime, server_default=func.now(), onupdate=func.now(), index=True)
     created_at = Column(DateTime, server_default=func.now())
 
     software = relationship("AssetSoftware", back_populates="asset", cascade="all, delete-orphan")

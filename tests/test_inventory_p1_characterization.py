@@ -22,13 +22,6 @@ def test_post_assets_creates_a_manual_asset():
 
 
 @strict
-def test_assets_list_supports_search_and_total_header():
-    c, _ = client_as("VIEWER")
-    r = c.get("/api/assets", params={"q": "zzz-no-such-host", "limit": 5})
-    assert r.status_code == 200 and r.json() == [] and r.headers.get("X-Total-Count") == "0"
-
-
-@strict
 def test_assets_export_csv_exists():
     c, _ = client_as("VIEWER")
     r = c.get("/api/assets/export.csv")

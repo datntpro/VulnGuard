@@ -38,19 +38,16 @@ def _find_asset(db, q: str):
 @mcp.tool()
 def query_assets(min_risk: float = 0, source: Optional[str] = None, limit: int = 50) -> list:
     """Liệt kê asset, lọc theo risk tối thiểu và/hoặc nguồn (fortinac/trellix/...), sắp theo risk giảm dần."""
-    from api.asset_models import Asset
+    from scanner.assets.query import AssetFilter, asset_query
     from scanner.assets.scoring import band
     db = _db()
     try:
-        rows = db.query(Asset).all()
-        if source:
-            rows = [a for a in rows if source in (a.sources or [])]
-        rows = [a for a in rows if (a.risk_score or 0) >= min_risk]
-        rows.sort(key=lambda a: a.risk_score or 0, reverse=True)
+        f = AssetFilter(min_risk=max(0.0, min(float(min_risk or 0), 100.0)), source=(source or None) and source[:50],
+                        limit=max(1, min(int(limit or 50), 200)))
         return [{"hostname": a.hostname, "ip": a.ip, "risk_score": a.risk_score,
                  "risk_band": band(a.risk_score or 0), "active_alerts": a.active_alert_count,
                  "exposure": a.exposure.value if a.exposure else None, "sources": a.sources or []}
-                for a in rows[:limit]]
+                for a in asset_query(db, f).all()]
     finally:
         db.close()
 
@@ -106,16 +103,14 @@ def cve_intel(cve: str) -> dict:
 @mcp.tool()
 def asset_risk_summary() -> dict:
     """Thống kê rủi ro toàn bộ inventory + top asset rủi ro cao nhất."""
+    from sqlalchemy import func
     from api.asset_models import Asset
-    from scanner.assets.scoring import band
+    from scanner.assets.query import asset_aggregates
     db = _db()
     try:
-        rows = db.query(Asset).all()
-        bands = {"CRITICAL": 0, "HIGH": 0, "MEDIUM": 0, "LOW": 0, "INFO": 0}
-        for a in rows:
-            bands[band(a.risk_score or 0)] += 1
-        top = sorted(rows, key=lambda a: a.risk_score or 0, reverse=True)[:10]
-        return {"total": len(rows), "by_band": bands,
+        agg = asset_aggregates(db)
+        top = db.query(Asset).order_by(func.coalesce(Asset.risk_score, 0.0).desc(), Asset.id).limit(10).all()
+        return {"total": agg["total"], "by_band": agg["by_band"],
                 "top_risk": [{"hostname": a.hostname, "risk_score": a.risk_score} for a in top]}
     finally:
         db.close()

@@ -70,13 +70,14 @@ def overview(db: Session = Depends(get_db)):
         for s in _SEVS:
             totals[s] += src[s]
 
-    # ── Asset risk ──
-    assets = db.query(Asset).all()
-    asset_bands = {b: 0 for b in _SEVS}
-    for a in assets:
-        asset_bands[band(a.risk_score or 0)] += 1
-    top_assets = sorted(assets, key=lambda a: a.risk_score or 0, reverse=True)[:8]
-    active_alert_assets = [a for a in assets if (a.active_alert_count or 0) > 0]
+    # ── Asset risk ── (aggregated in SQL; only the top rows are loaded)
+    from sqlalchemy import func
+    from scanner.assets.query import asset_aggregates
+    agg = asset_aggregates(db)
+    asset_bands = dict(agg["by_band"])
+    top_assets = (db.query(Asset).order_by(func.coalesce(Asset.risk_score, 0.0).desc(), Asset.id).limit(8).all())
+    active_alert_assets = agg["with_active_alerts"]
+    edr_monitored = db.query(func.count(Asset.id)).filter(Asset.edr_agent_present.is_(True)).scalar() or 0
 
     # ── Việc đang chờ / đang chạy ──
     active_runs = db.query(PentestRun).filter(PentestRun.status.in_(
@@ -90,11 +91,11 @@ def overview(db: Session = Depends(get_db)):
     coverage = {
         "projects": db.query(Project).count(),
         "domains": db.query(Domain).count(),
-        "assets": len(assets),
+        "assets": agg["total"],
         "connectors": len(connectors),
         "connectors_ok": sum(1 for c in connectors if c.last_sync_status == "ok"),
         "engagements": db.query(Engagement).count(),
-        "edr_monitored": sum(1 for a in assets if a.edr_agent_present),
+        "edr_monitored": edr_monitored,
     }
 
     # ── Top rủi ro hợp nhất (asset + finding critical) ──
@@ -124,7 +125,7 @@ def overview(db: Session = Depends(get_db)):
         "findings_total": totals,
         "findings_open_total": sum(totals.values()),
         "asset_bands": asset_bands,
-        "assets_with_active_alerts": len(active_alert_assets),
+        "assets_with_active_alerts": active_alert_assets,
         "top_risks": top_risks,
         "top_assets": [{"id": a.id, "hostname": a.hostname, "ip": a.ip,
                         "risk_score": a.risk_score, "band": band(a.risk_score or 0),
@@ -165,7 +166,7 @@ def _posture_score(findings_totals, asset_bands, active_alert_assets) -> Dict:
     w = {"CRITICAL": 10, "HIGH": 5, "MEDIUM": 2, "LOW": 0.5, "INFO": 0}
     f = sum(w[s] * findings_totals.get(s, 0) for s in w)
     a = asset_bands.get("CRITICAL", 0) * 10 + asset_bands.get("HIGH", 0) * 4
-    alert = len(active_alert_assets) * 8
+    alert = active_alert_assets * 8
     raw = f + a + alert
     # Chuẩn hoá log để không vọt 100 ngay: score = 100*(1 - 1/(1+raw/50))
     score = round(100 * (1 - 1 / (1 + raw / 50.0)), 1) if raw > 0 else 0.0

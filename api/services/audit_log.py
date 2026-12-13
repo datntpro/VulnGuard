@@ -27,12 +27,18 @@ def configure_audit_logging() -> logging.Logger:
     return lg
 
 
+class LongValue(str):
+    """A string field that may be longer than the default cap (still bounded, still repr-quoted)."""
+    audit_limit = 1500
+
+
 def _quote(value: Any) -> str:
     """repr()-style quoting of a value truncated to 200 chars: control characters are escaped,
     so a value can never start a new log line or inject extra key=value pairs."""
     s = str(value)
-    if len(s) > _MAX_VALUE:
-        s = s[:_MAX_VALUE] + "..."
+    limit = getattr(value, "audit_limit", _MAX_VALUE)
+    if len(s) > limit:
+        s = s[:limit] + "..."
     return repr(s)
 
 
