@@ -2,7 +2,7 @@
    Loaded by index.html; uses its globals: API, check401, errText, escHtml, loadAssets. */
 (function () {
   const PAGE_SIZE = 50;
-  const FIELDS = { q: 'asset-q', tag: 'asset-tag', owner: 'asset-owner', asset_type: 'asset-type', band: 'asset-band' };
+  const FIELDS = { q: 'asset-q', tag: 'asset-tag', owner: 'asset-owner', asset_type: 'asset-type', band: 'asset-band', stale: 'asset-stale' };
   const state = { page: 0, total: 0 };
   let debounce = null;
 

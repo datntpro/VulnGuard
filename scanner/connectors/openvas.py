@@ -81,6 +81,17 @@ def parse_results_xml(xml_text: str) -> List[NormVuln]:
     return out
 
 
+RESULT_ROWS = 1000
+
+
+def result_count(xml_text: str):
+    """Number of <result> elements in a get_results response; None when the XML cannot be read."""
+    try:
+        return sum(1 for _ in ET.fromstring(xml_text).iter("result"))
+    except (DefusedXmlException, ET.ParseError):
+        return None
+
+
 def parse_assets_xml(xml_text: str) -> List[NormAsset]:
     """Pure: <get_assets_response><asset type=host>… → NormAsset."""
     out = []
@@ -152,5 +163,17 @@ class OpenVASConnector(BaseConnector):
 
     async def fetch_vulns(self) -> List[NormVuln]:
         import asyncio
-        xml = await asyncio.to_thread(self._run, lambda g: g.get_results(filter_string="rows=1000 severity>0 apply_overrides=1"))
-        return parse_results_xml(xml if isinstance(xml, str) else str(xml))
+        xml = await asyncio.to_thread(self._run, lambda g: g.get_results(
+            filter_string=f"rows={RESULT_ROWS} severity>0 apply_overrides=1"))
+        xml = xml if isinstance(xml, str) else str(xml)
+        out = parse_results_xml(xml)
+        # GMP results have no "fixed" state: a finding disappears from the list when it is gone. Hosts that appear in
+        # a list that is not cut at the row limit are reconciled (hosts with no result at all are left alone).
+        self.vuln_scope = None
+        if result_count(xml) is not None and result_count(xml) < RESULT_ROWS:
+            hosts = {(v.hostname, v.ip): {"hostname": v.hostname, "ip": v.ip, "mac": None} for v in out}
+            self.vuln_scope = list(hosts.values())
+        else:
+            self.warnings.append(f"result list reached the {RESULT_ROWS}-row limit or could not be read; "
+                                 "reconcile skipped")
+        return out

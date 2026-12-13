@@ -9,7 +9,7 @@ import logging
 import math
 import re
 import unicodedata
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Dict, List, Optional
 
 from sqlalchemy import func, inspect as sa_inspect, update as sa_update
@@ -263,9 +263,47 @@ def upsert_asset(db: Session, norm: Dict, source: str) -> Asset:
         asset.tags = cap_tags(asset.tags or [], norm["tags"])
     asset.hostname_short = short_name(norm_host(asset.hostname)) if asset.hostname else None
     asset.sources = sorted(set((asset.sources or []) + [source]))
-    asset.last_seen = datetime.utcnow()
+    now = datetime.utcnow()
+    asset.last_seen = now
+    asset.source_last_seen = {**(asset.source_last_seen if isinstance(asset.source_last_seen, dict) else {}),
+                              source: now.isoformat()}
     db.flush()
     return asset
+
+
+def find_asset(db: Session, keys: Dict) -> Optional[Asset]:
+    """The existing asset these host keys identify (same rules as upsert_asset), or None. Never creates."""
+    mac, host, ip, _ = _keys(keys)
+    if not (mac or host or ip):
+        return None
+    return _find_existing(db, mac, host, ip, named=invalid_hostname(keys.get("hostname")))
+
+
+def connector_sources() -> set:
+    from api.connector_models import ConnectorKind
+    return {k.value.lower() for k in ConnectorKind}
+
+
+def is_stale(asset: Asset, now: Optional[datetime] = None, stale_days: Optional[int] = None) -> bool:
+    """True when the asset has at least one connector source and none of them reported it within stale_days.
+    Manual / import-only assets are never stale. Assets without per-source history (rows from before m0023) fall
+    back to ``last_seen``."""
+    from api.config import settings
+    now = now or datetime.utcnow()
+    days = settings.stale_days if stale_days is None else stale_days
+    conn = connector_sources() & set(asset.sources or [])
+    if not conn or days <= 0:
+        return False
+    seen = asset.source_last_seen if isinstance(asset.source_last_seen, dict) else {}
+    stamps = [str(seen[s]) for s in conn if seen.get(s)]
+    if stamps:
+        try:
+            latest = max(datetime.fromisoformat(t) for t in stamps)
+        except ValueError:
+            latest = asset.last_seen
+    else:
+        latest = asset.last_seen
+    return latest is not None and latest < now - timedelta(days=days)
 
 
 def replace_software(db: Session, asset: Asset, items: List[Dict], source: str):
@@ -300,7 +338,8 @@ def upsert_alert(db: Session, asset: Asset, norm: Dict, source: str):
 _VENDOR_ID_RE = re.compile(r"(QID|TENABLE|OPENVAS)-[A-Za-z0-9.\-]{1,40}", re.ASCII)
 _SEVERITIES = {"critical": "critical", "high": "high", "medium": "medium", "moderate": "medium",
                "low": "low", "info": "info", "informational": "info", "untriaged": "info"}
-_CLOSED_ALERT = ("closed", "resolved", "fixed", "dismissed", "false_positive")
+NOT_REPORTED = "closed:not_reported"       # alert the vendor stopped reporting (reconcile)
+_CLOSED_ALERT = ("closed", "resolved", "fixed", "dismissed", "false_positive", NOT_REPORTED)
 
 
 def valid_vuln_id(vuln_id) -> Optional[str]:
@@ -573,15 +612,25 @@ def backfill_hostname_short(engine) -> int:
         if not conn.execute(text("SELECT 1 FROM pentest_schema_migrations "
                                  "WHERE name = 'inventory_hostname_backfill_pending'")).first():
             return 0
-    n = split = renamed = 0
+    n = split = renamed = ip_conflicts = 0
     groups: Dict[str, List[Asset]] = {}
     with Session(bind=engine) as db:
         for a in db.query(Asset).filter((Asset.hostname.isnot(None)) | (Asset.mac.isnot(None))).all():
             if a.mac and norm_mac(a.mac) and norm_mac(a.mac) != a.mac:
                 a.mac = norm_mac(a.mac)
             if a.hostname and norm_ip(a.hostname.strip().rstrip(".")):
+                hip = norm_ip(a.hostname.strip().rstrip("."))
                 if not a.ip:
-                    a.ip = norm_ip(a.hostname.strip().rstrip("."))
+                    a.ip = hip
+                elif a.ip != hip:
+                    # the asset already has its own IP: keep it, the IP-valued hostname is dropped (logged)
+                    ip_conflicts += 1
+                    logger.info("[Startup] inventory: asset %s keeps ip %s; IP-valued hostname %s dropped",
+                                a.id, a.ip, hip)
+                if (a.dedup_key or "").startswith("host:") and norm_ip(a.dedup_key[5:]) == hip:
+                    free = "ip:" + hip
+                    if not db.query(Asset).filter(Asset.dedup_key == free, Asset.id != a.id).first():
+                        a.dedup_key = free
                 a.hostname = None
             if a.hostname:
                 h = norm_host(a.hostname)
@@ -591,7 +640,7 @@ def backfill_hostname_short(engine) -> int:
                 if h:
                     groups.setdefault(short_name(h), []).append(a)
                     key = (a.dedup_key or "")
-                    if key.startswith("host:") and key[5:] not in (h, short_name(h)):
+                    if key.startswith("host:") and norm_host(key[5:]) not in (h, short_name(h)):
                         renamed += 1
         for members in groups.values():
             if any("." not in norm_host(m.hostname) for m in members) and \
@@ -604,7 +653,8 @@ def backfill_hostname_short(engine) -> int:
         conn.commit()
     logger.warning("[Startup] inventory: hostname_short filled for %s asset(s); to review manually (not merged "
                    "automatically): %s hostname group(s) with a short-name asset next to a qualified one, "
-                   "%s asset(s) whose hostname differs from the host they were created for", n, split, renamed)
+                   "%s asset(s) whose hostname differs from the host they were created for; %s IP-valued hostname(s) "
+                   "dropped because the asset keeps another IP", n, split, renamed, ip_conflicts)
     return n
 
 

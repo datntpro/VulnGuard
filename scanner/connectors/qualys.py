@@ -89,6 +89,21 @@ def parse_detections_xml(xml_text: str) -> List[NormVuln]:
     return out
 
 
+def parse_detection_hosts(xml_text: str):
+    """Pure: ``(host keys, truncated)``. ``truncated`` is True when the response carries a WARNING element (Qualys
+    adds one with the next-page URL when truncation_limit cut the list). Unparseable XML → ``(None, True)``."""
+    root = _safe_root(xml_text)
+    if root is None or (root.tag != "RESPONSE" and root.find(".//RESPONSE") is None):
+        return None, True            # not a Qualys API answer (e.g. a proxy's HTML page): nothing is proven complete
+    truncated = next(root.iter("WARNING"), None) is not None
+    hosts = []
+    for h in root.iter("HOST"):
+        ip, dns = _txt(h, "IP"), _txt(h, "DNS")
+        if ip or dns:
+            hosts.append({"hostname": dns, "ip": ip, "mac": None})
+    return hosts, truncated
+
+
 def _num(v) -> Optional[float]:
     try:
         f = float(str(v).strip())
@@ -170,9 +185,14 @@ class QualysConnector(BaseConnector):
     async def fetch_vulns(self) -> List[NormVuln]:
         self.warnings = []
         lim = int(self.config.get("truncation_limit", 1000) or 1000)
-        vulns = parse_detections_xml(await self._get(
+        self.vuln_scope = None
+        xml = await self._get(
             f"/api/2.0/fo/asset/host/vm/detection/?action=list&truncation_limit={lim}"
-            "&status=New,Active,Re-Opened,Fixed&show_igs=0"))
+            "&status=New,Active,Re-Opened,Fixed&show_igs=0")
+        vulns = parse_detections_xml(xml)
+        hosts, truncated = parse_detection_hosts(xml)
+        if truncated:
+            self.warnings.append("detection list truncated by Qualys; reconcile skipped")
         qids = sorted({(v.external_id or "")[4:] for v in vulns if v.external_id},
                       key=lambda q: (len(q), q))
         batch = max(1, min(int(self.config.get("kb_batch", 300) or 300), 1000))
@@ -188,4 +208,6 @@ class QualysConnector(BaseConnector):
                     log.warning("[%s] knowledge base lookup failed: %s", __name__, e)
                     self.warnings.append(f"knowledge base lookup failed ({describe_error(e)[:120]}); "
                                          "findings in that batch keep QID ids without CVE/CVSS")
+        if not truncated and hosts is not None:
+            self.vuln_scope = hosts
         return merge_kb(vulns, kb)

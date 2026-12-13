@@ -287,7 +287,7 @@
    "/api/pentest/engagements/{eng_id}/proxy/stop": "3a98d91c494d2e3a",
    "/api/pentest/internal/traffic": "7608dc67b7fa7219",
    "/api/pentest/engagements/{eng_id}/test-accounts": "0f5b5bffe6efd8c3",
-   "/api/assets": "5527f63b2a880baf",
+   "/api/assets": "536666a0e92ba5cc",
    "/api/assets/summary": "4686890d7b085751",
    "/api/assets/{asset_id}": "c1fc37958767056b",
    "/api/assets/recompute": "284ee5278a14d6ee",
@@ -298,7 +298,7 @@
    "/api/connectors": "24e79ca38f683574",
    "/api/connectors/{cid}": "ae106c4da7b42011",
    "/api/connectors/{cid}/test": "b0f4f871a53b4822",
-   "/api/connectors/{cid}/sync": "52c4b438d5d5a60f",
+   "/api/connectors/{cid}/sync": "69a9f97b5c13ac0c",
    "/api/dashboard/overview": "a46802cee75e8e26",
    "/api/dashboard/compliance": "c759e08b1e9199d1",
    "/api/projects": "0f5f1ffefe6152dc",
@@ -517,6 +517,6 @@
    "WebScanCreate": "9a67c06565d40357"
   },
   "rest": "ace9f937674a12fa",
-  "whole": "5b52a68cf4551345"
+  "whole": "73679489441b7233"
  }
 }

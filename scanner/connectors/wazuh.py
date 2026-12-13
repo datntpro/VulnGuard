@@ -72,6 +72,10 @@ def parse_vuln(v: Dict[str, Any], agent: Dict[str, Any]) -> NormVuln:
     )
 
 
+MAX_VULN_AGENTS = 500
+VULN_PAGE = 500
+
+
 class WazuhConnector(BaseConnector):
     kind = "WAZUH"
     secret_fields = ["username", "password"]
@@ -81,6 +85,7 @@ class WazuhConnector(BaseConnector):
 
     def __init__(self, *a, **k):
         super().__init__(*a, **k)
+        self._saw_404 = False
         self._token: Optional[str] = None
         self._token_exp = 0.0
 
@@ -106,6 +111,7 @@ class WazuhConnector(BaseConnector):
         async with httpx.AsyncClient(timeout=30, trust_env=False, verify=self._verify()) as c:  # nosec B501
             r = await c.get(self.base_url + path, headers={"Authorization": f"Bearer {token}"})
             if r.status_code == 404:
+                self._saw_404 = True       # callers that must tell "no data" from "no such endpoint" check this
                 return []
             r.raise_for_status()
             data = r.json().get("data", {})
@@ -127,15 +133,30 @@ class WazuhConnector(BaseConnector):
     async def fetch_vulns(self) -> List[NormVuln]:
         """CVE theo từng agent (Wazuh 4.x). Bản mới (Indexer) sẽ trả rỗng — không lỗi."""
         out: List[NormVuln] = []
+        self.vuln_scope = None
+        scope: List[Dict] = []                  # agents whose list is complete (call ok, below the page limit)
+        errored = capped = 0
         agents = await self._get("/agents?limit=2000&select=id,name,ip")
-        for a in agents[:500]:
+        if len(agents) > MAX_VULN_AGENTS:
+            self.warnings.append(f"{len(agents) - MAX_VULN_AGENTS} agent(s) beyond the first {MAX_VULN_AGENTS} "
+                                 "were not queried for vulnerabilities")
+        for a in agents[:MAX_VULN_AGENTS]:
             aid = a.get("id")
             if aid in ("000", None):
                 continue
+            self._saw_404 = False
             try:
-                items = await self._get(f"/vulnerability/{aid}?limit=500")
+                items = await self._get(f"/vulnerability/{aid}?limit={VULN_PAGE}")
             except Exception:
+                errored += 1
                 continue
+            if self._saw_404:               # endpoint missing (Wazuh >= 4.8): not "no vulnerabilities"
+                errored += 1
+                continue
+            if len(items) >= VULN_PAGE:
+                capped += 1
+            elif a.get("name") or a.get("ip"):
+                scope.append({"hostname": a.get("name"), "ip": a.get("ip"), "mac": None})
             for v in items:
                 if not isinstance(v, dict):
                     continue
@@ -143,4 +164,10 @@ class WazuhConnector(BaseConnector):
                     out.append(parse_vuln(v, a))
                 except Exception:
                     log.warning("[%s] skipped a malformed vulnerability item of agent %s", __name__, aid)
+        if errored:
+            self.warnings.append(f"vulnerability call failed for {errored} agent(s); they are not reconciled")
+        if capped:
+            self.warnings.append(f"{capped} agent(s) returned {VULN_PAGE}+ vulnerabilities (page limit); "
+                                 "they are not reconciled")
+        self.vuln_scope = scope
         return out

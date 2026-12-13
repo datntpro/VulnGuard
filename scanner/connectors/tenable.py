@@ -261,6 +261,11 @@ class TenableConnector(BaseConnector):
                         out.append(nv)
                 if self.truncated:
                     break
+        self.vuln_scope = None
+        if not self.truncated:
+            # hosts present in the export; one with zero OPEN findings is closed by its explicit FIXED rows
+            hosts = {(v.hostname, v.ip, v.mac): {"hostname": v.hostname, "ip": v.ip, "mac": v.mac} for v in out}
+            self.vuln_scope = list(hosts.values())
         if self.truncated:
             log.warning("Tenable export truncated at max_records=%d", max_records)
         if self.skipped_records:
