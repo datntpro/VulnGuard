@@ -514,3 +514,18 @@ def test_expired_waiver_does_not_hide_a_finding():
         db.commit()
         L.project_target(db, "project", p.id)
         assert _open(db, a) == ["CVE-2024-0500"]
+
+
+def test_partial_sca_scan_keeps_sca_reports_while_a_clean_container_scan_still_reconciles():
+    with fresh_db() as db:
+        a, p = _asset(db), _project(db)
+        _link(db, a, "project", p.id)
+        _scan(db, p, ["CVE-2024-0800", "CVE-2024-0801"])                                  # SCA
+        _scan(db, p, ["CVE-2024-0810", "CVE-2024-0811"], scan_type=ScanType.CONTAINER, image="app:1")
+        L.project_target(db, "project", p.id)
+        assert len(_open(db, a)) == 4
+        _scan(db, p, ["CVE-2024-0800"], summary={"tools_errored": ["trivy"]})             # partial SCA rescan
+        _scan(db, p, ["CVE-2024-0810"], scan_type=ScanType.CONTAINER, image="app:1")      # clean container rescan
+        L.project_target(db, "project", p.id)
+        # SCA: not judged (0801 stays); container: 0811 dropped and closed
+        assert _open(db, a) == ["CVE-2024-0800", "CVE-2024-0801", "CVE-2024-0810"]
