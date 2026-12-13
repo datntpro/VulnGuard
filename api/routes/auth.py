@@ -214,7 +214,14 @@ def require_admin(user: User = Depends(current_user)) -> User:
     return user
 
 
+# Asset sub-resources that ANALYST may delete (links to projects/domains/images), under the ADMIN-only DELETE
+# /api/assets prefix: DELETE /api/assets/{id}/links/{link_id}
+_ASSET_LINK_PATH = re.compile(r"^/api/assets/[^/]+/links/[^/]+/?$")
+
+
 def _is_admin_only(method: str, path: str) -> bool:
+    if method == "DELETE" and _ASSET_LINK_PATH.match(path):
+        return False
     return any((m == "*" or m == method) and path.startswith(p) for m, p in ADMIN_ONLY)
 
 

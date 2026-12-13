@@ -48,6 +48,17 @@ def _compute_summary(vulns: List[Vulnerability]) -> dict:
     return summary
 
 
+async def _project_to_assets(kind: str, target_id: str) -> None:
+    """Show the scan's CVE findings on the assets linked to the target (best effort, in a thread; never changes
+    the scan's own result)."""
+    try:
+        import logging
+        from scanner.inventory.links import after_scan
+        await asyncio.to_thread(after_scan, kind, target_id)
+    except Exception:
+        logging.getLogger(__name__).exception("asset link projection failed")
+
+
 async def _run_scan_background(scan_id: str, scan_path: str, scan_types: list, run_ai: bool):
     """Chạy scan trong background với live progress updates."""
     from scanner.orchestrator import Orchestrator
@@ -235,6 +246,7 @@ async def _run_scan_background(scan_id: str, scan_path: str, scan_types: list, r
         scan.status = ScanStatus.COMPLETED
         scan.completed_at = datetime.utcnow()
         db.commit()
+        await _project_to_assets("project", scan.project_id)
 
         # ── Phase 2: AI Analysis (chạy tiếp sau khi scan đã COMPLETED) ───
         if run_ai and findings:

@@ -147,3 +147,11 @@ def test_ws_must_change_password_rejected():
     with pytest.raises(WebSocketDisconnect):
         with c.websocket_connect("/api/file-assistant/sessions/x/chat/stream", headers=h) as ws:
             ws.receive_json()
+
+
+def test_asset_link_delete_is_not_admin_only_but_asset_delete_still_is():
+    from api.routes.auth import _is_admin_only
+    assert not _is_admin_only("DELETE", "/api/assets/abc/links/def")
+    assert _is_admin_only("DELETE", "/api/assets/abc")
+    assert _is_admin_only("DELETE", "/api/assets/abc/links")
+    assert _is_admin_only("DELETE", "/api/assets/abc/links/def/x")

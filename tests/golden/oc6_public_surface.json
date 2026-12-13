@@ -81,6 +81,10 @@
   "PATCH /api/assets/{asset_id}",
   "DELETE /api/assets/{asset_id}",
   "POST /api/assets/recompute",
+  "GET /api/assets/{asset_id}/links",
+  "POST /api/assets/{asset_id}/links",
+  "DELETE /api/assets/{asset_id}/links/{link_id}",
+  "GET /api/assets/{asset_id}/linked-findings",
   "GET /api/intel/status",
   "POST /api/intel/refresh",
   "GET /api/connectors/kinds",
@@ -293,6 +297,9 @@
    "/api/assets/summary": "4686890d7b085751",
    "/api/assets/{asset_id}": "c1fc37958767056b",
    "/api/assets/recompute": "284ee5278a14d6ee",
+   "/api/assets/{asset_id}/links": "9f7c46519a288f45",
+   "/api/assets/{asset_id}/links/{link_id}": "efab39b97697c31a",
+   "/api/assets/{asset_id}/linked-findings": "cf2f5ffa317a46fe",
    "/api/intel/status": "f9ebd21804ec3b09",
    "/api/intel/refresh": "aaa94d56de599de8",
    "/api/connectors/kinds": "8fdbf6b705a0725c",
@@ -458,6 +465,7 @@
    "FindingStatusUpdate": "bff871acd2beb61d",
    "HTTPValidationError": "8066e2a0c5a412d6",
    "HealthCheck": "c6b67fedd58f3153",
+   "LinkIn": "7d6d2a3d2dd2d3c8",
    "LoginIn": "b0d9b660d96dcf71",
    "MessageCreate": "528167cf466427ed",
    "MessageOut": "e3d0b27502253b7f",
@@ -519,6 +527,6 @@
    "WebScanCreate": "9a67c06565d40357"
   },
   "rest": "ace9f937674a12fa",
-  "whole": "afb34b2c0843b3e4"
+  "whole": "9b01bb4a5fd3015c"
  }
 }

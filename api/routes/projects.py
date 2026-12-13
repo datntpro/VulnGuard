@@ -1,4 +1,4 @@
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException
 from sqlalchemy.orm import Session
 from typing import List
 
@@ -40,9 +40,11 @@ def get_project(project_id: str, db: Session = Depends(get_db)):
 
 
 @router.delete("/{project_id}", status_code=204)
-def delete_project(project_id: str, db: Session = Depends(get_db)):
+def delete_project(project_id: str, background: BackgroundTasks, db: Session = Depends(get_db)):
     project = db.query(Project).filter(Project.id == project_id).first()
     if not project:
         raise HTTPException(status_code=404, detail="Project không tồn tại")
+    from scanner.inventory import links as _links
+    _links.remove_links(db, _links.links_of_target(db, "project", project.id), defer=background.add_task)   # asset links go with the project
     db.delete(project)
     db.commit()

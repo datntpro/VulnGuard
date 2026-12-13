@@ -159,3 +159,19 @@ class AssetAlert(Base):
     created_at = Column(DateTime, server_default=func.now())
 
     asset = relationship("Asset", back_populates="alerts")
+
+
+class AssetLink(Base):
+    """An asset runs a code project, a web domain or a container image (VulnGuard's own scan targets). New table,
+    created by create_all. ``''`` (not NULL) marks the unused column so the unique key works on SQLite."""
+    __tablename__ = "asset_links"
+    __table_args__ = (UniqueConstraint("asset_id", "kind", "target_id", "image_ref", name="uq_asset_link"),)
+
+    id = Column(String, primary_key=True, default=gen_id)
+    asset_id = Column(String, ForeignKey("assets.id", ondelete="CASCADE"), nullable=False, index=True)
+    kind = Column(String(10), nullable=False)               # project | domain | image
+    target_id = Column(String(64), nullable=False, default="", index=True)    # project/domain id; '' for images
+    image_ref = Column(String(300), nullable=False, default="")               # normalised image ref; '' otherwise
+    match_all_tags = Column(Boolean, default=False)
+    created_by = Column(String(200), nullable=True)
+    created_at = Column(DateTime, server_default=func.now())

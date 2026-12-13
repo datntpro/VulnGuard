@@ -6525,6 +6525,7 @@ function renderAssetDrawer(a) {
         <td class="text-sm">${escHtml(sw.vendor || '—')}</td><td class="text-sm">${escHtml(sw.source || '—')}</td>
       </tr>`).join('')}</tbody></table></div>` : '<div class="field-hint">Không có dữ liệu phần mềm.</div>'}
   `;
+  if (window.invLinksRender) invLinksRender(a.id);      // web/assets/inventory-links.js
 }
 
 // A field edited by hand is locked against connector overwrites; the badge offers to hand it back.
@@ -7078,5 +7079,6 @@ if (location.hash === '#settings-ai') window.addEventListener('load', () => navi
 </script>
 <script src="/static/ai-settings.js"></script>
 <script src="/static/assets/inventory-list.js"></script>
+<script src="/static/assets/inventory-links.js"></script>
 </body>
 </html>

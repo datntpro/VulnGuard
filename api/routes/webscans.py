@@ -147,6 +147,12 @@ async def _run_webscan(scan_id: str, domain_id: str, targets: List[str], params:
             scan.error_message = meta.get("error")
             scan.progress = {"phase": "done", "message": "Hoàn tất", "findings": sum(counts.values())}
         db.commit()
+        if scan.status == WebScanStatus.COMPLETED:
+            try:
+                from scanner.inventory.links import after_scan
+                await asyncio.to_thread(after_scan, "domain", domain_id)
+            except Exception:
+                logger.exception("asset link projection failed")
     except Exception as e:
         logger.exception(f"Web scan {scan_id} lỗi")
         db.rollback()
