@@ -331,11 +331,29 @@ def _iso(d: Optional[datetime]) -> Optional[str]:
 
 
 def _reporters(v: AssetVuln) -> Dict[str, dict]:
-    """Reporter map of a row; anything that is not a dict of dicts (NULL, "[]", garbage) counts as empty."""
+    """Reporter map of a row; anything that is not a dict of dicts (NULL, "[]", garbage) counts as empty.
+    Statuses are normalised: anything but "open" (any case) is CLOSED."""
     r = v.reporters
     if not isinstance(r, dict):
         return {}
-    return {str(k): dict(x) for k, x in r.items() if isinstance(x, dict)}
+    out = {}
+    for k, x in r.items():
+        if isinstance(x, dict):
+            d = dict(x)
+            d["status"] = VULN_OPEN if str(d.get("status") or "").strip().upper() == VULN_OPEN else VULN_CLOSED
+            out[str(k)] = d
+    return out
+
+
+def _effective_reporters(v: AssetVuln) -> Dict[str, dict]:
+    """Reporter map, rebuilt from the row's own `source` when the row is OPEN but the map names no OPEN reporter
+    (not yet backfilled, or damaged): the owner of an OPEN row is its one reporter. An OPEN row with no source
+    gets the placeholder reporter "unknown" (no real source can close it; P0 always set `source`)."""
+    rep = _reporters(v)
+    if v.status == VULN_OPEN and not any(x.get("status") == VULN_OPEN for x in rep.values()):
+        rep[v.source or "unknown"] = {"status": VULN_OPEN, "last_seen": _iso(v.last_seen),
+                                      "external_id": v.external_id}
+    return rep
 
 
 def _cap_reporters(rep: Dict[str, dict]) -> Dict[str, dict]:
@@ -381,22 +399,24 @@ def upsert_vuln(db: Session, asset: Asset, cve: str, cvss: Optional[float], titl
     now = datetime.utcnow()
     if seen_at is not None and seen_at <= now:       # a vendor timestamp in the future is not trusted
         now = seen_at
-    v = db.query(AssetVuln).filter(AssetVuln.asset_id == asset.id, AssetVuln.cve == vid).first()
+    # populate_existing + row lock: status is derived from the reporter map, so the map must be the committed one
+    # (a stale session must not write a status computed from an outdated map)
+    v = (db.query(AssetVuln).filter(AssetVuln.asset_id == asset.id, AssetVuln.cve == vid)
+         .populate_existing().with_for_update().first())
     if v is None:
         v = AssetVuln(asset_id=asset.id, cve=vid, status=VULN_OPEN, first_seen=now)
         db.add(v)
         rep: Dict[str, dict] = {}
     else:
-        rep = _reporters(v)
-        if not rep and v.status == VULN_OPEN and v.source:       # un-backfilled row: its owner is the one reporter
-            rep = {v.source: {"status": VULN_OPEN, "last_seen": _iso(v.last_seen), "external_id": v.external_id}}
+        rep = _effective_reporters(v)
         if status == VULN_CLOSED and v.status != VULN_CLOSED and \
                 (rep.get(source) or {}).get("status") != VULN_OPEN:
             return None
     sev = _SEVERITIES.get(str(severity or "").strip().lower())
     clean = _clean_cvss(cvss)
+    # a matcher estimate only fills a gap: it never replaces (or lowers) a value any scanner reporter has given
     if clean is not None and (v.cvss_score is None or not source.startswith(MATCHER_SOURCE)
-                              or (v.source or "").startswith(MATCHER_SOURCE)):
+                              or all(k.startswith(MATCHER_SOURCE) for k in rep)):
         v.cvss_score = clean
     v.title = (str(title) if title else (v.title or vid))[:500]
     v.severity = sev or v.severity
@@ -418,10 +438,12 @@ def upsert_vuln(db: Session, asset: Asset, cve: str, cvss: Optional[float], titl
 def close_report(db: Session, vuln: AssetVuln, source: str, reason: str = "") -> bool:
     """Close `source`'s report on `vuln` (no-op when it has none or it is already closed). The row closes only
     when no other reporter is still OPEN. Returns True when the report changed."""
-    rep = _reporters(vuln)
+    db.refresh(vuln, with_for_update=True)           # committed state, see upsert_vuln
+    rep = _effective_reporters(vuln)
     cur = rep.get(source)
     if not cur or cur.get("status") != VULN_OPEN:
         return False
+    logger.info("asset vuln %s on %s: %s report closed (%s)", vuln.cve, vuln.asset_id, source, reason or "-")
     now = datetime.utcnow()
     rep[source] = {**cur, "status": VULN_CLOSED, "last_seen": _iso(now)}
     _apply_reporters(vuln, rep, now)
