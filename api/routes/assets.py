@@ -228,12 +228,13 @@ async def rematch(request: Request, db: Session = Depends(get_db), _admin=Depend
     def _locked():
         with BULK_LOCK:                       # queue behind a recompute / KB-update rescoring
             res = run_matcher(bind, None)
-        audit_event("assets", "asset.rematch.done", "job", "ok", assets=res["assets"], matched=res["matched"],
-                    closed=res["closed"], kb=str(res["kb"]))
+        audit_event("assets", "asset.rematch.done", "job", "ok" if not res.get("failed_batches") else "partial",
+                    assets=res["assets"], matched=res["matched"], closed=res["closed"],
+                    failed_batches=res.get("failed_batches", 0), kb=str(res["kb"]))
         return res
     started = jobs.start("rematch", _locked)
     audit_event("assets", "asset.rematch", _actor(request), "started" if started else "already_running")
-    return {"started": started, "status": jobs.status("rematch")}
+    return {"started": started, "running": jobs.is_running("rematch"), "status": jobs.status("rematch")}
 
 
 @router.get("/rematch")

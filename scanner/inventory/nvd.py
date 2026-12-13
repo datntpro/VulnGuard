@@ -181,7 +181,7 @@ _refresh_lock = threading.Lock()
 
 
 def refresh_cache(bind, key: str, budget: int = REQUEST_BUDGET, now: Optional[datetime] = None,
-                  client: Optional[httpx.Client] = None) -> Dict[str, Any]:
+                  client: Optional[httpx.Client] = None, key_provider=None) -> Dict[str, Any]:
     """Fetch the CPEs of installed software that have no fresh cache entry (most used first), within `budget`
     requests. Never raises; returns counters and an error summary (no key material). One run at a time: a second
     call returns {"busy": True} immediately. A 404 (CPE unknown to NVD) is recorded as "no valid answer" and never
@@ -189,12 +189,12 @@ def refresh_cache(bind, key: str, budget: int = REQUEST_BUDGET, now: Optional[da
     if not _refresh_lock.acquire(blocking=False):
         return {"busy": True, "fetched": 0, "pending": 0, "errors": 0, "error": None, "not_found": 0}
     try:
-        return _refresh(bind, key, budget, now, client)
+        return _refresh(bind, key, budget, now, client, key_provider)
     finally:
         _refresh_lock.release()
 
 
-def _refresh(bind, key, budget, now, client) -> Dict[str, Any]:
+def _refresh(bind, key, budget, now, client, key_provider=None) -> Dict[str, Any]:
     from sqlalchemy import func
     from sqlalchemy.orm import sessionmaker
     from api.asset_models import AssetSoftware, NvdCpeCache
@@ -219,16 +219,23 @@ def _refresh(bind, key, budget, now, client) -> Dict[str, Any]:
     http = client or httpx.Client(timeout=20, trust_env=False, follow_redirects=False)
     try:
         for c in todo:
+            if key_provider is not None:
+                key = key_provider() or ""
+                if not key:
+                    st["error"] = "API key cleared: refresh stopped"
+                    break
             try:
                 cves, trunc = query_cpe(key, c, http, left)
             except NvdBudget:
                 break                                               # the rest stays pending for the next run
             except NvdNotFound:
                 st["not_found"] += 1
-                if c not in cached or not cached[c][1]:             # keep an older valid answer; else mark "unknown"
-                    with maker() as db:
+                with maker() as db:
+                    if c not in cached or not cached[c][1]:         # no valid answer yet: mark "unknown"
                         db.merge(NvdCpeCache(cpe=c, fetched_at=now, cves=None, truncated=False))
-                        db.commit()
+                    else:                                           # keep the older valid answer, renew its age
+                        db.query(NvdCpeCache).filter(NvdCpeCache.cpe == c).update({"fetched_at": now})
+                    db.commit()
                 continue
             except NvdError as e:
                 st["errors"] += 1
@@ -256,7 +263,7 @@ def run_refresh(bind) -> Dict[str, Any]:
     key = rt.nvd_api_key()
     if not key:
         return {"skipped": "no key"}
-    st = refresh_cache(bind, key)
+    st = refresh_cache(bind, key, key_provider=rt.nvd_api_key)
     if st.get("fetched") or st.get("not_found"):
         with BULK_LOCK:
             st["matcher"] = matcher.run_matcher(bind, None)

@@ -151,7 +151,11 @@ def parse_osv(rec: Dict[str, Any]) -> List[Dict[str, Any]]:
     # CVSS vector (nếu có) — lưu text; điểm số numeric để None (tính sau nếu cần)
     rows: List[Dict[str, Any]] = []
     for aff in rec.get("affected") or []:
+        if not isinstance(aff, dict):                      # hostile/garbled record: skip the entry, never crash
+            continue
         pkg = aff.get("package") or {}
+        if not isinstance(pkg, dict):
+            continue
         eco = (pkg.get("ecosystem") or "").split(":")[0].lower()
         full_eco = (pkg.get("ecosystem") or "").lower()          # keeps the release: debian:12 and debian:11 differ
         name = (pkg.get("name") or "").lower()
@@ -228,7 +232,11 @@ def parse_osv_ranges(rec: Dict[str, Any]) -> List[Dict[str, Any]]:
     adv = _s(rec.get("id"), 200)
     rows: List[Dict[str, Any]] = []
     for aff in rec.get("affected") or []:
+        if not isinstance(aff, dict):                      # hostile/garbled record: skip the entry, never crash
+            continue
         pkg = aff.get("package") or {}
+        if not isinstance(pkg, dict):
+            continue
         eco, name = _s(pkg.get("ecosystem"), 80), _s(pkg.get("name"), 300)
         if not eco or not name:
             continue

@@ -6,6 +6,7 @@
 """
 import logging
 import os
+import time
 from typing import Any, Dict, Optional
 
 from sqlalchemy.orm import Session
@@ -14,6 +15,28 @@ from api.asset_models import Asset
 from scanner.assets.service import BULK_LOCK, RECOMPUTE_BATCH, recompute_asset_risk
 
 logger = logging.getLogger(__name__)
+
+
+# After a failed run the scheduler must not restart the (long) job every 60 s: retry after 5 min, doubling to 1 h.
+_BACKOFF_MIN, _BACKOFF_MAX = 300.0, 3600.0
+_fail = {"count": 0, "until": 0.0}
+
+
+def _now() -> float:
+    return time.monotonic()
+
+
+def backoff_active() -> bool:
+    return _now() < _fail["until"]
+
+
+def _failed() -> None:
+    _fail["count"] += 1
+    _fail["until"] = _now() + min(_BACKOFF_MAX, _BACKOFF_MIN * 2 ** (_fail["count"] - 1))
+
+
+def _ok() -> None:
+    _fail["count"], _fail["until"] = 0, 0.0
 
 
 def _marker(kb_file: str) -> str:
@@ -40,12 +63,29 @@ def pending() -> bool:
     from scanner.knowledge.reader import get_reader
     from scanner.knowledge.store import kb_path
     r = get_reader()
+    if backoff_active():
+        return False
     return bool(r is not None and r.version and processed_version(kb_path()) != r.version)
 
 
 def kb_changed(bind, force: bool = False) -> Dict[str, Any]:
     """Rescore + rematch when the KB version differs from the last processed one. Returns what was done.
-    Blocking and long: start it with `scanner.assets.jobs.start("kb_changed", kb_changed, engine)`."""
+    Blocking and long: start it with `scanner.assets.jobs.start("kb_changed", kb_changed, engine)`.
+    A failure (or a matcher batch that failed) leaves the version unmarked and starts a back-off, so the scheduler
+    retries later instead of every minute."""
+    try:
+        res = _kb_changed(bind, force)
+    except Exception:
+        _failed()
+        raise
+    if res.get("ran") and (res.get("matcher") or {}).get("failed_batches"):
+        _failed()
+    elif res.get("ran"):
+        _ok()
+    return res
+
+
+def _kb_changed(bind, force: bool = False) -> Dict[str, Any]:
     from sqlalchemy import func
     from sqlalchemy.orm import selectinload, sessionmaker
     from api.asset_models import AssetAlert
@@ -81,7 +121,7 @@ def kb_changed(bind, force: bool = False) -> Dict[str, Any]:
         m = run_matcher(bind, None, reader)
         logger.info("[intel] KB %s: matcher %s asset(s), %s finding(s), %s closed", version, m["assets"], m["matched"],
                     m["closed"])
-        if version:
+        if version and not m.get("failed_batches"):
             _mark(path, version)
     return {"ran": True, "version": version, "rescored": n, "matcher": m}
 

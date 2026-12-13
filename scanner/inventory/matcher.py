@@ -269,7 +269,7 @@ _KEYS = ("matched", "closed", "possible", "unparseable", "capped", "truncated", 
 
 
 def _blank(kb_state) -> Dict[str, Any]:
-    return {"assets": 0, **{k: 0 for k in _KEYS}, "kb": kb_state}
+    return {"assets": 0, **{k: 0 for k in _KEYS}, "failed_batches": 0, "kb": kb_state}
 
 
 def match_assets(db: Session, asset_ids, kb=None, nvd: Optional[bool] = None) -> Dict[str, Any]:
@@ -322,6 +322,7 @@ def run_matcher(bind, asset_ids: Optional[List[str]] = None, kb=None) -> Dict[st
             except Exception:
                 db.rollback()
                 logger.exception("matcher batch failed")
+                total["failed_batches"] += 1
                 continue
         for k in ("assets",) + _KEYS:
             total[k] += st[k]

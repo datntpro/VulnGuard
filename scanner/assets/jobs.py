@@ -31,8 +31,9 @@ def start(name: str, fn: Callable[..., Any], *args, **kwargs) -> bool:
     if is_running(name):
         return False
 
+    _status[name] = {"running": True, "started": datetime.utcnow().isoformat() + "Z"}   # visible at once (the 202 body)
+
     async def _run():
-        _status[name] = {"running": True, "started": datetime.utcnow().isoformat() + "Z"}
         try:
             res = await asyncio.to_thread(fn, *args, **kwargs)
             _status[name] = {**_status[name], "running": False, "result": res,
