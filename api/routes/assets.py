@@ -103,8 +103,10 @@ def patch_asset(asset_id: str, payload: AssetPatch, db: Session = Depends(get_db
         a.owner = data["owner"]
     if "tags" in data and data["tags"] is not None:
         a.tags = sorted(set(data["tags"]))
-    # every edited field is locked against connector overwrites (an explicit null still locks it)
-    locked = set(a.user_set_fields or []) | (set(data) & {"criticality", "exposure", "owner", "tags"})
+    # every field set to a value is locked against connector overwrites; a null changes nothing for
+    # criticality/exposure/tags and clears owner, and in no case locks the field
+    locked = set(a.user_set_fields or []) | {f for f in ("criticality", "exposure", "owner", "tags")
+                                             if data.get(f) is not None}
     locked -= set(data.get("release_fields") or [])
     a.user_set_fields = sorted(locked)
     recompute_asset_risk(db, a)   # criticality/exposure đổi → risk đổi

@@ -76,13 +76,16 @@ def test_only_patched_fields_are_locked(admin):
     assert crit == Criticality.LOW and expo == Exposure.INTERNET and owner == "vlan-user"
 
 
-def test_explicit_null_owner_clears_and_locks(admin):
+def test_null_values_do_not_lock_a_field(admin):
     c, h = admin
     host, aid = _new_asset()
-    r = c.patch(f"/api/assets/{aid}", json={"owner": None}, headers=h)
-    assert r.status_code == 200 and r.json()["owner"] is None and "owner" in r.json()["user_set_fields"]
-    _resync(host)
-    assert _get(aid)[2] is None
+    r = c.patch(f"/api/assets/{aid}", json={"owner": None, "criticality": None, "exposure": None, "tags": None},
+                headers=h)
+    assert r.status_code == 200 and r.json()["owner"] is None and r.json()["user_set_fields"] == []
+    assert r.json()["criticality"] == "MEDIUM" and r.json()["exposure"] == "INTERNAL" and r.json()["tags"] == ["nac"]
+    _resync(host)                                        # nothing is locked: the connector fills every field again
+    crit, expo, owner, *_ = _get(aid)
+    assert (crit, expo, owner) == (Criticality.CRITICAL, Exposure.INTERNET, "vlan-user")
 
 
 def test_release_fields_hands_value_back_on_next_sync(admin):
