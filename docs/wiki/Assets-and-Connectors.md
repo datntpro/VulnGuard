@@ -20,7 +20,8 @@ Endpoint:
 | GET / POST | `/api/connectors` | Liệt kê / tạo (`name`, `kind`, `base_url`, `enabled`, `config`, `secrets`) |
 | PATCH / DELETE | `/api/connectors/{cid}` | Sửa (có `clear_secrets`) / xoá |
 | POST | `/api/connectors/{cid}/test` | Kiểm tra kết nối |
-| POST | `/api/connectors/{cid}/sync` | Đồng bộ asset + alert (chạy nền) |
+| POST | `/api/connectors/{cid}/sync` | Đồng bộ asset + alert (chạy nền; 409 nếu đang chạy) |
+| GET | `/api/connectors/scheduler` | `{enabled}`: scheduler có đang chạy không (ADMIN) |
 
 ### Connector quét lỗ hổng (VM): Qualys, OpenVAS, Wazuh, Tenable
 
@@ -32,7 +33,7 @@ Các connector này ghi kết quả vào danh sách **Vulnerabilities** của as
 - Một báo cáo "fixed" chỉ đóng vuln do cùng nguồn đã báo; nguồn khác vẫn thấy lỗ hổng thì giữ `OPEN`.
 - **Sau khi nâng cấp**: dữ liệu VM cũ nằm sai trong bảng alert được chuyển sang `asset_alerts_vm_backup` (có thể xoá thủ công sau khi kiểm tra) và risk của mọi asset được tính lại một lần khi khởi động; **chạy lại sync cho từng connector VM** để tạo lại vuln đúng.
 
-Đồng bộ là **thủ công**; scheduler của VulnGuard không tự sync connector. Code Trend Micro có hàm cô lập endpoint nhưng **không** có API hay tool nào gọi nó.
+Đồng bộ có thể **thủ công** (mặc định) hoặc **theo lịch** theo từng connector: chọn "Tự động đồng bộ" (1 giờ, 4 giờ, 12 giờ, 1 ngày, 7 ngày) trong form connector hoặc `PATCH /api/connectors/{id}` với `sync_interval_minutes` (0 = thủ công; giá trị khác bị từ chối 422). Scheduler chạy mỗi 60 giây, mỗi lần một connector (SQLite chỉ có một writer), thêm độ trễ ngẫu nhiên 0–5 %; lỗi liên tiếp làm lần sau lùi dần (interval × 2^lỗi, tối đa 24 giờ hoặc một interval nếu dài hơn). Nếu scheduler tắt (`VULNGUARD_SCHEDULER=0`) lịch chỉ được lưu và form hiển thị cảnh báo. Mỗi lần đồng bộ được "claim" bằng một câu UPDATE nguyên tử: bấm Đồng bộ khi đang chạy trả 409; claim cũ hơn `SYNC_LEASE_MINUTES` (mặc định 120) coi như đã crash và được nhận lại, và khởi động lại ứng dụng xoá claim. Pha ghi database chạy trong thread riêng nên API vẫn phản hồi khi import lớn. Code Trend Micro có hàm cô lập endpoint nhưng **không** có API hay tool nào gọi nó.
 
 ### Tenable.io (`TENABLE_IO`)
 

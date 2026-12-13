@@ -21,7 +21,7 @@ def _sync_bg_with(db, monkeypatch, fake=None, run_sync=None):
     if run_sync is not None:
         monkeypatch.setattr(sync, "run_sync", run_sync)
     monkeypatch.setattr(routes, "SessionLocal", db.session_factory)
-    routes._running.add(cid)
+    assert sync.claim_sync(db, cid)
     return routes, cid
 
 
@@ -37,7 +37,7 @@ def test_exception_in_fetch_ends_in_error_status(monkeypatch):
         run_async(routes._sync_bg(cid))
         status, msg = _status(db, cid)
         assert status == "error" and "boom" in msg
-        assert cid not in routes._running
+        assert db.get(ConnectorConfig, cid).sync_started_at is None   # claim released
 
 
 def test_failed_flush_then_exception_is_recorded(monkeypatch):

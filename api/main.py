@@ -161,6 +161,7 @@ def _cleanup_stale_connector_syncs():
             c.last_sync_status = "error"
             c.last_sync_message = "Sync interrupted by restart"
             c.last_sync_at = datetime.utcnow()
+            c.sync_started_at = None      # drop the lease so the next claim (manual or scheduled) succeeds at once
         if stale:
             logging.getLogger(__name__).warning("[Startup] reset %d connector sync(s) stuck at running", len(stale))
             db.commit()

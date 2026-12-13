@@ -103,6 +103,9 @@ class Settings(BaseSettings):
     kb_auto_update: bool = True            # kiểm tra + tải bản mới hàng ngày
     kb_update_interval_hours: int = 24     # chu kỳ kiểm tra
 
+    # ── Connector sync: a "running" claim older than this is considered crashed and can be reclaimed ──
+    sync_lease_minutes: int = 120
+
     # ── Plugin (docs/PLUGINS.md) ──
     # VG_PLUGINS_DIR: thư mục chứa plugin đã ký. Rỗng → không nạp plugin nào.
     plugins_dir: str = Field(default="", validation_alias="VG_PLUGINS_DIR")

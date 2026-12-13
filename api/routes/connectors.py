@@ -1,12 +1,14 @@
 """
 Connector API — cấu hình & đồng bộ XDR/EDR/NAC. Secret mã hoá, không bao giờ trả raw.
 """
+import asyncio
 import logging
-from datetime import datetime
+import random
+from datetime import datetime, timedelta
 from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException
-from pydantic import BaseModel
+from pydantic import BaseModel, field_validator
 from sqlalchemy.orm import Session
 
 from api.connector_models import ConnectorConfig, ConnectorKind
@@ -19,6 +21,10 @@ from scanner.connectors.registry import REGISTRY, describe
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api/connectors", tags=["connectors"])
+
+
+ALLOWED_INTERVALS = (60, 240, 720, 1440, 10080)      # minutes: 1 h, 4 h, 12 h, 1 d, 7 d
+MAX_BACKOFF = timedelta(hours=24)
 
 
 class ConnectorIn(BaseModel):
@@ -37,6 +43,14 @@ class ConnectorPatch(BaseModel):
     config: Optional[Dict[str, Any]] = None
     secrets: Optional[Dict[str, str]] = None
     clear_secrets: Optional[List[str]] = None
+    sync_interval_minutes: Optional[int] = None      # 0/null = manual only
+
+    @field_validator("sync_interval_minutes")
+    @classmethod
+    def _interval_allowed(cls, v):
+        if v is not None and v != 0 and v not in ALLOWED_INTERVALS:
+            raise ValueError(f"sync_interval_minutes must be 0 or one of {sorted(ALLOWED_INTERVALS)}")
+        return v
 
 
 def _out(c: ConnectorConfig) -> dict:
@@ -50,6 +64,8 @@ def _out(c: ConnectorConfig) -> dict:
             "secret_hints": hints, "secret_fields_set": list(enc.keys()),
             "last_sync_at": c.last_sync_at, "last_sync_status": c.last_sync_status,
             "last_sync_message": c.last_sync_message, "last_sync_stats": c.last_sync_stats,
+            "sync_interval_minutes": c.sync_interval_minutes, "next_sync_at": c.next_sync_at,
+            "consecutive_failures": c.consecutive_failures or 0,
             "created_at": c.created_at}
 
 
@@ -60,6 +76,13 @@ def list_kinds():
               "OPENVAS_GVM": "OpenVAS / Greenbone (VA – open source)",
               "TENABLE_IO": "Tenable.io (VM)", "QUALYS_VMDR": "Qualys VMDR (VM)"}
     return [{**d, "label": labels.get(d["kind"], d["kind"])} for d in describe()]
+
+
+@router.get("/scheduler")
+def scheduler_status(_=Depends(require_admin)):
+    """Whether the background scheduler is running; stored intervals do nothing while it is off."""
+    from api.services import scheduler
+    return {"enabled": scheduler.enabled()}
 
 
 @router.get("")
@@ -95,6 +118,12 @@ def update_connector(cid: str, payload: ConnectorPatch, _=Depends(require_admin)
     for f in ("name", "base_url", "enabled", "config"):
         if f in data and data[f] is not None:
             setattr(c, f, data[f])
+    if "sync_interval_minutes" in data:
+        iv = data["sync_interval_minutes"] or None
+        if iv != c.sync_interval_minutes:
+            c.sync_interval_minutes = iv
+            c.consecutive_failures = 0
+            c.next_sync_at = datetime.utcnow() + timedelta(minutes=1) if iv else None
     if payload.secrets:
         _apply_secrets(c, payload.secrets)
     if payload.clear_secrets:
@@ -129,7 +158,15 @@ async def test_connector(cid: str, _=Depends(require_admin), db: Session = Depen
         return {"ok": False, "message": describe_error(e)[:300], "detail": ""}
 
 
-_running: set = set()
+_sem_state: dict = {}
+
+
+def _sync_semaphore() -> asyncio.Semaphore:
+    """One sync at a time process-wide (SQLite has a single writer). Created per event loop."""
+    loop = asyncio.get_running_loop()
+    if _sem_state.get("loop") is not loop:
+        _sem_state["loop"], _sem_state["sem"] = loop, asyncio.Semaphore(1)
+    return _sem_state["sem"]
 
 
 def _mark_sync_error(db, cid: str, message: str) -> None:
@@ -150,16 +187,44 @@ def _mark_sync_error(db, cid: str, message: str) -> None:
             pass
 
 
+def _finish_schedule(db, cid: str, now: datetime) -> None:
+    """After a run: failure counter and, on failure, a backed-off next_sync_at. Never raises."""
+    try:
+        db.rollback()
+        c = db.get(ConnectorConfig, cid)
+        if c is None:
+            return
+        if c.last_sync_status == "ok":
+            c.consecutive_failures = 0
+        else:
+            c.consecutive_failures = (c.consecutive_failures or 0) + 1
+            iv = c.sync_interval_minutes
+            if iv and c.enabled:
+                base = timedelta(minutes=iv)
+                delay = min(base * (2 ** min(c.consecutive_failures, 10)), max(MAX_BACKOFF, base))
+                c.next_sync_at = now + delay
+        c.sync_started_at = None
+        db.commit()
+    except Exception:
+        logger.exception("could not update schedule for connector %s", cid)
+        try:
+            db.rollback()
+        except Exception:
+            pass
+
+
 async def _sync_bg(cid: str):
+    """Run a sync that the caller has already claimed (``claim_sync``)."""
     db = SessionLocal()
     try:
-        c = db.get(ConnectorConfig, cid)
-        if not c:
-            return
-        c.last_sync_status = "running"
-        db.commit()
-        from scanner.connectors.sync import run_sync
-        await run_sync(db, c)
+        async with _sync_semaphore():
+            c = db.get(ConnectorConfig, cid)
+            if not c:
+                return
+            c.sync_started_at = datetime.utcnow()      # the lease counts from the actual start, not the queueing
+            db.commit()
+            from scanner.connectors.sync import run_sync
+            await run_sync(db, c)
     except Exception as e:
         _mark_sync_error(db, cid, brief_error(e))
     except BaseException:
@@ -172,10 +237,33 @@ async def _sync_bg(cid: str):
             c = db.get(ConnectorConfig, cid)
             if c is not None and c.last_sync_status == "running":
                 _mark_sync_error(db, cid, "sync interrupted")
+            _finish_schedule(db, cid, datetime.utcnow())
         except Exception:
             logger.exception("final sync status check failed for connector %s", cid)
-        _running.discard(cid)
         db.close()
+
+
+def claim_due_connectors(db, now: datetime) -> List[str]:
+    """Scheduler: claim every enabled connector whose next_sync_at is due; returns the ids to run."""
+    claimed = []
+    rows = db.query(ConnectorConfig).filter(
+        ConnectorConfig.enabled.is_(True), ConnectorConfig.sync_interval_minutes.isnot(None),
+        ConnectorConfig.sync_interval_minutes > 0, ConnectorConfig.next_sync_at.isnot(None),
+        ConnectorConfig.next_sync_at <= now).all()
+    ids = [(c.id, c.sync_interval_minutes) for c in rows]
+    from scanner.connectors.sync import claim_sync
+    for cid, iv in ids:
+        # Move next_sync_at first: if the claim is lost (a manual run is active) the tick must not retry every
+        # minute, and if it is won a restart in the middle cannot trigger an immediate second run.
+        jitter = random.uniform(0, 0.05) * iv
+        c = db.get(ConnectorConfig, cid)
+        if c is None:
+            continue
+        c.next_sync_at = now + timedelta(minutes=iv + jitter)
+        db.commit()
+        if claim_sync(db, cid, now):
+            claimed.append(cid)
+    return claimed
 
 
 @router.post("/{cid}/sync")
@@ -185,8 +273,8 @@ def sync_connector(cid: str, background: BackgroundTasks, _=Depends(require_admi
         raise HTTPException(status_code=404, detail="Connector không tồn tại")
     if not c.enabled:
         raise HTTPException(status_code=400, detail="Connector đang tắt")
-    if cid in _running:
+    from scanner.connectors.sync import claim_sync
+    if not claim_sync(db, cid):
         raise HTTPException(status_code=409, detail="Đang đồng bộ")
-    _running.add(cid)
     background.add_task(_sync_bg, cid)
     return {"started": True}
