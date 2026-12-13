@@ -2,6 +2,10 @@
 
 Mã nguồn: `api/routes/auth.py`, `api/security.py`, `api/auth_models.py`.
 
+## Asset: xử lý lỗ hổng
+
+ANALYST đặt assignee, hạn, NEW/IN_PROGRESS cho vuln của asset; RISK_ACCEPTED và FALSE_POSITIVE chỉ ADMIN (route tự kiểm tra vì middleware chỉ xét path). VIEWER chỉ đọc.
+
 ## Luồng đăng nhập
 
 1. `GET /api/auth/status` trả `auth_enabled` và `setup_required` (true khi DB chưa có user).
