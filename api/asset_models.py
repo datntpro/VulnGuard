@@ -205,3 +205,15 @@ class AssetImport(Base):
     dry_run = Column(Boolean, default=True)
     counts = Column(JSON, nullable=True)
     created_at = Column(DateTime, server_default=func.now())
+
+
+class NvdCpeCache(Base):
+    """Answer of the NVD API for one CPE name (CVEs whose vulnerable configurations match it). Fetched at runtime with
+    the API key an ADMIN stored in Settings; used offline by the matcher until it goes stale."""
+    __tablename__ = "nvd_cpe_cache"
+
+    cpe = Column(String(300), primary_key=True)
+    fetched_at = Column(DateTime, nullable=False)
+    # [{"id", "cvss", "severity", "summary"}], at most 1000; NULL = NVD gave no valid answer (unknown CPE)
+    cves = Column(JSON(none_as_null=True), nullable=True)
+    truncated = Column(Boolean, default=False)

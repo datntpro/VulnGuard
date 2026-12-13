@@ -86,6 +86,27 @@ async def _kb_tick():
         logger.debug("[scheduler] KB: %s", res.get("reason"))
 
 
+_last_nvd = None
+
+
+async def _nvd_tick():
+    """Every 6 h (only with an NVD API key in Settings): start the CPE cache refresh + matcher as a single-flight
+    background job. The loop never waits for it (it can take many minutes under the NVD rate limit)."""
+    global _last_nvd
+    from datetime import timedelta
+    from api.services import runtime_settings as rt
+    if not rt.nvd_configured():
+        return
+    now = datetime.utcnow()
+    if _last_nvd is not None and (now - _last_nvd) < timedelta(hours=6):
+        return
+    _last_nvd = now
+    from api.database import engine
+    from scanner.assets import jobs
+    from scanner.inventory import nvd
+    jobs.start("nvd_refresh", nvd.run_refresh, engine)
+
+
 async def _connector_tick():
     """Start the syncs that are due (interval set, enabled). Each is claimed in the DB before it is queued, so a
     restart, a manual click or a second tick cannot start the same connector twice; syncs then run one at a time."""
@@ -192,6 +213,10 @@ async def _loop():
             await _kb_tick()
         except Exception as e:
             logger.warning(f"[scheduler] KB tick lỗi: {e}")
+        try:
+            await _nvd_tick()
+        except Exception as e:
+            logger.warning("[scheduler] NVD tick lỗi (%s)", type(e).__name__)
         try:
             await _ai_purge_tick()
         except Exception as e:
