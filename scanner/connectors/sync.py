@@ -20,7 +20,7 @@ from scanner.assets.service import (
 )
 from scanner.connectors.base import NormAlert, NormAsset, NormVuln, brief_error
 from scanner.connectors.registry import build_connector
-from scanner.inventory.batching import add_error as _add_error, apply_in_batches as _apply_in_batches
+from scanner.inventory.batching import BATCH_SIZE, add_error as _add_error, apply_in_batches as _apply_in_batches
 
 logger = logging.getLogger(__name__)
 
