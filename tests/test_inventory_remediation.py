@@ -205,7 +205,8 @@ def test_rbac_analyst_in_progress_ok_accept_forbidden_admin_ok():
     assert admin.patch(url, json=body, headers=hd).status_code == 200
     fp = admin.patch(url, json={"workflow_status": "FALSE_POSITIVE", "reason": "not reachable in our build"}, headers=hd)
     assert fp.status_code == 200 and fp.json()["workflow_status"] == "FALSE_POSITIVE"
-    assert analyst.patch(url, json={"workflow_status": "NEW"}, headers=ha).status_code == 200
+    assert analyst.patch(url, json={"workflow_status": "NEW"}, headers=ha).status_code == 403     # owner decision: ADMIN only
+    assert admin.patch(url, json={"workflow_status": "NEW"}, headers=hd).status_code == 200
 
 
 def test_validation_limits():
