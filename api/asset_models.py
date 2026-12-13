@@ -11,7 +11,7 @@ import enum
 import uuid
 
 from sqlalchemy import (
-    Column, String, Integer, Float, DateTime, Text, Enum, ForeignKey, JSON, Boolean, UniqueConstraint
+    Column, String, Integer, Float, DateTime, Text, Enum, ForeignKey, Index, JSON, Boolean, UniqueConstraint
 )
 from sqlalchemy.orm import relationship
 from sqlalchemy.sql import func
@@ -66,7 +66,7 @@ class Asset(Base):
 
     criticality = Column(Enum(Criticality), default=Criticality.MEDIUM)
     exposure = Column(Enum(Exposure), default=Exposure.UNKNOWN)
-    owner = Column(String(200), nullable=True, index=True)
+    owner = Column(String(200), nullable=True)
     tags = Column(JSON, default=list)
     user_set_fields = Column(JSON, default=list)         # fields edited by a user; connectors do not overwrite them
 
@@ -91,6 +91,10 @@ class Asset(Base):
     software = relationship("AssetSoftware", back_populates="asset", cascade="all, delete-orphan")
     vulns = relationship("AssetVuln", back_populates="asset", cascade="all, delete-orphan")
     alerts = relationship("AssetAlert", back_populates="asset", cascade="all, delete-orphan")
+
+
+# case-insensitive owner filter (GET /api/assets?owner=) uses lower(owner); expression index, same name as m0018
+Index("ix_assets_owner_lower", func.lower(Asset.owner))
 
 
 class AssetSoftware(Base):

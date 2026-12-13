@@ -128,8 +128,9 @@ def test_route_paging_headers_and_validation():
             assert len(c.get("/api/assets").json()) == N                       # default limit 500 > 300
             for bad in ({"limit": 0}, {"limit": 5000}, {"offset": -1}, {"sort": "risk;DROP"}, {"order": "up"},
                         {"q": "x" * 101}, {"min_risk": 101}, {"band": "NOPE"}, {"asset_type": "TOASTER"},
-                        {"surprise": "1"}):
+                        ):
                 assert c.get("/api/assets", params=bad).status_code == 422, bad
+            assert c.get("/api/assets", params={"_": "123", "surprise": "1"}).status_code == 200   # unknown params ignored
             assert c.get("/api/assets", params=[("tag", f"t{i}") for i in range(6)]).status_code == 422
             assert c.get("/api/assets", params=[("tag", "t")] * 1000).status_code == 422
             assert c.get("/api/assets", params={"q": "%"}).json() == []
@@ -150,13 +151,40 @@ def test_summary_matches_python_computation():
     assert asset_aggregates.__name__
 
 
-def test_query_plan_uses_indexes():
+def _plan(db, f):
+    """EXPLAIN QUERY PLAN of the SQL the app really sends for ``f`` (compiled, parameters bound)."""
+    stmt = asset_query(db, f).statement
+    comp = stmt.compile(dialect=db.get_bind().dialect, compile_kwargs={"literal_binds": True})
+    with db.get_bind().connect() as c:
+        return " | ".join(str(r[-1]) for r in c.exec_driver_sql("EXPLAIN QUERY PLAN " + str(comp)))
+
+
+def test_app_queries_use_indexes():
     with fresh_db() as db:
         _seed(db)
-        for col in ("risk_score", "last_seen", "owner"):
-            plan = " ".join(str(r[-1]) for r in db.get_bind().connect().exec_driver_sql(
-                f"EXPLAIN QUERY PLAN SELECT id FROM assets WHERE {col} >= 'a' ORDER BY {col}"))
-            assert "ix_assets_" + col in plan, plan
+        assert "ix_assets_risk_score" in _plan(db, AssetFilter())                      # default sort
+        assert "ix_assets_last_seen" in _plan(db, AssetFilter(sort="last_seen"))
+        assert "ix_assets_owner_lower" in _plan(db, AssetFilter(owner="Team-1"))      # case-insensitive owner filter
+
+
+def test_owner_filter_is_case_insensitive_for_ascii_only():
+    """SQLite lower() folds ASCII only (documented): an upper-case non-ASCII owner is not found by a lower-case search."""
+    with fresh_db() as db:
+        db.bulk_insert_mappings(Asset, [{"id": "o1", "dedup_key": "k1", "hostname": "o1", "owner": "Alice"},
+                                        {"id": "o2", "dedup_key": "k2", "hostname": "o2", "owner": "NGUYỄN"}])
+        db.commit()
+        assert _ids(db, owner="ALICE") == ["o1"]
+        assert _ids(db, owner="nguyễn") == []            # stored upper-case non-ASCII is not folded by SQLite
+
+
+def test_hostname_sort_defaults_to_a_to_z():
+    with fresh_db() as db:
+        db.bulk_insert_mappings(Asset, [{"id": f"s{i}", "dedup_key": f"k{i}", "hostname": h}
+                                        for i, h in enumerate(["b-host", "A-host", "c-host"])])
+        db.commit()
+        names = [a.hostname for a in asset_query(db, AssetFilter(sort="hostname"))]
+        assert names == ["A-host", "b-host", "c-host"]
+        assert [a.hostname for a in asset_query(db, AssetFilter(sort="hostname", order="desc"))][0] == "c-host"
 
 
 def test_migration_m0018_is_idempotent():

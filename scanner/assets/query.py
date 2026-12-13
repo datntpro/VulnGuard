@@ -26,7 +26,7 @@ _Tag = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max
 
 
 class AssetFilter(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="ignore")
 
     q: Optional[str] = Field(default=None, max_length=100)
     tag: List[_Tag] = Field(default_factory=list, max_length=5)
@@ -38,7 +38,7 @@ class AssetFilter(BaseModel):
     source: Optional[str] = Field(default=None, max_length=50)
     min_risk: float = Field(default=0, ge=0, le=100)
     sort: Literal["risk", "hostname", "last_seen", "first_seen"] = "risk"
-    order: Literal["asc", "desc"] = "desc"
+    order: Optional[Literal["asc", "desc"]] = None      # default: asc for hostname, desc for the others
     limit: int = Field(default=500, ge=1, le=MAX_LIMIT)
     offset: int = Field(default=0, ge=0, le=1_000_000)
 
@@ -98,7 +98,7 @@ def asset_query(db: Session, f: AssetFilter, paged: bool = True) -> Query:
         qry = qry.filter(_json_array_has(db, Asset.sources, f.source.strip()))
     if f.min_risk:
         qry = qry.filter(func.coalesce(Asset.risk_score, 0.0) >= f.min_risk)
-    desc = f.order == "desc"
+    desc = (f.order or ("asc" if f.sort == "hostname" else "desc")) == "desc"
     if f.sort == "hostname":
         key = func.lower(func.coalesce(Asset.hostname, Asset.ip, ""))
     else:
