@@ -732,8 +732,6 @@ def recompute_asset_risk(db: Session, asset: Asset) -> float:
 
 
 RECOMPUTE_BATCH = 500
-# One bulk risk/match pass at a time: manual /recompute, the post-KB-update hook and /rematch wait for each other.
-BULK_LOCK = threading.Lock()
 
 
 def recompute_all(db: Session, batch: int = RECOMPUTE_BATCH) -> int:

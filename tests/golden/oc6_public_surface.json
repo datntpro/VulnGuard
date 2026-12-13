@@ -313,7 +313,7 @@
    "/api/assets/{asset_id}/vulns/{vuln_id}": "830c3aa3399e8eec",
    "/api/assets/vulns/bulk": "3f179eff02d77096",
    "/api/intel/status": "f9ebd21804ec3b09",
-   "/api/intel/refresh": "aaa94d56de599de8",
+   "/api/intel/refresh": "d9e3dfeb9ad1a24a",
    "/api/connectors/kinds": "8fdbf6b705a0725c",
    "/api/connectors/scheduler": "8484b88842e38917",
    "/api/connectors": "24e79ca38f683574",
@@ -542,6 +542,6 @@
    "Workflow": "f9d6c7cee120d963"
   },
   "rest": "ace9f937674a12fa",
-  "whole": "8293145e6158b2f3"
+  "whole": "1e6a1f92508b6fc5"
  }
 }
