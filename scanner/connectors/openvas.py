@@ -92,6 +92,23 @@ def result_count(xml_text: str):
         return None
 
 
+def results_complete(xml_text: str) -> bool:
+    """True only when the page holds every matching result: gvmd reports the number of matching rows in
+    ``<result_count><filtered>``, it must equal the number of results returned and be below our row limit (the
+    server may also cap a page below ``rows`` with the user's "Max Rows Per Page"). Missing element → False."""
+    try:
+        root = ET.fromstring(xml_text)
+    except (DefusedXmlException, ET.ParseError):
+        return False
+    n = sum(1 for _ in root.iter("result"))
+    el = root.find(".//result_count/filtered")
+    try:
+        filtered = int((el.text or "").strip()) if el is not None else None
+    except ValueError:
+        filtered = None
+    return filtered is not None and filtered == n < RESULT_ROWS
+
+
 def parse_assets_xml(xml_text: str) -> List[NormAsset]:
     """Pure: <get_assets_response><asset type=host>… → NormAsset."""
     out = []
@@ -170,10 +187,10 @@ class OpenVASConnector(BaseConnector):
         # GMP results have no "fixed" state: a finding disappears from the list when it is gone. Hosts that appear in
         # a list that is not cut at the row limit are reconciled (hosts with no result at all are left alone).
         self.vuln_scope = None
-        if result_count(xml) is not None and result_count(xml) < RESULT_ROWS:
+        if results_complete(xml):
             hosts = {(v.hostname, v.ip): {"hostname": v.hostname, "ip": v.ip, "mac": None} for v in out}
             self.vuln_scope = list(hosts.values())
         else:
-            self.warnings.append(f"result list reached the {RESULT_ROWS}-row limit or could not be read; "
+            self.warnings.append(f"result list is cut at a row limit, does not state its total, or could not be read; "
                                  "reconcile skipped")
         return out

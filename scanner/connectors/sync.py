@@ -126,7 +126,8 @@ async def run_sync(db: Session, cfg: ConnectorConfig, force_reconcile: bool = Fa
 
     bind = db.get_bind()
     db.rollback()                 # release the caller's transaction before another connection writes
-    scopes = (getattr(connector, "vuln_scope", None), getattr(connector, "alert_scope", None))
+    scopes = (getattr(connector, "vuln_scope", None), getattr(connector, "alert_scope", None),
+              getattr(connector, "reconcile_since", None))
     stats = await asyncio.to_thread(_apply_phase, bind, cfg_id, source, assets, alerts, vulns, stats,
                                     fetch_failed, truncated, scopes, force_reconcile, claim)
     try:
@@ -138,7 +139,7 @@ async def run_sync(db: Session, cfg: ConnectorConfig, force_reconcile: bool = Fa
 
 def _apply_phase(bind, cfg_id: str, source: str, assets: List[NormAsset], alerts: List[NormAlert],
                  vulns: List[NormVuln], stats: Dict, fetch_failed: bool, truncated: bool,
-                 scopes: tuple = (None, None), force_reconcile: bool = False,
+                 scopes: tuple = (None, None, None), force_reconcile: bool = False,
                  claim: Optional[str] = None) -> Dict:
     """DB phase of a sync (runs in a worker thread with its own session)."""
     db = sessionmaker(autocommit=False, autoflush=False, bind=bind)()
@@ -151,12 +152,12 @@ def _apply_phase(bind, cfg_id: str, source: str, assets: List[NormAsset], alerts
 
 def _apply_phase_db(db: Session, cfg_id: str, source: str, assets: List[NormAsset], alerts: List[NormAlert],
                     vulns: List[NormVuln], stats: Dict, fetch_failed: bool, truncated: bool,
-                    scopes: tuple = (None, None), force_reconcile: bool = False,
+                    scopes: tuple = (None, None, None), force_reconcile: bool = False,
                     claim: Optional[str] = None) -> Dict:
     touched: set = set()
     seen_vulns: set = set()          # (asset_id, vuln id) reported in this run, any status
     seen_alerts: set = set()         # (asset_id, alert external id)
-    vuln_scope, alert_scope = scopes
+    vuln_scope, alert_scope, since = scopes
     if truncated:
         stats["vulns_truncated"] = True
 
@@ -186,7 +187,9 @@ def _apply_phase_db(db: Session, cfg_id: str, source: str, assets: List[NormAsse
             a.last_edr_alert_at = _parse_dt(al.detected_at)
         return [("alerts", a.id, 1)]
 
+    alert_errors_before = stats["errors_total"]
     _apply_in_batches(db, alerts, _do_alert, stats, touched, "alert")
+    alert_clean = stats["errors_total"] == alert_errors_before
 
     # Closed findings first: when two findings of one host map to the same id (one CVE, several QIDs or
     # packages), an open one must win whatever the order the vendor returned them in.
@@ -208,7 +211,8 @@ def _apply_phase_db(db: Session, cfg_id: str, source: str, assets: List[NormAsse
             out.append(("vulns_capped", None, len(ids) - MAX_CVES_PER_FINDING))
             ids = ids[:MAX_CVES_PER_FINDING]
         a = upsert_asset(db, keys, source)
-        seen_vulns.update((a.id, i) for i in all_ids)      # capped ids count as reported: never closed for it
+        # capped ids count as reported (never closed for it); ids are the normalised form that is stored
+        seen_vulns.update((a.id, valid_vuln_id(i)) for i in all_ids)
         written = 0
         for vid in ids:
             row = upsert_vuln(db, a, vid, nv.cvss, nv.title or "", source, severity=nv.severity,
@@ -226,7 +230,7 @@ def _apply_phase_db(db: Session, cfg_id: str, source: str, assets: List[NormAsse
     if vuln_scope is not None and clean and stats["errors_total"] == errors_before:
         try:
             ids = _scope_asset_ids(db, vuln_scope)
-            n, note = _reconcile_vulns(db, source, ids, seen_vulns, touched, force_reconcile)
+            n, note = _reconcile_vulns(db, source, ids, seen_vulns, touched, force_reconcile, since)
             stats["reconciled"] += n
             if note:
                 reconcile_notes.append(note)
@@ -236,7 +240,7 @@ def _apply_phase_db(db: Session, cfg_id: str, source: str, assets: List[NormAsse
             _add_error(stats, f"reconcile: {brief_error(e)}")
     elif vuln_scope is not None:
         reconcile_notes.append("reconcile skipped: incomplete or failed fetch")
-    if alert_scope is not None and clean:
+    if alert_scope is not None and clean and alert_clean:
         try:
             ids = _scope_asset_ids(db, alert_scope)
             n, note = _reconcile_alerts(db, source, ids, seen_alerts, touched, force_reconcile)
@@ -315,9 +319,11 @@ def _guard(n: int, total: int, force: bool, what: str) -> Optional[str]:
 
 
 def _reconcile_vulns(db: Session, source: str, asset_ids: set, seen: set, touched: set,
-                     force: bool = False) -> tuple:
+                     force: bool = False, since: Optional[datetime] = None) -> tuple:
     """Close this source's OPEN reports on the given assets that the run did not report. Returns (closed, note).
-    Other reporters of a row are untouched (close_report), and workflow fields are never written."""
+    Other reporters of a row are untouched (close_report), and workflow fields are never written. ``since``: the
+    vendor list only covers findings seen after it (Tenable's export window), so a report this source last made
+    before it cannot be judged by absence and is left alone."""
     from api.asset_models import AssetVuln
     total = 0
     for rep, in db.query(AssetVuln.reporters).filter(AssetVuln.status == VULN_OPEN).yield_per(5000):
@@ -329,7 +335,10 @@ def _reconcile_vulns(db: Session, source: str, asset_ids: set, seen: set, touche
         for v in db.query(AssetVuln).filter(AssetVuln.asset_id.in_(ids[i:i + _CHUNK]),
                                             AssetVuln.status == VULN_OPEN):
             rep = v.reporters if isinstance(v.reporters, dict) else {}
-            if (rep.get(source) or {}).get("status") == VULN_OPEN and (v.asset_id, v.cve) not in seen:
+            mine = rep.get(source) or {}
+            if mine.get("status") == VULN_OPEN and (v.asset_id, v.cve) not in seen:
+                if since is not None and str(mine.get("last_seen") or "") < since.isoformat():
+                    continue
                 stale.append(v.id)
     note = _guard(len(stale), total, force, "reports")
     if note:

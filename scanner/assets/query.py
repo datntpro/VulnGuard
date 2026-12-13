@@ -83,8 +83,17 @@ def stale_clause(db: Session):
     if settings.stale_days <= 0:
         return literal(False)
     cutoff = datetime.utcnow() - timedelta(days=settings.stale_days)
-    return and_(Asset.last_seen.isnot(None), Asset.last_seen < cutoff,
-                or_(*[_json_array_has(db, Asset.sources, s) for s in sorted(connector_sources())]))
+    has_conn = or_(*[_json_array_has(db, Asset.sources, s) for s in sorted(connector_sources())])
+    if db.get_bind().dialect.name != "sqlite":
+        return and_(Asset.last_seen.isnot(None), Asset.last_seen < cutoff, has_conn)
+    # same rule as is_stale(): newest report of any connector source (source_last_seen), falling back to last_seen
+    # for rows that have no per-source stamp of a connector
+    je = func.json_each(Asset.source_last_seen).table_valued("key", "value")
+    conn_keys = sorted(connector_sources())
+    recent = select(literal(1)).select_from(je).where(je.c.key.in_(conn_keys), je.c.value >= cutoff.isoformat()).exists()
+    any_stamp = select(literal(1)).select_from(je).where(je.c.key.in_(conn_keys)).exists()
+    fresh = or_(recent, and_(~any_stamp, Asset.last_seen >= cutoff))
+    return and_(has_conn, ~fresh)
 
 
 def asset_query(db: Session, f: AssetFilter, paged: bool = True) -> Query:

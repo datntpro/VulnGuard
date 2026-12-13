@@ -139,6 +139,9 @@ class BaseConnector:
         # None (default) = no reconcile; a connector sets it only when it can prove the list is not cut short.
         self.vuln_scope: Optional[List[Dict[str, Optional[str]]]] = None
         self.alert_scope: Optional[List[Dict[str, Optional[str]]]] = None
+        # vendor lists that only cover findings seen after this time (Tenable export window): reports this source last
+        # made before it are not judged by absence
+        self.reconcile_since = None
         self.base_url = (base_url or "").rstrip("/")
         self.config = config or {}
         self.secrets = secrets or {}

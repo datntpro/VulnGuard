@@ -213,6 +213,8 @@ def test_alerts_untouched_without_scope(monkeypatch):
 
 
 # ── connector scopes ──
+_KB_ONE = ("<KNOWLEDGE_BASE_VULN_LIST_OUTPUT><RESPONSE><VULN_LIST><VULN><QID>1</QID><CVE_LIST><CVE><ID>CVE-2024-3001</ID>"
+           "</CVE></CVE_LIST></VULN></VULN_LIST></RESPONSE></KNOWLEDGE_BASE_VULN_LIST_OUTPUT>")
 QUALYS_XML = """<?xml version="1.0"?><HOST_LIST_VM_DETECTION_OUTPUT><RESPONSE><HOST_LIST>
 <HOST><ID>1</ID><IP>10.0.0.1</IP><DNS>a.example</DNS><DETECTION_LIST><DETECTION><QID>1</QID><TYPE>Confirmed</TYPE>
 <SEVERITY>3</SEVERITY><STATUS>Active</STATUS></DETECTION></DETECTION_LIST></HOST>
@@ -233,7 +235,7 @@ def test_qualys_fetch_sets_scope_only_when_complete(monkeypatch):
                         (QUALYS_XML % "<WARNING><URL>https://x/next</URL></WARNING>", None),
                         ("<html>error</html>", None)):
         async def fake_get(path, xml=xml):
-            return xml if "detection" in path else "<x/>"
+            return xml if "detection" in path else _KB_ONE
         monkeypatch.setattr(c, "_get", fake_get)
         run_async(c.fetch_vulns())
         assert (len(c.vuln_scope) if c.vuln_scope is not None else None) == expect
@@ -243,7 +245,7 @@ def test_openvas_scope_only_below_row_limit():
     xml = ("<get_results_response>" + "".join(
         f'<result id="{i}"><host>10.0.0.{i % 200}</host><severity>5.0</severity>'
         f'<nvt oid="1.2.{i}"><name>n</name><refs><ref type="cve" id="CVE-2024-{3000 + i}"/></refs></nvt></result>'
-        for i in range(3)) + "</get_results_response>")
+        for i in range(3)) + "<result_count>3<filtered>3</filtered></result_count></get_results_response>")
     assert openvas.result_count(xml) == 3 and openvas.result_count("not xml") is None
 
     c = openvas.OpenVASConnector("gvm.invalid", {}, {"username": "u", "password": "p"})
@@ -371,6 +373,7 @@ def test_list_filter_and_aggregates_use_stale_clause():
         m = service.upsert_asset(db, {"hostname": "man-9", "ip": "10.7.0.2"}, "manual")
         f = service.upsert_asset(db, {"hostname": "new-1", "ip": "10.7.0.3"}, "qualys_vmdr")
         a.last_seen = m.last_seen = old
+        a.source_last_seen = {"qualys_vmdr": old.isoformat()}
         db.commit()
         names = lambda **kw: sorted(x.hostname for x in asset_query(db, AssetFilter(**kw)).all())
         assert names(stale=True) == ["old-1"]
@@ -378,3 +381,99 @@ def test_list_filter_and_aggregates_use_stale_clause():
         assert len(names()) == 3
         agg = asset_aggregates(db)
         assert agg["total"] == 3 and agg["stale"] == 1 and sum(agg["by_band"].values()) == 2
+
+
+# ── verify round 1 (#277) ──
+def test_normalised_vendor_ids_are_not_closed_in_their_own_run(monkeypatch):
+    """F1: 'cve-2024-2000' and 'CVE-2024-2001 ' are stored as CVE-2024-2000/2001; they must count as reported."""
+    with fresh_db() as db:
+        cfg = make_config(db, "WAZUH")
+        odd = [NormVuln(hostname="srv-a", ip="10.1.0.1", vuln_id="cve-2024-2000", cves=["cve-2024-2000"], status="OPEN"),
+               NormVuln(hostname="srv-a", ip="10.1.0.1", vuln_id="CVE-2024-2001 ", cves=["CVE-2024-2001 "], status="OPEN")]
+        _run(db, monkeypatch, cfg, odd, scope=[HOST])
+        _run(db, monkeypatch, cfg, odd, scope=[HOST])
+        assert _open(db) == ["CVE-2024-2000", "CVE-2024-2001"]
+        assert not cfg.last_sync_stats["reconciled"]
+
+
+def test_qualys_failed_or_short_kb_lookup_gives_no_scope(monkeypatch):
+    """F2: findings keep QID ids when the KB answer is missing; the CVE rows must not look dropped."""
+    det = QUALYS_XML % ""
+    kb_ok = ("<KNOWLEDGE_BASE_VULN_LIST_OUTPUT><RESPONSE><VULN_LIST><VULN><QID>1</QID><CVE_LIST><CVE><ID>CVE-2024-3001</ID>"
+             "</CVE></CVE_LIST></VULN></VULN_LIST></RESPONSE></KNOWLEDGE_BASE_VULN_LIST_OUTPUT>")
+    for kb, expect_scope in ((kb_ok, True), ("<html>error page</html>", False), ("<x/>", False), (RuntimeError("500"), False)):
+        c = qualys.QualysConnector("https://q.invalid", {}, {"username": "u", "password": "p"})
+
+        async def fake_get(path, kb=kb):
+            if "detection" in path:
+                return det
+            if isinstance(kb, Exception):
+                raise kb
+            return kb
+        monkeypatch.setattr(c, "_get", fake_get)
+        run_async(c.fetch_vulns())
+        assert (c.vuln_scope is not None) is expect_scope, kb
+
+
+def test_tenable_reports_older_than_the_export_window_are_not_judged_by_absence(monkeypatch):
+    """F3: an OPEN report last made before the export window cannot be closed because it is missing from the export."""
+    with fresh_db() as db:
+        cfg = make_config(db, "TENABLE_IO")
+        _run(db, monkeypatch, cfg, [_v(HOST, 0), _v(HOST, 1)], scope=[HOST])
+        old = (datetime.utcnow() - timedelta(days=60)).isoformat()
+        for v in db.query(AssetVuln).filter(AssetVuln.cve == "CVE-2024-1001"):
+            rep = dict(v.reporters)
+            rep["tenable_io"] = {**rep["tenable_io"], "last_seen": old}
+            v.reporters = rep
+        db.commit()
+        fake = FakeConnector(vulns=[_v(HOST, 0)])
+        fake.vuln_scope, fake.reconcile_since = [HOST], datetime.utcnow() - timedelta(days=30)
+        monkeypatch.setattr(sync, "connector_from_config", lambda _c: fake)
+        run_async(sync.run_sync(db, cfg))
+        db.expire_all()
+        assert _open(db) == ["CVE-2024-1000", "CVE-2024-1001"]            # old report left alone
+        fake.vulns, fake.reconcile_since = [_v(HOST, 1)], datetime.utcnow() - timedelta(days=90)
+        run_async(sync.run_sync(db, cfg))                                   # window covers it now: absence counts
+        db.expire_all()
+        assert _open(db) == ["CVE-2024-1001"]
+
+
+def test_tenable_sets_reconcile_since():
+    from scanner.connectors import tenable as t
+    c = t.TenableConnector("https://t.invalid", {"fixed_window_days": 10}, {"access_key": "a", "secret_key": "b"})
+    assert c.reconcile_since is None
+
+
+def test_openvas_needs_filtered_total_to_match():
+    def xml(n, filtered):
+        rs = "".join(f'<result id="{i}"><host>10.0.0.{i}</host><severity>5</severity></result>' for i in range(n))
+        rc = f"<result_count>{filtered}<filtered>{filtered}</filtered></result_count>" if filtered is not None else ""
+        return f"<get_results_response>{rs}{rc}</get_results_response>"
+    assert openvas.results_complete(xml(3, 3))
+    assert not openvas.results_complete(xml(3, 50))                 # server capped the page below the match count
+    assert not openvas.results_complete(xml(3, None))               # no total stated
+    assert not openvas.results_complete("<html>")
+
+
+def test_alert_reconcile_skipped_after_record_errors(monkeypatch):
+    with fresh_db() as db:
+        cfg = make_config(db, "TRELLIX_XDR")
+        _run(db, monkeypatch, cfg, [], alerts=[_al(HOST, "a1"), _al(HOST, "a2")], alert_scope=[HOST])
+        real = service.upsert_alert
+        monkeypatch.setattr(sync, "upsert_alert", lambda *a, **k: (_ for _ in ()).throw(RuntimeError("x")))
+        _run(db, monkeypatch, cfg, [], alerts=[_al(HOST, "a1")], alert_scope=[HOST])
+        monkeypatch.setattr(sync, "upsert_alert", real)
+        assert {a.status for a in db.query(AssetAlert).all()} == {"open"}
+
+
+def test_stale_sql_matches_the_flag_when_an_import_keeps_last_seen_fresh():
+    """F5: a connector stopped reporting; a manual import moved last_seen. Filter and flag must agree."""
+    from scanner.assets.query import AssetFilter, asset_query
+    with fresh_db() as db:
+        old = (datetime.utcnow() - timedelta(days=90)).isoformat()
+        a = service.upsert_asset(db, {"hostname": "mix-1", "ip": "10.9.0.1"}, "qualys_vmdr")
+        service.upsert_asset(db, {"hostname": "mix-1"}, "import")            # last_seen = now, sources include import
+        a.source_last_seen = {"qualys_vmdr": old, "import": datetime.utcnow().isoformat()}
+        db.commit()
+        assert service.is_stale(a) is True
+        assert [x.hostname for x in asset_query(db, AssetFilter(stale=True)).all()] == ["mix-1"]

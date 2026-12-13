@@ -197,17 +197,24 @@ class QualysConnector(BaseConnector):
                       key=lambda q: (len(q), q))
         batch = max(1, min(int(self.config.get("kb_batch", 300) or 300), 1000))
         kb: Dict[str, Dict[str, Any]] = {}
+        kb_complete = True
         for i in range(0, len(qids), batch):
             ids = ",".join(q for q in qids[i:i + batch] if q.isascii() and q.isdigit())
             if ids:
                 try:
-                    kb.update(parse_kb_xml(await self._get(
-                        f"/api/2.0/fo/knowledge_base/vuln/?action=list&details=Basic&ids={ids}")))
+                    got = parse_kb_xml(await self._get(
+                        f"/api/2.0/fo/knowledge_base/vuln/?action=list&details=Basic&ids={ids}"))
+                    kb.update(got)
+                    if len(got) < len(ids.split(",")):
+                        # an error page, or a KB that does not know every QID: the CVE ids are incomplete
+                        kb_complete = False
+                        self.warnings.append("knowledge base answered for fewer QIDs than asked; reconcile skipped")
                 except Exception as e:
+                    kb_complete = False
                     # e.g. a subscription without KnowledgeBase API access: keep the findings with QID-<n> ids
                     log.warning("[%s] knowledge base lookup failed: %s", __name__, e)
                     self.warnings.append(f"knowledge base lookup failed ({describe_error(e)[:120]}); "
                                          "findings in that batch keep QID ids without CVE/CVSS")
-        if not truncated and hosts is not None:
+        if not truncated and hosts is not None and kb_complete:   # QID-only ids would look like dropped CVEs
             self.vuln_scope = hosts
         return merge_kb(vulns, kb)
