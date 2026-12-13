@@ -46,3 +46,25 @@ def test_webscan_csv_export_is_formula_safe():
     for row in rows[1:]:
         for v in row:
             assert not v or v[0] not in "=+-@\t\r", row
+
+
+def test_scan_csv_keeps_multiline_text_cells():
+    text = "Untrusted input reaches query.\nUse bound parameters."
+    code = "def f(x):\n\tdb.execute(q, (x,))"
+    v = NS(severity=NS(value="HIGH"), status=NS(value="OPEN"), scan_type=NS(value="SAST"), tool="t", title="t",
+           cve=None, rule_id="r", cwe="", cvss_score=None, file_path="a.py", line_start=1, package_name="",
+           package_version="", fixed_version="", description=text, ai_false_positive_likelihood=None,
+           ai_fix_suggestion=code, waiver=None, fingerprint="f")
+    row = _body(_export_csv(NS(), [v], "x"))[1]
+    assert row[13] == text and row[15] == code
+
+
+def test_webscan_csv_keeps_multiline_remediation():
+    text = "Step 1: upgrade.\nStep 2: restart."
+    with fresh_db() as db:
+        db.add(WebScan(id="ws2", domain_id="d1"))
+        db.add(WebFinding(id="f1", scan_id="ws2", template_id="t", name="n", severity="high", host="h",
+                          matched_at="m", remediation=text))
+        db.commit()
+        rows = _body(export_webscan("ws2", format="csv", request=None, async_=False, db=db))
+    assert rows[1][8] == text
