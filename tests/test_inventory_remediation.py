@@ -394,3 +394,60 @@ def test_renewal_racing_the_expiry_tick_is_not_reset(monkeypatch):
         db.expire_all()
         v2 = db.get(AssetVuln, vid)
         assert v2.workflow_status == "RISK_ACCEPTED" and v2.accepted_until > datetime.utcnow()
+
+
+# ── owner decision: only ADMIN moves a row out of RISK_ACCEPTED / FALSE_POSITIVE ──
+def _accept(admin, hd, aid, vid, fp=False):
+    until = (datetime.utcnow() + timedelta(days=30)).isoformat()
+    body = ({"workflow_status": "FALSE_POSITIVE", "reason": "scanner signature mismatch"} if fp else
+            {"workflow_status": "RISK_ACCEPTED", "reason": "approved by the CISO office", "accepted_until": until})
+    assert admin.patch(f"/api/assets/{aid}/vulns/{vid}", json=body, headers=hd).status_code == 200
+
+
+@pytest.mark.parametrize("fp", [False, True])
+@pytest.mark.parametrize("target", ["NEW", "IN_PROGRESS", "RISK_ACCEPTED", "FALSE_POSITIVE"])
+def test_analyst_cannot_move_a_row_out_of_an_admin_state_single(fp, target, caplog):
+    import logging
+    caplog.set_level(logging.INFO, logger="vulnguard.audit")
+    aid, (vid, _) = _api_vulns()
+    analyst, ha = _client(UserRole.ANALYST)
+    admin, hd = _client(UserRole.ADMIN)
+    _accept(admin, hd, aid, vid, fp)
+    url = f"/api/assets/{aid}/vulns/{vid}"
+    r = analyst.patch(url, json={"workflow_status": target}, headers=ha)
+    assert r.status_code == 403
+    assert any("outcome='denied'" in m.getMessage() and "asset.vuln.workflow" in m.getMessage() for m in caplog.records)
+    got = admin.get(f"/api/assets/{aid}", headers=hd).json()["vulns"]
+    assert next(v for v in got if v["id"] == vid)["workflow_status"] == ("FALSE_POSITIVE" if fp else "RISK_ACCEPTED")
+    assert analyst.patch(url, json={"assignee": "dev-c"}, headers=ha).status_code == 200          # other fields stay open
+    assert admin.patch(url, json={"workflow_status": "IN_PROGRESS"}, headers=hd).status_code == 200
+    assert analyst.patch(url, json={"workflow_status": "NEW"}, headers=ha).status_code == 200      # not an admin state any more
+
+
+def test_analyst_bulk_is_refused_whole_when_one_row_is_in_an_admin_state():
+    aid, (v1, v2) = _api_vulns()
+    analyst, ha = _client(UserRole.ANALYST)
+    admin, hd = _client(UserRole.ADMIN)
+    _accept(admin, hd, aid, v1)
+    r = analyst.post("/api/assets/vulns/bulk", json={"ids": [v1, v2], "workflow_status": "IN_PROGRESS"}, headers=ha)
+    assert r.status_code == 403
+    d = {v["id"]: v for v in admin.get(f"/api/assets/{aid}", headers=hd).json()["vulns"]}
+    assert d[v1]["workflow_status"] == "RISK_ACCEPTED" and d[v2]["workflow_status"] == "NEW"        # nothing applied
+    assert analyst.post("/api/assets/vulns/bulk", json={"ids": [v1, v2], "assignee": "ops"}, headers=ha).status_code == 200
+    assert analyst.post("/api/assets/vulns/bulk", json={"ids": [v2], "workflow_status": "IN_PROGRESS"}, headers=ha).status_code == 200
+    ok = admin.post("/api/assets/vulns/bulk", json={"ids": [v1, v2], "workflow_status": "NEW"}, headers=hd)
+    assert ok.status_code == 200 and ok.json()["updated"] == 2
+
+
+def test_auth_disabled_cannot_move_a_row_out_of_an_admin_state():
+    from fastapi import HTTPException
+    from types import SimpleNamespace
+    from api.routes.asset_vulns import Workflow, _guard_reason
+    req = SimpleNamespace(state=SimpleNamespace())                    # no user: auth disabled (D7: admin-only stays blocked)
+    row = SimpleNamespace(workflow_status="RISK_ACCEPTED")
+    for p in (Workflow(workflow_status="NEW"), Workflow(reason="a new reason text")):
+        with pytest.raises(HTTPException) as e:
+            _guard_reason([row], p, req)
+        assert e.value.status_code == 403
+    _guard_reason([row], Workflow(assignee="x"), req)                 # assignee / due date remain editable
+    _guard_reason([SimpleNamespace(workflow_status=None)], Workflow(workflow_status="IN_PROGRESS"), req)

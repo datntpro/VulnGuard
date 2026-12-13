@@ -105,12 +105,18 @@ def _check(p: Workflow, request: Request) -> None:
 
 
 def _guard_reason(rows, p: Workflow, request: Request) -> None:
-    """A reason sent without a status changes the justification of whatever the row already says; on a row an ADMIN
-    accepted or marked as false positive that is ADMIN-only."""
-    if p.workflow_status is None and p.reason is not None and not _is_admin(request) \
+    """Owner decision: a row an ADMIN accepted as a risk or marked as false positive can only be changed in its
+    workflow by an ADMIN: any status change (including back to NEW / IN_PROGRESS) and any reason edit. Assignee and
+    due date stay open to ANALYST. Without a signed-in ADMIN (auth disabled too) the request is refused whole."""
+    if _is_admin(request):
+        return
+    if (p.workflow_status is not None or p.reason is not None) \
             and any(v.workflow_status in R.ADMIN_WORKFLOW for v in rows):
-        audit_event("assets", "asset.vuln.workflow", _actor(request), "denied", field="reason")
-        raise HTTPException(status_code=403, detail="Chỉ ADMIN được sửa lý do của RISK_ACCEPTED / FALSE_POSITIVE")
+        audit_event("assets", "asset.vuln.workflow", _actor(request), "denied",
+                    field="status" if p.workflow_status is not None else "reason", to=p.workflow_status,
+                    rows=sum(1 for v in rows if v.workflow_status in R.ADMIN_WORKFLOW))
+        raise HTTPException(status_code=403,
+                            detail="Chỉ ADMIN được đổi trạng thái hoặc lý do của vuln đã RISK_ACCEPTED / FALSE_POSITIVE")
 
 
 def _snapshot(v: AssetVuln) -> dict:

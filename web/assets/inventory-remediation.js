@@ -23,7 +23,7 @@
         <td class="text-mono">${escHtml(v.cve)}</td>
         <td><input class="rem-assignee" maxlength="200" value="${escHtml(v.assignee || '')}" placeholder="người xử lý" style="width:130px;"></td>
         <td><input class="rem-due" type="date" value="${v.due_at ? escHtml(String(v.due_at).slice(0, 10)) : ''}">${v.overdue ? ' <span class="badge badge-critical">quá hạn</span>' : ''}</td>
-        <td><select class="rem-status">${opts(v.workflow_status)}</select>${v.reported_again ? ' <span class="badge badge-info" title="Scanner báo lại">báo lại</span>' : ''}${why(v)}</td>
+        <td><select class="rem-status" ${(!isAdmin() && (v.workflow_status === 'RISK_ACCEPTED' || v.workflow_status === 'FALSE_POSITIVE')) ? 'disabled title="Chỉ ADMIN được đổi trạng thái"' : ''}>${opts(v.workflow_status)}</select>${v.reported_again ? ' <span class="badge badge-info" title="Scanner báo lại">báo lại</span>' : ''}${why(v)}</td>
         <td><button class="btn btn-ghost btn-sm" onclick="invRemSave('${jsStr(v.id)}', this)">Lưu</button></td></tr>`).join('');
     box.innerHTML = `<div class="separator"></div><h4 style="margin:12px 0 6px;">Xử lý lỗ hổng (SLA)</h4>` +
       (open.length ? `<div style="overflow-x:auto;"><table class="table"><thead><tr><th>CVE</th><th>Người xử lý</th><th>Hạn</th><th>Trạng thái</th><th></th></tr></thead><tbody>${rows}</tbody></table></div>`
