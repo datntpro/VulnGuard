@@ -205,8 +205,7 @@ def cmp_apk(a: str, b: str) -> Optional[int]:
     x, y = _apk_parse(a), _apk_parse(b)
     if x is None or y is None:
         return None
-    n = max(len(x[0]), len(y[0]))
-    r = _cmp(x[0] + [0] * (n - len(x[0])), y[0] + [0] * (n - len(y[0]))) or _cmp(x[1], y[1])
+    r = _cmp(x[0], y[0]) or _cmp(x[1], y[1])           # no zero padding: apk-tools sorts 1.2 before 1.2.0
     if r:
         return r
     for k in range(max(len(x[2]), len(y[2]))):

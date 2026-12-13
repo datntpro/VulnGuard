@@ -198,14 +198,216 @@ def test_sync_runs_the_matcher_only_for_changed_software(tmp_path, monkeypatch):
         assert cfg.last_sync_stats["sw_closed"] == 1 and db.query(AssetVuln).one().status == "CLOSED"
 
 
-def test_rematch_route_is_admin_only_and_audited(monkeypatch, caplog):
+def test_rematch_route_is_admin_only_and_starts_a_background_job(monkeypatch, caplog):
     import logging
+    from scanner.assets import jobs
     from tests._inventory import client_as
-    monkeypatch.setattr(matcher, "run_matcher", lambda bind, ids=None, kb=None: {
-        "assets": 3, "matched": 2, "closed": 1, "possible": 0, "unparseable": 0, "capped": 0, "kb": "t"})
+    started = []
+
+    def fake_start(name, fn, *a, **k):                    # the TestClient loop dies with each request: run inline
+        started.append(name)
+        if len(started) == 1:
+            monkeypatch.setattr(matcher, "run_matcher", lambda bind, ids=None, kb=None: {
+                "assets": 3, "matched": 2, "closed": 1, "kb": "t"})
+            fn()
+            return True
+        return False
+    monkeypatch.setattr(jobs, "start", fake_start)
     caplog.set_level(logging.INFO, logger="vulnguard.audit")
     assert client_as("ANALYST")[0].post("/api/assets/rematch").status_code == 403
     assert client_as("VIEWER")[0].post("/api/assets/rematch").status_code == 403
-    r = client_as("ADMIN")[0].post("/api/assets/rematch")
-    assert r.status_code == 200 and r.json()["matched"] == 2
-    assert any(rec.getMessage().startswith("asset.rematch ") for rec in caplog.records)
+    c = client_as("ADMIN")[0]
+    r = c.post("/api/assets/rematch")
+    assert r.status_code == 202 and r.json()["started"] is True and started == ["rematch"]
+    assert c.post("/api/assets/rematch").json()["started"] is False
+    msgs = [rec.getMessage() for rec in caplog.records]
+    assert any(m.startswith("asset.rematch ") and "started" in m for m in msgs)
+    assert any(m.startswith("asset.rematch ") and "already_running" in m for m in msgs)
+
+
+def test_jobs_are_single_flight_and_survive_errors():
+    import asyncio
+    import threading
+    from scanner.assets import jobs
+
+    async def go():
+        gate = threading.Event()
+        assert jobs.start("t1", lambda: (gate.wait(5), "done")[1]) is True
+        assert jobs.start("t1", lambda: "second") is False and jobs.is_running("t1")
+        gate.set()
+        for _ in range(100):
+            if not jobs.is_running("t1"):
+                break
+            await asyncio.sleep(0.02)
+        assert jobs.status("t1")["result"] == "done" and not jobs.status("t1")["running"]
+        assert jobs.start("t1", lambda: 1 / 0) is True                 # a failed job can be started again later
+        for _ in range(100):
+            if not jobs.is_running("t1"):
+                break
+            await asyncio.sleep(0.02)
+        assert jobs.status("t1")["error"] == "ZeroDivisionError"
+    asyncio.new_event_loop().run_until_complete(go())
+
+
+# ── review fixes (real OSV distro records) ──
+from tests._inventory import load_fixture                      # noqa: E402
+from scanner.knowledge import build as kb_build                  # noqa: E402
+from scanner.knowledge.store import bulk_insert_ranges, init_db, set_meta  # noqa: E402
+
+REAL = {r["id"]: r for r in load_fixture("osv_distro_real.json")}
+
+
+def _kb_from_records(tmp_path, ids, ecosystems=None):
+    rows = []
+    for i in ids:
+        rows += kb_build.parse_osv_ranges(REAL[i])
+    tmp_path.mkdir(parents=True, exist_ok=True)
+    p = str(tmp_path / "kb.sqlite")
+    init_db(p)
+    bulk_insert_ranges(p, rows)
+    eco = ecosystems if ecosystems is not None else {}
+    if ecosystems is None:
+        for r in rows:
+            b = r["ecosystem"].split(":")[0]
+            eco[b] = eco.get(b, 0) + 1
+    set_meta(p, version="2026.12.02", schema_version=2, ecosystems=eco)
+    return p
+
+
+def test_real_debian_record_produces_a_finding(tmp_path):
+    kb = _kb_from_records(tmp_path, ["DEBIAN-CVE-2023-0286"])
+    with fresh_db() as db:
+        a = _asset(db)
+        _sw(db, a, [_deb("openssl", "3.0.7-1")])
+        assert _run(db, kb)["matched"] == 1
+        v = db.query(AssetVuln).one()
+        assert v.cve == "CVE-2023-0286" and v.evidence["fixed"] == "3.0.8-1" and v.confidence == "exact"
+
+
+def test_dsa_with_several_cves_gives_one_finding_per_cve(tmp_path):
+    kb = _kb_from_records(tmp_path, ["DSA-5343-1"])
+    with fresh_db() as db:
+        a = _asset(db)
+        _sw(db, a, [_deb("openssl", "1.1.1n-0+deb11u3", rel="11")])
+        _run(db, kb)
+        assert sorted(v.cve for v in db.query(AssetVuln)) == [
+            "CVE-2022-2097", "CVE-2022-4304", "CVE-2022-4450", "CVE-2023-0215", "CVE-2023-0286"]
+        _sw(db, a, [_deb("openssl", "1.1.1n-0+deb11u4", rel="11")])
+        _run(db, kb)
+        db.expire_all()
+        assert {v.status for v in db.query(AssetVuln)} == {"CLOSED"}
+
+
+def test_real_alma_record_with_epoch_in_version_and_in_purl_qualifier(tmp_path):
+    kb = _kb_from_records(tmp_path, ["ALSA-2023:0946"])
+    with fresh_db() as db:
+        a = _asset(db)
+        # OSV fixed = 1:3.0.1-47.el9_1. Trivy/CycloneDX style input: the epoch is only a qualifier
+        _sw(db, a, [{"name": "openssl-libs", "version": "3.0.1-47.el9_1",
+                     "purl": "pkg:rpm/almalinux/openssl-libs@3.0.1-47.el9_1?distro=almalinux-9&epoch=1"}])
+        assert _run(db, kb)["matched"] == 0                                    # fixed: must not be reported forever
+        _sw(db, a, [{"name": "openssl-libs", "version": "3.0.1-46.el9_0",
+                     "purl": "pkg:rpm/almalinux/openssl-libs@3.0.1-46.el9_0?distro=almalinux-9&epoch=1"}])
+        assert _run(db, kb)["matched"] == 8                                    # still vulnerable
+        _sw(db, a, [{"name": "openssl-libs", "version": "1:3.0.1-47.el9_1",
+                     "purl": "pkg:rpm/almalinux/openssl-libs@1:3.0.1-47.el9_1?distro=almalinux-9"}])
+        _run(db, kb)
+        db.expire_all()
+        assert {v.status for v in db.query(AssetVuln)} == {"CLOSED"}
+
+
+def test_real_alpine_record(tmp_path):
+    kb = _kb_from_records(tmp_path, ["ALPINE-CVE-2023-0286"])
+    with fresh_db() as db:
+        a = _asset(db)
+        _sw(db, a, [{"name": "openssl", "version": "1.1.1s-r0", "purl": "pkg:apk/alpine/openssl@1.1.1s-r0?distro=alpine-3.14"}])
+        assert _run(db, kb)["matched"] == 1
+
+
+def test_kb_without_the_ecosystem_leaves_findings_open(tmp_path):
+    full = _kb_from_records(tmp_path / "a", ["DEBIAN-CVE-2023-0286"])
+    lang_only = make_kb(tmp_path / "b", ranges=[_r("A", "CVE-2024-1", "npm", "x", fixed="2.0.0", rtype="SEMVER")])
+    with fresh_db() as db:
+        a = _asset(db)
+        _sw(db, a, [_deb("openssl", "3.0.7-1")])
+        _run(db, full)
+        assert db.query(AssetVuln).one().status == "OPEN"
+        st = _run(db, lang_only)                                               # the new KB has no Debian rows
+        db.expire_all()
+        assert db.query(AssetVuln).one().status == "OPEN" and st["kept"] == 1
+        _sw(db, a, [])                                                         # the package is gone: closing is right
+        _run(db, lang_only)
+        db.expire_all()
+        assert db.query(AssetVuln).one().status == "CLOSED"
+
+
+@pytest.mark.parametrize("why", ["unparseable", "capped", "truncated"])
+def test_incomplete_evaluation_never_closes(tmp_path, monkeypatch, why):
+    kb = make_kb(tmp_path, ranges=[_r("A", "CVE-2024-2001", "npm", "x", fixed="2.0.0", rtype="SEMVER"),
+                                   _r("B", "CVE-2024-2002", "npm", "y", fixed="2.0.0", rtype="SEMVER")])
+    with fresh_db() as db:
+        a = _asset(db)
+        _sw(db, a, [{"name": "x", "version": "1.0.0", "purl": "pkg:npm/x@1.0.0"}])
+        _run(db, kb)
+        assert db.query(AssetVuln).one().status == "OPEN"
+        if why == "unparseable":                          # a new unparseable range for another package of the asset
+            extra = make_kb(tmp_path / "e", ranges=[_r("B", "CVE-2024-2002", "npm", "y", fixed="???", rtype="SEMVER")])
+            _sw(db, a, [{"name": "y", "version": "1.0.0", "purl": "pkg:npm/y@1.0.0"}])
+            _run(db, extra)
+        elif why == "capped":
+            monkeypatch.setattr(matcher, "MAX_MATCHES_PER_ASSET", 0)
+            _run(db, kb)
+        else:
+            monkeypatch.setattr(reader.KBReader, "MAX_ROWS", 1)
+            _run(db, kb)
+        db.expire_all()
+        assert db.query(AssetVuln).filter_by(cve="CVE-2024-2001").one().status == "OPEN"
+
+
+def test_matcher_does_not_rewrite_scanner_fields(tmp_path):
+    kb = make_kb(tmp_path, ranges=[_r("A", "CVE-2024-3001", "npm", "x", fixed="2.0.0", rtype="SEMVER")],
+                 advisories=[{"id": "z", "cve": "CVE-2024-3001", "severity": "LOW", "ecosystem": "npm", "package": "x"}])
+    with fresh_db() as db:
+        a = _asset(db)
+        upsert_vuln(db, a, "CVE-2024-3001", 9.1, "Scanner title", "tenable_io", "critical", external_id="TENABLE-1")
+        db.commit()
+        _sw(db, a, [{"name": "x", "version": "1.0.0", "purl": "pkg:npm/x@1.0.0"}])
+        _run(db, kb)
+        _run(db, kb)
+        v = db.query(AssetVuln).one()
+        assert (v.title, v.severity, v.external_id, v.source, v.cvss_score) == \
+            ("Scanner title", "critical", "TENABLE-1", "tenable_io", 9.1)
+        assert v.reporters["vg_match"]["external_id"] == "A"                    # kept per reporter
+
+
+def test_badge_fields_only_while_the_matcher_report_is_open(tmp_path):
+    from api.routes.assets import _asset_out
+    kb = make_kb(tmp_path, ranges=[_r("A", "CVE-2024-4001", "npm", "x", fixed="2.0.0", rtype="SEMVER")])
+    with fresh_db() as db:
+        a = _asset(db)
+        _sw(db, a, [{"name": "x", "version": "1.0.0", "purl": "pkg:npm/x@1.0.0"}])
+        _run(db, kb)
+        assert _asset_out(a, detail=True)["vulns"][0]["match_method"] == "purl_range"
+        _sw(db, a, [{"name": "x", "version": "2.0.0", "purl": "pkg:npm/x@2.0.0"}])
+        _run(db, kb)
+        db.expire_all()
+        assert _asset_out(db.get(Asset, a.id), detail=True)["vulns"][0]["match_method"] is None
+
+
+def test_source_keyed_distros_do_not_fall_back_to_the_binary_name(tmp_path):
+    kb = make_kb(tmp_path, ranges=[_r("A", "CVE-2024-5001", DEB12, "libssl3", fixed="9.0"),
+                                   _r("B", "CVE-2024-5002", DEB12, "openssl", fixed="9.0")])
+    with fresh_db() as db:
+        a = _asset(db)
+        _sw(db, a, [_deb("libssl3", "3.0.1", upstream="openssl")])
+        _run(db, kb)
+        assert [v.cve for v in db.query(AssetVuln)] == ["CVE-2024-5002"]
+
+
+def test_ghsa_id_info_uses_the_indexed_column(tmp_path):
+    kb = make_kb(tmp_path, advisories=[{"id": "g", "ghsa": "GHSA-cfgh-2345-wxrv", "cve": None, "severity": "HIGH",
+                                        "ecosystem": "npm", "package": "x"}])
+    reader.reset_thread_cache()
+    r = reader.get_reader(kb)
+    assert r.cve_info("GHSA-cfgh-2345-wxrv")["severity"] == "HIGH" and r.cve_info("CVE-2024-1") == {}
+    assert any("ix_adv_ghsa" in str(x[1]) for x in r.conn.execute("PRAGMA index_list(advisory)").fetchall())

@@ -137,9 +137,18 @@ def make_kb(tmp_path, advisories=None, ranges=None, epss=None, kev=None) -> str:
         store.set_epss(path, list(epss))
     if kev:
         store.set_kev(path, list(kev))
+    eco_counts: dict = {}
+    for r in ranges or []:
+        b = str(r.get("ecosystem") or "").split(":")[0]
+        eco_counts[b] = eco_counts.get(b, 0) + 1
+    for r in advisories or []:
+        b = {"pypi": "PyPI", "npm": "npm", "debian": "Debian"}.get(str(r.get("ecosystem") or ""), str(r.get("ecosystem") or ""))
+        eco_counts[b] = eco_counts.get(b, 0) + 1
     if ranges:
         store.bulk_insert_ranges(path, [{"source_package": None, **r} for r in ranges])
         store.set_meta(path, version="2026.12.01", schema_version=2)
+    if eco_counts:
+        store.set_meta(path, ecosystems=eco_counts)
     return path
 
 

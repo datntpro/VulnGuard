@@ -1,0 +1,288 @@
+[
+ {
+  "id": "DEBIAN-CVE-2023-0286",
+  "upstream": [
+   "CVE-2023-0286"
+  ],
+  "affected": [
+   {
+    "package": {
+     "ecosystem": "Debian:12",
+     "name": "openssl"
+    },
+    "ranges": [
+     {
+      "type": "ECOSYSTEM",
+      "events": [
+       {
+        "introduced": "0"
+       },
+       {
+        "fixed": "3.0.8-1"
+       }
+      ]
+     }
+    ]
+   },
+   {
+    "package": {
+     "ecosystem": "Debian:13",
+     "name": "openssl"
+    },
+    "ranges": [
+     {
+      "type": "ECOSYSTEM",
+      "events": [
+       {
+        "introduced": "0"
+       },
+       {
+        "fixed": "3.0.8-1"
+       }
+      ]
+     }
+    ]
+   },
+   {
+    "package": {
+     "ecosystem": "Debian:14",
+     "name": "openssl"
+    },
+    "ranges": [
+     {
+      "type": "ECOSYSTEM",
+      "events": [
+       {
+        "introduced": "0"
+       },
+       {
+        "fixed": "3.0.8-1"
+       }
+      ]
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "id": "DSA-5343-1",
+  "upstream": [
+   "CVE-2022-2097",
+   "CVE-2022-4304",
+   "CVE-2022-4450",
+   "CVE-2023-0215",
+   "CVE-2023-0286",
+   "DEBIAN-CVE-2022-2097",
+   "DEBIAN-CVE-2022-4304",
+   "DEBIAN-CVE-2022-4450",
+   "DEBIAN-CVE-2023-0215",
+   "DEBIAN-CVE-2023-0286"
+  ],
+  "affected": [
+   {
+    "package": {
+     "ecosystem": "Debian:11",
+     "name": "openssl"
+    },
+    "ranges": [
+     {
+      "type": "ECOSYSTEM",
+      "events": [
+       {
+        "introduced": "0"
+       },
+       {
+        "fixed": "1.1.1n-0+deb11u4"
+       }
+      ]
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "id": "ALSA-2023:0946",
+  "upstream": [
+   "CVE-2022-4203",
+   "CVE-2022-4304",
+   "CVE-2022-4450",
+   "CVE-2023-0215",
+   "CVE-2023-0216",
+   "CVE-2023-0217",
+   "CVE-2023-0286",
+   "CVE-2023-0401"
+  ],
+  "related": [
+   "CVE-2022-4203",
+   "CVE-2022-4304",
+   "CVE-2022-4450",
+   "CVE-2023-0215",
+   "CVE-2023-0216",
+   "CVE-2023-0217",
+   "CVE-2023-0286",
+   "CVE-2023-0401"
+  ],
+  "affected": [
+   {
+    "package": {
+     "ecosystem": "AlmaLinux:9",
+     "name": "openssl"
+    },
+    "ranges": [
+     {
+      "type": "ECOSYSTEM",
+      "events": [
+       {
+        "introduced": "0"
+       },
+       {
+        "fixed": "1:3.0.1-47.el9_1"
+       }
+      ]
+     }
+    ]
+   },
+   {
+    "package": {
+     "ecosystem": "AlmaLinux:9",
+     "name": "openssl-devel"
+    },
+    "ranges": [
+     {
+      "type": "ECOSYSTEM",
+      "events": [
+       {
+        "introduced": "0"
+       },
+       {
+        "fixed": "1:3.0.1-47.el9_1"
+       }
+      ]
+     }
+    ]
+   },
+   {
+    "package": {
+     "ecosystem": "AlmaLinux:9",
+     "name": "openssl-libs"
+    },
+    "ranges": [
+     {
+      "type": "ECOSYSTEM",
+      "events": [
+       {
+        "introduced": "0"
+       },
+       {
+        "fixed": "1:3.0.1-47.el9_1"
+       }
+      ]
+     }
+    ]
+   },
+   {
+    "package": {
+     "ecosystem": "AlmaLinux:9",
+     "name": "openssl-perl"
+    },
+    "ranges": [
+     {
+      "type": "ECOSYSTEM",
+      "events": [
+       {
+        "introduced": "0"
+       },
+       {
+        "fixed": "1:3.0.1-47.el9_1"
+       }
+      ]
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "id": "ALPINE-CVE-2023-0286",
+  "upstream": [
+   "CVE-2023-0286"
+  ],
+  "affected": [
+   {
+    "package": {
+     "ecosystem": "Alpine:v3.14",
+     "name": "openssl"
+    },
+    "ranges": [
+     {
+      "type": "ECOSYSTEM",
+      "events": [
+       {
+        "introduced": "1.1.1"
+       },
+       {
+        "fixed": "1.1.1t-r0"
+       }
+      ]
+     }
+    ]
+   },
+   {
+    "package": {
+     "ecosystem": "Alpine:v3.15",
+     "name": "openssl"
+    },
+    "ranges": [
+     {
+      "type": "ECOSYSTEM",
+      "events": [
+       {
+        "introduced": "1.1.1"
+       },
+       {
+        "fixed": "1.1.1t-r0"
+       }
+      ]
+     }
+    ]
+   },
+   {
+    "package": {
+     "ecosystem": "Alpine:v3.16",
+     "name": "openssl"
+    },
+    "ranges": [
+     {
+      "type": "ECOSYSTEM",
+      "events": [
+       {
+        "introduced": "1.1.1"
+       },
+       {
+        "fixed": "1.1.1t-r0"
+       }
+      ]
+     }
+    ]
+   },
+   {
+    "package": {
+     "ecosystem": "Alpine:v3.17",
+     "name": "openssl"
+    },
+    "ranges": [
+     {
+      "type": "ECOSYSTEM",
+      "events": [
+       {
+        "introduced": "3.0.0"
+       },
+       {
+        "fixed": "3.0.8-r0"
+       }
+      ]
+     }
+    ]
+   }
+  ]
+ }
+]

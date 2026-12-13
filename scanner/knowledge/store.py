@@ -22,6 +22,7 @@ CREATE TABLE IF NOT EXISTS advisory (
   refs TEXT, published TEXT, modified TEXT
 );
 CREATE INDEX IF NOT EXISTS ix_adv_cve ON advisory(cve);
+CREATE INDEX IF NOT EXISTS ix_adv_ghsa ON advisory(ghsa);
 CREATE INDEX IF NOT EXISTS ix_adv_pkg ON advisory(ecosystem, package);
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT);
 -- KB v2: một dòng / khoảng bị ảnh hưởng (introduced <= v < fixed, hoặc <= last_affected) theo

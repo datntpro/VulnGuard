@@ -11,6 +11,7 @@ import datetime
 import io
 import json
 import os
+import re
 import zipfile
 from typing import Any, Dict, List
 from urllib.parse import quote
@@ -118,10 +119,25 @@ def ingest_kev(dest_path: str, _fetch=None) -> int:
     return len(rows)
 
 
+_CVE = re.compile(r"CVE-\d{4}-\d{4,10}", re.ASCII)
+MAX_CVES_PER_RECORD = 20
+
+
+def record_cves(rec: Dict[str, Any]) -> List[str]:
+    """CVE ids of an OSV record: `aliases` (language ecosystems) plus `upstream` (distro records: Debian, Ubuntu,
+    Alpine, Alma, Rocky carry their CVEs there and have no aliases). Order kept, duplicates and non-CVE ids dropped."""
+    out: List[str] = []
+    for k in ("aliases", "upstream"):
+        for v in rec.get(k) or []:
+            if isinstance(v, str) and _CVE.fullmatch(v.strip().upper()) and v.strip().upper() not in out:
+                out.append(v.strip().upper())
+    return out[:MAX_CVES_PER_RECORD]
+
+
 def parse_osv(rec: Dict[str, Any]) -> List[Dict[str, Any]]:
     """Pure: 1 OSV record → list advisory rows."""
     aliases = rec.get("aliases") or []
-    cve = next((a for a in aliases if a.upper().startswith("CVE-")), None)
+    cve = next(iter(record_cves(rec)), None)
     ghsa = next((a for a in aliases if a.upper().startswith("GHSA-")), None)
     dbs = rec.get("database_specific") or {}
     severity_label = (dbs.get("severity") or "").upper() or None
@@ -203,8 +219,7 @@ def parse_osv_ranges(rec: Dict[str, Any]) -> List[Dict[str, Any]]:
     """Pure: 1 OSV record → affected_range rows (KB v2). One row per interval of an ECOSYSTEM/SEMVER range
     (events read in order: `introduced` opens, `fixed` / `last_affected` closes; a trailing open interval has no
     upper bound), one VERSIONS row per `versions` list. GIT ranges are skipped. Ecosystem keeps the release."""
-    aliases = rec.get("aliases") or []
-    cve = next((a.upper() for a in aliases if isinstance(a, str) and a.upper().startswith("CVE-")), None)
+    cves = record_cves(rec)
     adv = _s(rec.get("id"), 200)
     rows: List[Dict[str, Any]] = []
     for aff in rec.get("affected") or []:
@@ -215,8 +230,9 @@ def parse_osv_ranges(rec: Dict[str, Any]) -> List[Dict[str, Any]]:
         from scanner.inventory.names import canonical_ecosystem, normalize_name
         eco = canonical_ecosystem(eco)
         name = normalize_name(eco, name)
-        base = {"adv_id": adv, "cve": cve, "ecosystem": eco, "package": name, "source_package": None}
+        base = {"adv_id": adv, "cve": None, "ecosystem": eco, "package": name, "source_package": None}
         n = 0
+        first = len(rows)
         for rng in aff.get("ranges") or []:
             rtype = str(rng.get("type") or "").upper()
             if rtype not in ("ECOSYSTEM", "SEMVER"):
@@ -238,6 +254,9 @@ def parse_osv_ranges(rec: Dict[str, Any]) -> List[Dict[str, Any]]:
         if vers:
             rows.append({**base, "range_type": "VERSIONS", "introduced": None, "fixed": None, "last_affected": None,
                          "versions_json": json.dumps(vers[:MAX_VERSIONS_PER_AFFECTED], ensure_ascii=False)})
+        if cves:                                             # one row per CVE of the record (a DSA names several)
+            mine = rows[first:]
+            rows[first:] = [{**r, "cve": c} for r in mine for c in cves]
     return rows
 
 

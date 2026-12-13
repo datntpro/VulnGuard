@@ -68,6 +68,15 @@ def _actor(request: Request) -> str:
     return f"{getattr(user, 'id', '?')}/{getattr(user, 'email', '?')}"
 
 
+def _match_fields(v) -> dict:
+    """Matcher metadata, shown only while the matcher's own report is OPEN (it stays on the row after it closes)."""
+    r = v.reporters if isinstance(v.reporters, dict) else {}
+    cur = r.get("vg_match")
+    if isinstance(cur, dict) and str(cur.get("status", "")).upper() == "OPEN":
+        return {"match_method": v.match_method, "confidence": v.confidence, "evidence": v.evidence}
+    return {"match_method": None, "confidence": None, "evidence": None}
+
+
 def _reporter_list(v) -> list:
     r = v.reporters if isinstance(v.reporters, dict) else {}
     return [{"source": k, "status": x.get("status"), "last_seen": x.get("last_seen")}
@@ -101,7 +110,7 @@ def _asset_out(a: Asset, detail: bool = False) -> dict:
                        "reported_again": bool(v.reported_again), "cve": v.cve, "title": v.title, "cvss_score": v.cvss_score, "epss": v.epss,
                        "kev": v.kev, "risk_score": v.risk_score, "severity": v.severity,
                        "source": v.source, "status": v.status, "external_id": v.external_id,
-                       "match_method": v.match_method, "confidence": v.confidence, "evidence": v.evidence,
+                       **_match_fields(v),
                        "first_seen": v.first_seen, "last_seen": v.last_seen,
                        "reporters": _reporter_list(v)}
                       for v in sorted(a.vulns, key=lambda x: (x.status != "OPEN", -(x.risk_score or 0)))]
@@ -206,17 +215,31 @@ def delete_asset(asset_id: str, request: Request, db: Session = Depends(get_db),
     return None
 
 
-@router.post("/rematch")
+@router.post("/rematch", status_code=202)
 async def rematch(request: Request, db: Session = Depends(get_db), _admin=Depends(require_admin)):
-    """Re-run the software matcher over every asset with software (ADMIN). Runs in a worker thread."""
-    import asyncio
+    """ADMIN. Re-run the software matcher over every asset with software, as a single-flight background job (202).
+    Poll `GET /api/assets/rematch` for the outcome."""
+    from scanner.assets import jobs
+    from scanner.assets.service import BULK_LOCK
     from scanner.inventory.matcher import run_matcher
     bind = db.get_bind()
     db.rollback()
-    res = await asyncio.to_thread(run_matcher, bind, None)
-    audit_event("assets", "asset.rematch", _actor(request), "ok", assets=res["assets"], matched=res["matched"],
-                closed=res["closed"], kb=str(res["kb"]))
-    return res
+
+    def _locked():
+        with BULK_LOCK:                       # queue behind a recompute / KB-update rescoring
+            res = run_matcher(bind, None)
+        audit_event("assets", "asset.rematch.done", "job", "ok", assets=res["assets"], matched=res["matched"],
+                    closed=res["closed"], kb=str(res["kb"]))
+        return res
+    started = jobs.start("rematch", _locked)
+    audit_event("assets", "asset.rematch", _actor(request), "started" if started else "already_running")
+    return {"started": started, "status": jobs.status("rematch")}
+
+
+@router.get("/rematch")
+def rematch_status():
+    from scanner.assets import jobs
+    return jobs.status("rematch")
 
 
 @router.post("/recompute")

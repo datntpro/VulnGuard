@@ -8,6 +8,7 @@ import ipaddress
 import logging
 import math
 import re
+import threading
 import unicodedata
 from datetime import datetime, timedelta
 from typing import Dict, List, Optional
@@ -386,6 +387,8 @@ def is_stale(asset: Asset, now: Optional[datetime] = None, stale_days: Optional[
     return latest is not None and latest < now - timedelta(days=days)
 
 
+# One bulk risk/match pass at a time: manual /recompute, /rematch and the post-KB-update job wait for each other.
+BULK_LOCK = threading.Lock()
 MAX_SOFTWARE_PER_ASSET = 20000
 _SW_CTRL = re.compile(r"[\x00-\x1f\x7f-\x9f\u200e\u200f\u202a-\u202e\u2066-\u2069]")
 
@@ -614,13 +617,17 @@ def _upsert_vuln_once(db, asset, cve, cvss, title, source, severity, status, ext
     if clean is not None and (v.cvss_score is None or not source.startswith(MATCHER_SOURCE)
                               or all(k.startswith(MATCHER_SOURCE) for k in rep)):
         v.cvss_score = clean
-    v.title = (str(title) if title else (v.title or vid))[:500]
-    v.severity = sev or v.severity
+    # a matcher report on a row a scanner also reports must not rewrite what the scanner wrote (title, severity,
+    # external id, display source): its own external id lives in its reporter entry
+    shared = source.startswith(MATCHER_SOURCE) and any(not k.startswith(MATCHER_SOURCE) for k in rep)
+    if not shared:
+        v.title = (str(title) if title else (v.title or vid))[:500]
+        v.severity = sev or v.severity
     ext = str(external_id)[:200] if external_id else (rep.get(source) or {}).get("external_id")
-    if external_id:
+    if external_id and not shared:
         v.external_id = ext
     rep[source] = {"status": status, "last_seen": _iso(now), "external_id": ext}
-    if status == VULN_OPEN:
+    if status == VULN_OPEN and not shared:
         v.source = source
     v.last_seen = now
     _apply_reporters(v, rep, now)

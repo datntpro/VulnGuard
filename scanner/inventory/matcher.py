@@ -10,7 +10,8 @@ and a version, the KB's affected ranges are tested with the ecosystem's own vers
 
 A finding is an asset vulnerability reported by the source ``vg_match`` (P1-4 multi-reporter rows): it stays OPEN
 while the matcher still sees the package affected, and the matcher closes only its own report when the package is
-upgraded/removed or the advisory disappears. Debian/Ubuntu/Alpine advisories are keyed by source package, so the
+upgraded/removed or the advisory disappears - and only after a complete evaluation (no cap, no truncated KB query, no
+unparseable range) and, for installed packages, only if the KB covers the ecosystem. Debian/Ubuntu/Alpine advisories are keyed by source package, so the
 row's ``source_name`` is tried before its own name.
 """
 import json
@@ -42,26 +43,42 @@ class MatchCache:
 
     def __init__(self, kb):
         self.kb = kb
-        self.ranges: Dict[Tuple[str, str], List[Dict]] = {}
-        self.result: Dict[Tuple[str, str, str], Tuple[List[Dict], int]] = {}
+        self.ranges: Dict[Tuple[str, str], Tuple[List[Dict], bool]] = {}
+        self.result: Dict[Tuple[str, str, str, str], Tuple[List[Dict], int, bool, int]] = {}
         self.info: Dict[str, Dict] = {}
+        self.epochs: Dict[str, str] = {}
 
-    def rows(self, eco: str, name: str) -> Tuple[List[Dict], str, str]:
+    def rows(self, eco: str, name: str) -> Tuple[List[Dict], str, str, bool]:
+        """(rows, confidence, method, truncated) of one package; `truncated` = the row cap was hit."""
         key = (eco, name)
         if key not in self.ranges:
             if self.kb.has_ranges:
-                self.ranges[key] = self.kb.ranges(eco, name)
+                rows = self.kb.ranges(eco, name)
             elif ":" not in eco:                       # v1 KB: advisories carry no distro release
-                self.ranges[key] = self.kb.advisories(eco, name)
+                rows = self.kb.advisories(eco, name)
             else:
-                self.ranges[key] = []
-        return self.ranges[key], ("exact" if self.kb.has_ranges else "probable"), \
-            ("purl_range" if self.kb.has_ranges else "advisory_fixed")
+                rows = []
+            self.ranges[key] = (rows, len(rows) >= self.kb.MAX_ROWS)
+        rows, trunc = self.ranges[key]
+        return rows, ("exact" if self.kb.has_ranges else "probable"), \
+            ("purl_range" if self.kb.has_ranges else "advisory_fixed"), trunc
 
     def cve(self, vid: str) -> Dict:
         if vid not in self.info:
             self.info[vid] = self.kb.cve_info(vid)
         return self.info[vid]
+
+    def epoch(self, purl: Optional[str]) -> Optional[str]:
+        """Epoch qualifier of a PURL (`?epoch=1`), if any: OSV fixed versions of rpm/deb carry it in the version."""
+        if not purl:
+            return None
+        if purl not in self.epochs:
+            from scanner.inventory import purl as purl_mod
+            p = purl_mod.parse(purl)
+            q = p.qualifiers if p is not None and isinstance(p.qualifiers, dict) else {}
+            e = str(q.get("epoch") or "")
+            self.epochs[purl] = e if e.isascii() and e.isdigit() and e != "0" else ""
+        return self.epochs[purl] or None
 
 
 def _affected(eco: str, version: str, r: Dict) -> Optional[bool]:
@@ -74,47 +91,74 @@ def _affected(eco: str, version: str, r: Dict) -> Optional[bool]:
     return V.in_range(eco, version, r.get("introduced"), r.get("fixed"), r.get("last_affected"))
 
 
-def _match_software(cache: MatchCache, sw) -> Tuple[List[Dict], int]:
-    """Matches of one software row: ([{vid, adv, fixed, last_affected, name, confidence, method}], unparseable)."""
-    key = (sw.ecosystem, sw.pkg_name, sw.version, sw.source_name or "")
-    if key in cache.result:
-        return cache.result[key]
-    out: List[Dict] = []
-    unparse = 0
-    names = []
+_SOURCE_KEYED = ("Debian", "Ubuntu", "Alpine")        # advisories are keyed by source package, not binary name
+
+
+def _lookup_names(sw) -> List[str]:
+    base = (sw.ecosystem or "").split(":")[0]
+    if sw.source_name and base in _SOURCE_KEYED:
+        return [normalize_name(sw.ecosystem, sw.source_name)]
+    names: List[str] = []
     for n in (sw.source_name, sw.pkg_name):
         if n:
             n = normalize_name(sw.ecosystem, n)
             if n not in names:
                 names.append(n)
-    for n in names:
-        rows, conf, method = cache.rows(sw.ecosystem, n)
+    return names
+
+
+def _match_software(cache: MatchCache, sw) -> Tuple[List[Dict], int, bool, int]:
+    """Matches of one software row: (hits, unparseable ranges, truncated, advisories without a usable id).
+    A hit is {vid, adv, fixed, last_affected, name, confidence, method}."""
+    version = sw.version
+    epoch = cache.epoch(sw.purl)
+    if epoch and ":" not in version:
+        version = f"{epoch}:{version}"                  # the PURL epoch qualifier is part of the rpm/deb version
+    key = (sw.ecosystem, sw.pkg_name, version, sw.source_name or "")
+    if key in cache.result:
+        return cache.result[key]
+    out: List[Dict] = []
+    unparse = no_id = 0
+    truncated = False
+    for n in _lookup_names(sw):
+        rows, conf, method, trunc = cache.rows(sw.ecosystem, n)
+        truncated = truncated or trunc
         for r in rows:
-            hit = _affected(sw.ecosystem, sw.version, r)
+            hit = _affected(sw.ecosystem, version, r)
             if hit is None:
                 unparse += 1
             elif hit:
                 vid = valid_vuln_id(r.get("cve") or "") or valid_vuln_id(r.get("ghsa") or "") or \
                     valid_vuln_id(r.get("adv_id") or r.get("id") or "")
                 if vid is None:
+                    no_id += 1
                     continue
                 out.append({"vid": vid, "adv": (r.get("adv_id") or r.get("id") or "")[:200], "fixed": r.get("fixed"),
                             "last_affected": r.get("last_affected"), "name": n, "confidence": conf, "method": method})
-    cache.result[key] = (out, unparse)
-    return out, unparse
+    cache.result[key] = (out, unparse, truncated, no_id)
+    return out, unparse, truncated, no_id
 
 
-def match_asset(db: Session, asset: Asset, cache: MatchCache) -> Dict[str, int]:
-    """Evaluate one asset against the KB and write/close its `vg_match` reports. Returns counters."""
-    t0 = time.monotonic()
-    st = {"matched": 0, "closed": 0, "possible": 0, "unparseable": 0, "capped": 0}
+def plan_asset(db: Session, asset: Asset, cache: MatchCache) -> Dict[str, Any]:
+    """Read-only evaluation of one asset: what the KB says about its software. No write happens here, so all KB
+    reads of a batch finish before the first row is written (the SQLite write lock is held only while applying)."""
+    st = {"matched": 0, "closed": 0, "possible": 0, "unparseable": 0, "capped": 0, "truncated": 0, "no_id": 0,
+          "kept": 0}
     found: Dict[str, Dict] = {}
+    bases: set = set()
+    incomplete = False
     for sw in db.query(AssetSoftware).filter(AssetSoftware.asset_id == asset.id).all():
+        if sw.ecosystem:
+            bases.add(sw.ecosystem.split(":")[0])
         if not (sw.version and sw.ecosystem and sw.pkg_name):
             st["possible"] += 1
             continue
-        hits, bad = _match_software(cache, sw)
+        hits, bad, trunc, no_id = _match_software(cache, sw)
         st["unparseable"] += bad
+        st["no_id"] += no_id
+        if trunc:
+            st["truncated"] += 1
+        incomplete = incomplete or bool(bad) or trunc
         for h in hits:
             cur = found.get(h["vid"])
             if cur is None or (cur["confidence"] != "exact" and h["confidence"] == "exact"):
@@ -122,6 +166,25 @@ def match_asset(db: Session, asset: Asset, cache: MatchCache) -> Dict[str, int]:
     if len(found) > MAX_MATCHES_PER_ASSET:
         st["capped"] = len(found) - MAX_MATCHES_PER_ASSET
         found = dict(sorted(found.items())[:MAX_MATCHES_PER_ASSET])
+        incomplete = True
+    for vid in found:                                    # KB reads for the write phase, before any write
+        cache.cve(vid)
+    return {"found": found, "incomplete": incomplete, "bases": bases, "stats": st}
+
+
+def _matcher_report_open(v: AssetVuln) -> bool:
+    rep = v.reporters if isinstance(v.reporters, dict) else {}
+    cur = rep.get(SOURCE)
+    return isinstance(cur, dict) and str(cur.get("status", "")).upper() == VULN_OPEN
+
+
+def apply_plan(db: Session, asset: Asset, plan: Dict[str, Any], cache: MatchCache) -> Dict[str, int]:
+    """Write the findings of a plan and close the matcher's own reports that no longer hold.
+
+    A report is closed only when the evaluation was complete (no cap, no truncated KB query, no unparseable range)
+    and, for an installed package, only when the KB covers its ecosystem (a KB built without Debian must not close
+    every Debian finding)."""
+    st, found, kb = plan["stats"], plan["found"], cache.kb
     for vid, h in found.items():
         sw = h["sw"]
         info = cache.cve(vid)
@@ -136,32 +199,52 @@ def match_asset(db: Session, asset: Asset, cache: MatchCache) -> Dict[str, int]:
                           "last_affected": h["last_affected"], "ecosystem": sw.ecosystem, "advisory": h["adv"]}
             st["matched"] += 1
     for v in db.query(AssetVuln).filter(AssetVuln.asset_id == asset.id, AssetVuln.status == VULN_OPEN).all():
-        if v.cve not in found and close_report(db, v, SOURCE, "no longer matched"):
+        if v.cve in found or not _matcher_report_open(v):
+            continue
+        base = str((v.evidence or {}).get("ecosystem") or "").split(":")[0]
+        if plan["incomplete"] or (base and base in plan["bases"] and not kb.ecosystem_loaded(base)):
+            st["kept"] += 1                              # cannot tell "fixed" from "not evaluated": leave it open
+            continue
+        if close_report(db, v, SOURCE, "no longer matched"):
             st["closed"] += 1
-    dt = time.monotonic() - t0
-    if dt > SLOW_ASSET_SECONDS:
-        logger.info("matcher: asset %s took %.0f ms (%s packages)", asset.id, dt * 1000, len(found))
     return st
 
 
+def match_asset(db: Session, asset: Asset, cache: MatchCache) -> Dict[str, int]:
+    """Evaluate one asset and write/close its `vg_match` reports. Returns counters."""
+    t0 = time.monotonic()
+    st = apply_plan(db, asset, plan_asset(db, asset, cache), cache)
+    dt = time.monotonic() - t0
+    if dt > SLOW_ASSET_SECONDS:
+        logger.info("matcher: asset %s took %.0f ms", asset.id, dt * 1000)
+    return st
+
+
+_KEYS = ("matched", "closed", "possible", "unparseable", "capped", "truncated", "no_id", "kept")
+
+
+def _blank(kb_state) -> Dict[str, Any]:
+    return {"assets": 0, **{k: 0 for k in _KEYS}, "kb": kb_state}
+
+
 def match_assets(db: Session, asset_ids, kb=None) -> Dict[str, Any]:
-    """Match the given assets on `db` (caller owns the transaction/thread). No KB -> nothing is evaluated and nothing
-    is closed (an unavailable KB must never read as 'all fixed')."""
+    """Match the given assets on `db` (caller owns the transaction/thread). All KB reads of the batch happen first,
+    then the writes. No KB -> nothing is evaluated and nothing is closed (an unavailable KB never reads as 'fixed')."""
     from scanner.knowledge.reader import get_reader
     kb = kb or get_reader()
-    total = {"assets": 0, "matched": 0, "closed": 0, "possible": 0, "unparseable": 0, "capped": 0, "kb": None}
     if kb is None:
-        total["kb"] = "unavailable"
-        return total
-    total["kb"] = kb.version or "unknown"
+        return _blank("unavailable")
+    total = _blank(kb.version or "unknown")
     cache = MatchCache(kb)
+    plans = []
     for aid in asset_ids:
         a = db.get(Asset, aid)
-        if a is None:
-            continue
-        st = match_asset(db, a, cache)
+        if a is not None:
+            plans.append((a, plan_asset(db, a, cache)))
+    for a, plan in plans:
+        st = apply_plan(db, a, plan, cache)
         total["assets"] += 1
-        for k in ("matched", "closed", "possible", "unparseable", "capped"):
+        for k in _KEYS:
             total[k] += st[k]
         if st["matched"] or st["closed"]:
             recompute_asset_risk(db, a)
@@ -180,10 +263,9 @@ def run_matcher(bind, asset_ids: Optional[List[str]] = None, kb=None) -> Dict[st
     `asset_ids=None` evaluates every asset that has software or a matcher finding."""
     from scanner.knowledge.reader import get_reader
     kb = kb or get_reader()
-    total = {"assets": 0, "matched": 0, "closed": 0, "possible": 0, "unparseable": 0, "capped": 0,
-             "kb": "unavailable" if kb is None else (kb.version or "unknown")}
     if kb is None:
-        return total
+        return _blank("unavailable")
+    total = _blank(kb.version or "unknown")
     maker = sessionmaker(autocommit=False, autoflush=False, bind=bind)
     with maker() as db:
         ids = list(asset_ids) if asset_ids is not None else candidate_asset_ids(db)
@@ -196,6 +278,6 @@ def run_matcher(bind, asset_ids: Optional[List[str]] = None, kb=None) -> Dict[st
                 db.rollback()
                 logger.exception("matcher batch failed")
                 continue
-        for k in ("assets", "matched", "closed", "possible", "unparseable", "capped"):
+        for k in ("assets",) + _KEYS:
             total[k] += st[k]
     return total

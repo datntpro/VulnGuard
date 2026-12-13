@@ -10,7 +10,7 @@ import threading
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-MAX_ROWS = 5000
+MAX_ROWS = 20000                  # per (ecosystem, package) lookup; a result of exactly this size counts as truncated
 _local = threading.local()
 
 
@@ -20,6 +20,8 @@ def _sig(path: str):
 
 
 class KBReader:
+    MAX_ROWS = MAX_ROWS
+
     def __init__(self, path: str):
         self.path = path
         self.sig = _sig(path)
@@ -62,19 +64,29 @@ class KBReader:
             self._v2 = bool(self._q("SELECT 1 FROM affected_range LIMIT 1"))
         return self._v2
 
+    def ecosystem_loaded(self, base: str) -> bool:
+        """True when the KB was built with rows for this ecosystem (`meta.ecosystems`, keyed by bucket name). A KB
+        without that metadata cannot tell, and is treated as covering everything."""
+        eco = self.meta.get("ecosystems")
+        if not isinstance(eco, dict):
+            return True
+        n = eco.get(base)
+        return isinstance(n, int) and n > 0
+
     def ranges(self, ecosystem: str, package: str) -> List[Dict[str, Any]]:
         from scanner.inventory.names import canonical_ecosystem
-        return [dict(r) for r in self._q("SELECT * FROM affected_range WHERE ecosystem=? AND package=? LIMIT ?",
+        return [dict(r) for r in self._q("SELECT * FROM affected_range WHERE ecosystem=? AND package=? ORDER BY rowid LIMIT ?",
                                          (canonical_ecosystem(ecosystem), package, MAX_ROWS))]
 
     def advisories(self, base_ecosystem: str, package: str) -> List[Dict[str, Any]]:
         """v1 `advisory` rows of a package (ecosystem without release, lower case, as the builder stores it)."""
-        return [dict(r) for r in self._q("SELECT * FROM advisory WHERE ecosystem=? AND package=? LIMIT ?",
+        return [dict(r) for r in self._q("SELECT * FROM advisory WHERE ecosystem=? AND package=? ORDER BY rowid LIMIT ?",
                                          (base_ecosystem.lower(), package.lower(), MAX_ROWS))]
 
     def cve_info(self, cve: str) -> Dict[str, Any]:
         """Best severity label / CVSS of an id from the advisory table ({} when unknown)."""
-        rows = self._q("SELECT severity, cvss, summary FROM advisory WHERE cve=? OR ghsa=? LIMIT 20", (cve, cve))
+        col = "ghsa" if cve.startswith("GHSA-") else "cve"                    # one indexed column, never both
+        rows = self._q(f"SELECT severity, cvss, summary FROM advisory WHERE {col}=? LIMIT 20", (cve,))  # nosec B608
         best: Dict[str, Any] = {}
         for r in rows:
             if r["cvss"] is not None and (best.get("cvss") is None or r["cvss"] > best["cvss"]):
