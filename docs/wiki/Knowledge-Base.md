@@ -73,3 +73,12 @@ Các trường này được lưu trong `raw_output._vulnguard_kb` (không thêm
 | `KB_UPDATE_INTERVAL_HOURS` | `24` | chu kỳ kiểm tra |
 
 Xem thêm [[Scanning and Triage|Scanning-and-Triage]] và [[Configuration]].
+
+
+## KB v2: khoảng phiên bản và bản phân phối (`schema_version = 2`)
+
+- Bảng mới `affected_range(adv_id, cve, ecosystem, package, range_type, introduced, fixed, last_affected, versions_json, source_package)`: mỗi dòng là một khoảng (`introduced ≤ v < fixed`, hoặc `≤ last_affected`, hoặc khoảng mở) của một package, theo **ecosystem đầy đủ gồm release** (`Debian:12`, `Ubuntu:22.04`, `Alpine:v3.19`, `Rocky Linux:9`, `AlmaLinux:9`, `PyPI`, …). `range_type = VERSIONS` là danh sách phiên bản liệt kê (≤ 2000). Range kiểu GIT bị bỏ qua. Bảng `advisory` giữ nguyên cho client cũ (id nay gồm cả release nên Debian:11/12 không đè nhau).
+- Ecosystem build mặc định thêm Debian, Ubuntu, Alpine, Rocky Linux, AlmaLinux; ghi đè bằng biến `KB_ECOSYSTEMS` (workflow `kb-build.yml` đặt danh sách tường minh).
+- CI từ chối build nếu `kb.sqlite.gz` > `KB_MAX_GZ_MB` (mặc định 400) và in số dòng theo ecosystem vào job summary. Client giới hạn kích thước tải về bằng `kb_max_download_mb` (mặc định 600).
+- `store.lookup_ranges(ecosystem, package)` trả `[]` với KB v1 (không có bảng) để bộ so khớp quay về dùng `advisory.introduced/fixed`.
+- Khi đọc file OSV: tên member chứa `..`/đường dẫn tuyệt đối hoặc lớn hơn 20 MB bị bỏ qua; mỗi record bị chặn ở 2000 event/range và 500 khoảng/package.

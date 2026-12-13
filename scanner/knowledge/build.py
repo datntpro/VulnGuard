@@ -10,11 +10,25 @@ Có thể thêm nguồn khác (NVD/GHSA/CWE) sau theo cùng pattern parse → bu
 import datetime
 import io
 import json
+import os
 import zipfile
 from typing import Any, Dict, List
+from urllib.parse import quote
 
 OSV_BASE = "https://osv-vulnerabilities.storage.googleapis.com"
-DEFAULT_ECOSYSTEMS = ["PyPI", "npm", "Go", "Maven", "RubyGems", "crates.io", "Packagist", "NuGet"]
+DEFAULT_ECOSYSTEMS = ["PyPI", "npm", "Go", "Maven", "RubyGems", "crates.io", "Packagist", "NuGet",
+                      "Debian", "Ubuntu", "Alpine", "Rocky Linux", "AlmaLinux"]
+KB_SCHEMA_VERSION = 2
+MAX_ENTRY_BYTES = 20 << 20          # one OSV record larger than this is skipped (zip bomb / junk)
+MAX_RANGES_PER_AFFECTED = 500
+MAX_EVENTS_PER_RANGE = 2000
+MAX_VERSIONS_PER_AFFECTED = 2000
+
+
+def selected_ecosystems() -> List[str]:
+    """Ecosystems to build: env KB_ECOSYSTEMS (comma separated) or the defaults."""
+    raw = os.environ.get("KB_ECOSYSTEMS", "").strip()
+    return [e.strip() for e in raw.split(",") if e.strip()] if raw else list(DEFAULT_ECOSYSTEMS)
 
 # EPSS (FIRST) — file bulk hằng ngày, host mới empiricalsecurity.com. CSV gzip:
 #   dòng #model_version,score_date → header cve,epss,percentile → dữ liệu.
@@ -110,15 +124,18 @@ def parse_osv(rec: Dict[str, Any]) -> List[Dict[str, Any]]:
     for aff in rec.get("affected") or []:
         pkg = aff.get("package") or {}
         eco = (pkg.get("ecosystem") or "").split(":")[0].lower()
+        full_eco = (pkg.get("ecosystem") or "").lower()          # keeps the release: debian:12 and debian:11 differ
         name = (pkg.get("name") or "").lower()
         introduced = fixed = None
         for rng in aff.get("ranges") or []:
-            for ev in rng.get("events") or []:
+            for ev in (rng.get("events") or [])[:MAX_EVENTS_PER_RANGE]:
+                if not isinstance(ev, dict):
+                    continue
                 introduced = ev.get("introduced", introduced)
                 if ev.get("fixed"):
                     fixed = ev["fixed"]
         rows.append({
-            "id": f"{rec.get('id')}::{eco}/{name}",
+            "id": f"{rec.get('id')}::{full_eco}/{name}",
             "source": "osv", "cve": (cve or "").upper() or None, "ghsa": ghsa,
             "summary": (rec.get("summary") or rec.get("details") or "")[:500] or None,
             "severity": severity_label, "cvss": None, "cwe": cwe,
@@ -138,15 +155,74 @@ def parse_osv(rec: Dict[str, Any]) -> List[Dict[str, Any]]:
     return rows
 
 
-def ingest_osv_zip(zip_bytes: bytes) -> List[Dict[str, Any]]:
-    """Giải nén 1 all.zip của OSV → list advisory rows."""
+def _s(v, n=200):
+    return str(v)[:n] if v is not None else None
+
+
+def parse_osv_ranges(rec: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """Pure: 1 OSV record → affected_range rows (KB v2). One row per interval of an ECOSYSTEM/SEMVER range
+    (events read in order: `introduced` opens, `fixed` / `last_affected` closes; a trailing open interval has no
+    upper bound), one VERSIONS row per `versions` list. GIT ranges are skipped. Ecosystem keeps the release."""
+    aliases = rec.get("aliases") or []
+    cve = next((a.upper() for a in aliases if isinstance(a, str) and a.upper().startswith("CVE-")), None)
+    adv = _s(rec.get("id"), 200)
+    rows: List[Dict[str, Any]] = []
+    for aff in rec.get("affected") or []:
+        pkg = aff.get("package") or {}
+        eco, name = _s(pkg.get("ecosystem"), 80), _s(pkg.get("name"), 300)
+        if not eco or not name:
+            continue
+        from scanner.inventory.names import normalize_name
+        name = normalize_name(eco, name)
+        base = {"adv_id": adv, "cve": cve, "ecosystem": eco, "package": name, "source_package": None}
+        n = 0
+        for rng in aff.get("ranges") or []:
+            rtype = str(rng.get("type") or "").upper()
+            if rtype not in ("ECOSYSTEM", "SEMVER"):
+                continue
+            cur = None
+            for ev in (rng.get("events") or [])[:MAX_EVENTS_PER_RANGE]:
+                if not isinstance(ev, dict):
+                    continue
+                if "introduced" in ev:
+                    if cur is not None and n < MAX_RANGES_PER_AFFECTED:      # previous interval never closed
+                        rows.append({**base, "range_type": rtype, "introduced": cur, "fixed": None,
+                                     "last_affected": None, "versions_json": None}); n += 1
+                    cur = _s(ev["introduced"]) or "0"
+                elif ("fixed" in ev or "last_affected" in ev) and n < MAX_RANGES_PER_AFFECTED:
+                    rows.append({**base, "range_type": rtype, "introduced": cur or "0",
+                                 "fixed": _s(ev.get("fixed")), "last_affected": _s(ev.get("last_affected")),
+                                 "versions_json": None}); n += 1
+                    cur = None
+            if cur is not None and n < MAX_RANGES_PER_AFFECTED:
+                rows.append({**base, "range_type": rtype, "introduced": cur, "fixed": None,
+                             "last_affected": None, "versions_json": None}); n += 1
+        vers = [_s(v, 100) for v in (aff.get("versions") or []) if isinstance(v, (str, int, float))]
+        if vers:
+            rows.append({**base, "range_type": "VERSIONS", "introduced": None, "fixed": None, "last_affected": None,
+                         "versions_json": json.dumps(vers[:MAX_VERSIONS_PER_AFFECTED], ensure_ascii=False)})
+    return rows
+
+
+def _safe_member(info) -> bool:
+    n = info.filename
+    return (n.endswith(".json") and not n.startswith(("/", "\\")) and ".." not in n.replace("\\", "/").split("/")
+            and info.file_size <= MAX_ENTRY_BYTES)
+
+
+def ingest_osv_zip(zip_bytes: bytes, ranges: List[Dict[str, Any]] = None) -> List[Dict[str, Any]]:
+    """Giải nén 1 all.zip của OSV → list advisory rows. When `ranges` is a list, affected_range rows (v2) are
+    appended to it. Members with unsafe names or larger than MAX_ENTRY_BYTES are skipped."""
     out: List[Dict[str, Any]] = []
     with zipfile.ZipFile(io.BytesIO(zip_bytes)) as zf:
         for info in zf.infolist():
-            if not info.filename.endswith(".json"):
+            if not _safe_member(info):
                 continue
             try:
-                out += parse_osv(json.loads(zf.read(info)))
+                rec = json.loads(zf.read(info))
+                out += parse_osv(rec)
+                if ranges is not None:
+                    ranges += parse_osv_ranges(rec)
             except Exception:
                 continue
     return out
@@ -155,17 +231,19 @@ def ingest_osv_zip(zip_bytes: bytes) -> List[Dict[str, Any]]:
 def build(dest_path: str, ecosystems: List[str] = None, _fetch=None) -> Dict[str, Any]:
     """Tải OSV theo ecosystem → dựng sqlite tại dest_path. Trả meta."""
     import httpx
-    from scanner.knowledge.store import init_db, bulk_insert, set_meta
-    ecosystems = ecosystems or DEFAULT_ECOSYSTEMS
+    from scanner.knowledge.store import init_db, bulk_insert, bulk_insert_ranges, set_meta
+    ecosystems = ecosystems or selected_ecosystems()
     init_db(dest_path)
-    total, per = 0, {}
+    total, per, range_total = 0, {}, 0
     for eco in ecosystems:
-        url = f"{OSV_BASE}/{eco}/all.zip"
+        url = f"{OSV_BASE}/{quote(eco)}/all.zip"
         try:
             data = _fetch(url) if _fetch else httpx.get(url, timeout=120).content
-            rows = ingest_osv_zip(data)
+            ranges: List[Dict[str, Any]] = []
+            rows = ingest_osv_zip(data, ranges)
             bulk_insert(dest_path, rows)
-            per[eco] = len(rows); total += len(rows)
+            bulk_insert_ranges(dest_path, ranges)
+            per[eco] = len(rows); total += len(rows); range_total += len(ranges)
         except Exception as e:
             per[eco] = f"ERR: {str(e)[:80]}"
     # EPSS (xác suất bị khai thác) — không chặn build nếu lỗi tải
@@ -185,8 +263,8 @@ def build(dest_path: str, ecosystems: List[str] = None, _fetch=None) -> Dict[str
     version = datetime.datetime.utcnow().strftime("%Y.%m.%d")
     set_meta(dest_path, version=version, built_at=datetime.datetime.utcnow().isoformat() + "Z",
              sources=sources, ecosystems=per, total=total,
-             epss_count=epss_count, kev_count=kev_count)
-    return {"version": version, "total": total, "ecosystems": per,
+             epss_count=epss_count, kev_count=kev_count, schema_version=KB_SCHEMA_VERSION, range_total=range_total)
+    return {"version": version, "total": total, "ecosystems": per, "range_total": range_total,
             "epss_count": epss_count, "kev_count": kev_count}
 
 

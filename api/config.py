@@ -102,6 +102,7 @@ class Settings(BaseSettings):
     kb_max_manifest_age_days: int = 7      # manifest đã ký cũ hơn → cảnh báo freeze (stale)
     kb_auto_update: bool = True            # kiểm tra + tải bản mới hàng ngày
     kb_update_interval_hours: int = 24     # chu kỳ kiểm tra
+    kb_max_download_mb: int = 600          # giới hạn kích thước snapshot .gz tải về (KB v2 có các distro)
 
     # ── Connector sync ──
     # A running sync renews its lease every sync_heartbeat_seconds; a claim whose lease is older than

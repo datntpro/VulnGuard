@@ -10,6 +10,8 @@ from typing import Optional, Tuple
 
 from packageurl import PackageURL
 
+from scanner.inventory.names import normalize_name  # noqa: F401  (re-exported)
+
 MAX_PURL = 500
 _CTRL = re.compile(r"[\x00-\x1f\x7f-\x9f\u200e\u200f\u202a-\u202e\u2066-\u2069]")
 
@@ -68,7 +70,7 @@ def to_osv(p: PackageURL, default_distro: Optional[str] = None) -> Tuple[Optiona
     """(OSV ecosystem, normalised package name) for a parsed PURL; (None, normalised name) when unmapped."""
     t, ns, name = p.type, p.namespace, p.name
     if t == "pypi":
-        return "PyPI", _PEP503.sub("-", name).lower()
+        return "PyPI", normalize_name("PyPI", name)
     if t == "npm":
         return "npm", f"{ns}/{name}" if ns else name
     if t == "maven":
@@ -82,7 +84,7 @@ def to_osv(p: PackageURL, default_distro: Optional[str] = None) -> Tuple[Optiona
     if t == "composer":
         return "Packagist", f"{ns}/{name}".lower() if ns else name.lower()
     if t == "nuget":
-        return "NuGet", name
+        return "NuGet", name.lower()
     if t in ("deb", "rpm", "apk"):
         q = p.qualifiers if isinstance(p.qualifiers, dict) else {}
         eco = _distro_ecosystem(q.get("distro") or default_distro or "")

@@ -165,6 +165,14 @@ def _atomic_swap(new_file: str, dest: str) -> None:
     os.replace(new_file, dest)   # atomic trên cùng filesystem
 
 
+def _max_download() -> int:
+    try:
+        from api.config import settings
+        return max(1, int(settings.kb_max_download_mb)) << 20
+    except Exception:
+        return MAX_SNAPSHOT_BYTES
+
+
 def _max_uncompressed() -> int:
     try:
         from api.config import settings
@@ -285,7 +293,7 @@ def check_and_update(manifest_url: Optional[str] = None, dest_path: Optional[str
                 if not force and not needs_update(local_ver, ver):
                     return {"updated": False, "from": local_ver, "to": ver, "reason": "đã mới nhất"}
             # tải snapshot (giới hạn byte)
-            _, blob = _fetch(c, m["url"], MAX_SNAPSHOT_BYTES)
+            _, blob = _fetch(c, m["url"], _max_download())
             if hashlib.sha256(blob).hexdigest() != str(m["sha256"]).lower():
                 return {"updated": False, "from": local_ver, "to": ver, "reason": "lỗi verify/import: sha256 không khớp"}
             d = os.path.dirname(dest_path) or "."

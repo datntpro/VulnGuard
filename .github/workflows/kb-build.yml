@@ -31,6 +31,9 @@ jobs:
           python -m pip install -q --only-binary :all: --require-hashes -r .github/kb-build-requirements.txt
 
       - name: Build KB from OSV
+        env:
+          # explicit list (comma separated, OSV bucket names); default = scanner.knowledge.build.DEFAULT_ECOSYSTEMS
+          KB_ECOSYSTEMS: "PyPI,npm,Go,Maven,RubyGems,crates.io,Packagist,NuGet,Debian,Ubuntu,Alpine,Rocky Linux,AlmaLinux"
         run: |
           python -m scanner.knowledge.build kb.sqlite
 
@@ -40,6 +43,21 @@ jobs:
           set -euo pipefail
           VERSION=$(python -c "import json;from scanner.knowledge.store import get_meta;print(get_meta('kb.sqlite').get('version'))")
           gzip -k -9 kb.sqlite
+          # size guard: a release asset must not silently balloon (distro ecosystems are large)
+          SIZE_MB=$(( $(stat -c %s kb.sqlite.gz) / 1048576 ))
+          MAX_MB="${KB_MAX_GZ_MB:-400}"
+          python - <<'PY' >> "$GITHUB_STEP_SUMMARY"
+          import json, sqlite3
+          c = sqlite3.connect("kb.sqlite")
+          meta = {k: json.loads(v) for k, v in c.execute("SELECT key, value FROM meta")}
+          print("### KB build")
+          print(f"schema_version `{meta.get('schema_version')}`, advisories `{c.execute('SELECT COUNT(*) FROM advisory').fetchone()[0]}`, ranges `{meta.get('range_total')}`")
+          print("\n| ecosystem | rows |\n|---|---|")
+          for k, v in (meta.get("ecosystems") or {}).items():
+              print(f"| {k} | {v} |")
+          PY
+          echo "kb.sqlite.gz: ${SIZE_MB} MB (limit ${MAX_MB} MB)" | tee -a "$GITHUB_STEP_SUMMARY"
+          if [ "$SIZE_MB" -gt "$MAX_MB" ]; then echo "::error::kb.sqlite.gz is ${SIZE_MB} MB, over KB_MAX_GZ_MB=${MAX_MB}"; exit 1; fi
           SHA=$(sha256sum kb.sqlite.gz | cut -d' ' -f1)
           COUNT=$(python -c "from scanner.knowledge.store import get_meta;print(get_meta('kb.sqlite').get('advisory_count',0))")
           URL="https://github.com/${GITHUB_REPOSITORY}/releases/download/kb-latest/kb.sqlite.gz"
