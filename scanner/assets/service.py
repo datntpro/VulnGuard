@@ -682,12 +682,18 @@ def backfill_vuln_reporters(engine) -> int:
     return n
 
 
-def recompute_asset_risk(db: Session, asset: Asset) -> float:
-    """Enrich + chấm điểm từng vuln MỞ, rồi tổng hợp điểm asset. Vuln đã đóng không tính. Trả risk_score."""
-    active_alerts = db.query(AssetAlert).filter(
-        AssetAlert.asset_id == asset.id,
-        func.lower(AssetAlert.status).notin_(_CLOSED_ALERT),
-    ).count()
+def recompute_asset_risk(db: Session, asset: Asset, refresh_intel: bool = False,
+                         active_alerts: Optional[int] = None) -> float:
+    """Enrich + chấm điểm từng vuln MỞ, rồi tổng hợp điểm asset. Vuln đã đóng không tính. Trả risk_score.
+
+    `refresh_intel=True` overwrites each row's EPSS/KEV with the current intel (used after a knowledge-base update:
+    without it only empty values are filled and old EPSS stays). `active_alerts` lets a batch caller pass a count it
+    already computed with one grouped query."""
+    if active_alerts is None:
+        active_alerts = db.query(AssetAlert).filter(
+            AssetAlert.asset_id == asset.id,
+            func.lower(AssetAlert.status).notin_(_CLOSED_ALERT),
+        ).count()
     asset.active_alert_count = active_alerts
     scores = []
     closed = 0
@@ -706,10 +712,13 @@ def recompute_asset_risk(db: Session, asset: Asset) -> float:
                              "until": v.accepted_until.isoformat() if v.accepted_until else None})
             continue
         if CVE_RE.fullmatch(v.cve or ""):
-            if v.epss is None:
-                v.epss = epss_for(v.cve)
-            if not v.kev:
-                v.kev = is_kev(v.cve)
+            if refresh_intel:
+                v.epss, v.kev = epss_for(v.cve), is_kev(v.cve)
+            else:
+                if v.epss is None:
+                    v.epss = epss_for(v.cve)
+                if not v.kev:
+                    v.kev = is_kev(v.cve)
         r = score_vuln_row(v, asset)
         v.risk_score = r["score"]
         scores.append(r["score"])
@@ -731,12 +740,19 @@ def recompute_asset_risk(db: Session, asset: Asset) -> float:
     return asset.risk_score
 
 
-def recompute_all(db: Session) -> int:
-    assets = db.query(Asset).all()
-    for a in assets:
-        recompute_asset_risk(db, a)
-    db.commit()
-    return len(assets)
+RECOMPUTE_BATCH = 500
+
+
+def recompute_all(db: Session, batch: int = RECOMPUTE_BATCH) -> int:
+    """Recompute every asset's risk, committing every `batch` assets (a long run no longer holds one huge write
+    transaction). Takes BULK_LOCK, so it queues behind the post-KB-update rescoring instead of racing it."""
+    with BULK_LOCK:
+        ids = [r[0] for r in db.query(Asset.id).order_by(Asset.id).all()]
+        for i in range(0, len(ids), batch):
+            for a in db.query(Asset).filter(Asset.id.in_(ids[i:i + batch])).all():
+                recompute_asset_risk(db, a)
+            db.commit()
+        return len(ids)
 
 
 def backfill_hostname_short(engine) -> int:

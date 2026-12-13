@@ -28,6 +28,7 @@ class KBReader:
         self.conn = sqlite3.connect(Path(path).resolve().as_uri() + "?mode=ro", uri=True)
         self.conn.row_factory = sqlite3.Row
         self._v2: Optional[bool] = None
+        self._intel: Optional[bool] = None
         self._meta: Optional[Dict[str, Any]] = None
 
     def close(self) -> None:
@@ -72,6 +73,26 @@ class KBReader:
             return True
         n = eco.get(base)
         return isinstance(n, int) and n > 0
+
+    @property
+    def has_intel(self) -> bool:
+        """True when the KB carries EPSS or KEV rows (then it is the source of truth for scoring)."""
+        if getattr(self, "_intel", None) is None:
+            self._intel = bool(self._q("SELECT 1 FROM epss LIMIT 1") or self._q("SELECT 1 FROM kev LIMIT 1"))
+        return self._intel
+
+    def epss(self, cve: str) -> Optional[float]:
+        rows = self._q("SELECT epss FROM epss WHERE cve=?", (cve,))
+        return rows[0]["epss"] if rows else None
+
+    def is_kev(self, cve: str) -> bool:
+        return bool(self._q("SELECT 1 FROM kev WHERE cve=? LIMIT 1", (cve,)))
+
+    def count(self, table: str) -> int:
+        if table not in ("epss", "kev"):
+            return 0
+        rows = self._q(f"SELECT COUNT(*) AS n FROM {table}")      # nosec B608 (constant table names)
+        return int(rows[0]["n"]) if rows else 0
 
     def ranges(self, ecosystem: str, package: str) -> List[Dict[str, Any]]:
         from scanner.inventory.names import canonical_ecosystem
