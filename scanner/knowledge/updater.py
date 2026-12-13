@@ -168,7 +168,7 @@ def _atomic_swap(new_file: str, dest: str) -> None:
 def _max_download() -> int:
     try:
         from api.config import settings
-        return max(1, int(settings.kb_max_download_mb)) << 20
+        return min(max(1, int(settings.kb_max_download_mb)) << 20, MAX_SNAPSHOT_BYTES)   # hard ceiling stays
     except Exception:
         return MAX_SNAPSHOT_BYTES
 
