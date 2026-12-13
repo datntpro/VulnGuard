@@ -153,7 +153,7 @@
         'Loại: ' + (Object.entries(r.by_type || {}).map(([k, v]) => k + '=' + v).join(', ') || '—') + (r.distro ? ' · distro: ' + r.distro : ''),
         'Nguồn: ' + r.source + (r.replaces_rows ? ` (thay ${r.replaces_rows} dòng của lần nhập trước)` : '') +
           (r.other_sboms ? ` · asset có ${r.other_sboms} SBOM khác` : '')];
-      if (r.truncated) lines.push(`⚠ ${r.truncated} component vượt giới hạn mỗi asset sẽ không được lưu`);
+      if (r.truncated) lines.push(`⚠ ${r.truncated} component vượt giới hạn của SBOM này sẽ không được lưu`);
       if (r.applied) lines.push('Đã ghi: ' + r.applied.software + ' phần mềm');
       lines.forEach(t => out.appendChild(el('div', { text: t })));
       if ((r.rejected || []).length) {

@@ -74,7 +74,8 @@ def create_asset(payload: AssetCreate, request: Request, merge: bool = False, db
     if existing and not merge:
         return _conflict(existing.id)
     try:
-        r = upsert_user_asset(db, norm, SOURCE_MANUAL, override_locks=True)   # typed by the user: explicit
+        # same rule as the CSV import: only an ADMIN may overwrite what a user already set by hand
+        r = upsert_user_asset(db, norm, SOURCE_MANUAL, override_locks=_is_admin(request) and bool(existing))
         a = r["asset"]
         recompute_asset_risk(db, a)
         db.commit()
@@ -85,8 +86,18 @@ def create_asset(payload: AssetCreate, request: Request, merge: bool = False, db
             return _conflict(again.id)
         raise HTTPException(status_code=409, detail="Asset vừa được tạo bởi yêu cầu khác, thử lại")
     audit_event("assets", "asset.create", _actor(request), "ok", asset_id=a.id, hostname=a.hostname, ip=a.ip,
-                merged=int(bool(existing)), ip_only=int(r["ip_only"]), fields=",".join(sorted(norm)) or "-")
-    return JSONResponse(status_code=201, content=_json(_asset_out(a, detail=True)))
+                merged=int(bool(existing)), ip_only=int(r["ip_only"]), fields=",".join(sorted(norm)) or "-",
+                locked_kept=",".join(r["conflicts"]) or "-")
+    out = _asset_out(a, detail=True)
+    if r["conflicts"]:
+        out["locked_fields_kept"] = sorted(r["conflicts"])     # fields a person set by hand that this merge left alone
+    return JSONResponse(status_code=201, content=_json(out))
+
+
+def _is_admin(request: Request) -> bool:
+    from api.auth_models import UserRole
+    user = getattr(request.state, "user", None)
+    return user is not None and getattr(user, "role", None) == UserRole.ADMIN
 
 
 def _conflict(existing_id: str):
@@ -337,6 +348,14 @@ def _sbom_sources(db: Session, asset_id: str) -> Dict[str, int]:
     return {src: n for src, n in rows}
 
 
+def _rematch(bind, asset_id: str) -> None:
+    from scanner.inventory.matcher import run_matcher
+    try:
+        run_matcher(bind, [asset_id])
+    except Exception:
+        logger.exception("software matcher after SBOM change failed")
+
+
 def _apply_sbom(bind, asset_id: str, sbom) -> int:
     """Replace the rows of this SBOM's source; returns the number of rows really stored."""
     with Session(bind=bind) as s:
@@ -344,7 +363,9 @@ def _apply_sbom(bind, asset_id: str, sbom) -> int:
         if a is None:
             raise LookupError("asset")
         replace_software(s, a, sbom.components, sbom.source)
+        recompute_asset_risk(s, a)                       # software changed: keep the asset's score and factors current
         s.commit()
+        _rematch(bind, asset_id)
         return s.query(func.count(AssetSoftware.id)).filter(
             AssetSoftware.asset_id == asset_id, AssetSoftware.source == sbom.source).scalar() or 0
 
@@ -386,7 +407,8 @@ async def _import_sbom(request: Request, db: Session, asset_id: Optional[str], d
               "skipped_types": sbom.skipped_types, "rejected_total": sbom.rejected_total,
               "rejected": sbom.rejected}
     if result["truncated"]:
-        result["warning"] = f"Chỉ lưu {MAX_SOFTWARE_PER_ASSET} component đầu tiên cho mỗi asset"
+        result["warning"] = (f"Chỉ lưu {MAX_SOFTWARE_PER_ASSET} component đầu tiên của SBOM này "
+                             f"(giới hạn {MAX_SOFTWARE_PER_ASSET} cho mỗi nguồn SBOM của asset)")
     counts = {k: v for k, v in result.items() if isinstance(v, int) and not isinstance(v, bool)}
     counts["asset_id"] = asset_id
     outcome = "ok"
@@ -425,6 +447,8 @@ def delete_sbom_software(asset_id: str, request: Request,
     if a is None:
         raise HTTPException(status_code=404, detail="Asset không tồn tại")
     n = db.query(AssetSoftware).filter(AssetSoftware.asset_id == asset_id, AssetSoftware.source == source).delete()
+    recompute_asset_risk(db, a)
     db.commit()
+    _rematch(db.get_bind(), asset_id)                    # findings that came from the removed packages close
     audit_event("assets", "asset.software.delete", _actor(request), "ok", asset_id=asset_id, source=source, rows=n)
     return {"deleted": n, "source": source}

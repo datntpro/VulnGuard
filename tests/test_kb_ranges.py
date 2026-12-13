@@ -68,7 +68,7 @@ def test_caps_on_hostile_records():
     assert len(rows) <= kb_build.MAX_RANGES_PER_AFFECTED + 1
     ver = [r for r in rows if r["range_type"] == "VERSIONS"][0]
     assert len(json.loads(ver["versions_json"])) == kb_build.MAX_VERSIONS_PER_AFFECTED
-    assert kb_build.parse_osv_ranges({"affected": [{"package": {"ecosystem": "npm"}}, "junk"][:1]}) == []
+    assert kb_build.parse_osv_ranges({"affected": [{"package": {"ecosystem": "npm"}}, "junk", 7, None]}) == []
 
 
 def test_zip_slip_and_oversize_members_are_skipped(monkeypatch):

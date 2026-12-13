@@ -713,7 +713,11 @@ def recompute_asset_risk(db: Session, asset: Asset, refresh_intel: bool = False,
             continue
         if CVE_RE.fullmatch(v.cve or ""):
             if refresh_intel:
-                v.epss, v.kev = epss_for(v.cve), is_kev(v.cve)
+                e = epss_for(v.cve)
+                if e is not None:                          # the KB knows this CVE: its values are authoritative
+                    v.epss, v.kev = e, is_kev(v.cve)
+                elif is_kev(v.cve):                        # not in the KB's EPSS table: never wipe what another
+                    v.kev = True                           # reporter set; only add what the KB can confirm
             else:
                 if v.epss is None:
                     v.epss = epss_for(v.cve)

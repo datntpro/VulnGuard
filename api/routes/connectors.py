@@ -271,6 +271,9 @@ async def _sync_bg(cid: str, force_reconcile: bool = False, token: Optional[str]
         if token is None:                 # adopt the claim that is current now (callers that do not pass it)
             row = db.get(ConnectorConfig, cid)
             token = row.sync_claim_id if row else None
+        # the lease is renewed from the moment the run is queued: a run waiting behind another sync for longer
+        # than the lease must not be taken for a dead one and swept
+        beat = asyncio.create_task(_heartbeat(cid, token))
         async with _sync_semaphore():
             c = db.get(ConnectorConfig, cid)
             if not c:
@@ -281,7 +284,6 @@ async def _sync_bg(cid: str, force_reconcile: bool = False, token: Optional[str]
                 logger.warning("connector %s: claim lost before the sync started", cid)
                 token = None
                 return
-            beat = asyncio.create_task(_heartbeat(cid, token))
             from scanner.connectors.sync import run_sync
             kw = {"claim": token}
             if force_reconcile:
