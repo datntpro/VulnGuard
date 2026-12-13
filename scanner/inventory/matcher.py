@@ -129,16 +129,28 @@ def _lookup_names(sw) -> List[str]:
     return names
 
 
+def _source_version(sw) -> Optional[str]:
+    """Version of the source package when the PURL says it (`upstream=name@version`), else None."""
+    if not sw.purl:
+        return None
+    from scanner.inventory import purl as purl_mod
+    p = purl_mod.parse(sw.purl)
+    q = p.qualifiers if p is not None and isinstance(p.qualifiers, dict) else {}
+    up = str(q.get("upstream") or "")
+    return up.split("@", 1)[1].strip() or None if "@" in up else None
+
+
 def _binary_fallback(sw) -> Optional[str]:
     """Binary package name to try when a source-keyed distro package (Debian/Ubuntu/Alpine) has NO KB row under its
-    source name. Rule (kept narrow on purpose): only then, only when it differs from the source name, and every hit
-    is `probable` (never `exact`) with match_method `binary_name`. A source name that the KB knows is never widened
-    with the binary name: a binary can share its name with an unrelated source package, and that would be a false
-    positive for a package the advisory is not about."""
+    source name. Rule (kept narrow on purpose): only then, only when it differs from the source name, only when the
+    PURL names the source version and it equals the binary's version (so "-defaults"/meta binaries, which carry their
+    own version, never qualify), and every hit is `probable` with match_method `binary_name`. Such hits are shown but
+    never scored (see `recompute_asset_risk`). A source name the KB knows is never widened with the binary name."""
     base = (sw.ecosystem or "").split(":")[0]
     if sw.source_name and base in _SOURCE_KEYED and sw.pkg_name:
         b = normalize_name(sw.ecosystem, sw.pkg_name)
-        if b != normalize_name(sw.ecosystem, sw.source_name):
+        sv = _source_version(sw)
+        if b != normalize_name(sw.ecosystem, sw.source_name) and sv and sv == sw.version:
             return b
     return None
 

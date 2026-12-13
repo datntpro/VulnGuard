@@ -181,8 +181,9 @@ def test_kev_flag_is_lowered_when_the_kb_has_kev_rows(kbuse):
 
 
 # ── 4. binary-name fallback for source-keyed distro packages ──
-def _deb_src(name, ver, source):
-    return {**_deb(name, ver, upstream=source), "source_name": source}
+def _deb_src(name, ver, source, src_ver="same"):
+    sv = ver if src_ver == "same" else src_ver
+    return {**_deb(name, ver, upstream=f"{source}@{sv}" if sv else source), "source_name": source}
 
 
 def test_binary_name_is_tried_only_when_the_source_name_is_unknown_to_the_kb(tmp_path):
@@ -356,3 +357,54 @@ def test_admin_merge_keeps_hand_set_fields_unless_override_locks():
         assert r.status_code == 409
         r = admin.post("/api/assets", params={"merge": "true", "override_locks": "true"}, json=body)
         assert r.json()["owner"] == "bob"
+
+
+def test_fallback_needs_equal_source_and_binary_versions(tmp_path):
+    kb = make_kb(tmp_path, ranges=[_r("A", "CVE-2024-5101", "Debian:12", "libfoo1", fixed="2.0-1")])
+    with fresh_db() as db:
+        a = _asset(db)
+        _sw(db, a, [_deb_src("libfoo1", "1.0-1", "foo", src_ver="1.0-1")])
+        assert _run(db, kb)["matched"] == 1
+        _sw(db, a, [_deb_src("libfoo1", "1.0-1", "foo", src_ver="9.9")])          # meta/-defaults style: own version
+        _run(db, kb)
+        _sw(db, a, [_deb_src("libfoo1", "1.0-1", "foo", src_ver=None)])           # source version unknown
+        _run(db, kb)
+        db.expire_all()
+        assert db.query(AssetVuln).one().status == "CLOSED"                       # the fallback no longer applies
+
+
+def test_binary_name_collision_is_visible_but_never_scored(tmp_path):
+    # binary "foo" built from source "bar" (no advisories); an UNRELATED source package "foo" has one
+    kb = make_kb(tmp_path, ranges=[_r("A", "CVE-2024-5201", "Debian:12", "foo", fixed="2.0-1")])
+    with fresh_db() as db:
+        a = _asset(db)
+        _sw(db, a, [_deb_src("foo", "1.0-1", "bar")])
+        _run(db, kb)
+        v = db.query(AssetVuln).one()
+        assert (v.confidence, v.match_method, v.status) == ("probable", "binary_name", "OPEN")
+        svc.recompute_asset_risk(db, a)
+        db.commit()
+        db.refresh(v), db.refresh(a)
+        assert v.risk_score == 0.0 and (a.risk_score or 0) == 0.0
+        v.reporters = {**v.reporters, "tenable_io": {"status": "OPEN", "last_seen": "2026-12-01T00:00:00"}}
+        svc.recompute_asset_risk(db, a)                                           # a scanner confirms it: scored again
+        assert v.risk_score > 0
+
+
+def test_failed_recompute_job_is_audited(monkeypatch, caplog):
+    import logging
+    caplog.set_level(logging.INFO, logger="vulnguard.audit")
+    release = threading.Event()
+    admin, _ = client_as("ADMIN")
+
+    def boom(db, batch=svc.RECOMPUTE_BATCH):
+        release.set()
+        raise RuntimeError("x")
+    monkeypatch.setattr("api.routes.assets.recompute_all", boom)
+    with fresh_db() as db, api_on(db):
+        admin.post("/api/assets/recompute")
+        assert release.wait(10)
+        assert _wait(lambda: any("asset.recompute.done" in r.getMessage() and "error" in r.getMessage()
+                                 for r in caplog.records))
+        jobs._status.pop("recompute", None)
+        jobs._tasks.pop("recompute", None)

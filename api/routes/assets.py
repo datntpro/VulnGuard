@@ -258,8 +258,12 @@ async def recompute(request: Request, db: Session = Depends(get_db), _admin=Depe
     db.rollback()
 
     def _run():
-        with Session(bind=bind) as s:
-            n = recompute_all(s)                       # takes BULK_LOCK itself
+        try:
+            with Session(bind=bind) as s:
+                n = recompute_all(s)                   # takes BULK_LOCK itself
+        except Exception as e:
+            audit_event("assets", "asset.recompute.done", "job", "error", error=type(e).__name__)
+            raise
         audit_event("assets", "asset.recompute.done", "job", "ok", count=n)
         return {"recomputed": n}
     started = jobs.start("recompute", _run)

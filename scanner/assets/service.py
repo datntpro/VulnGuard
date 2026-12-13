@@ -682,6 +682,13 @@ def backfill_vuln_reporters(engine) -> int:
     return n
 
 
+def _unconfirmed_binary_match(v) -> bool:
+    """A finding only the matcher's binary-name fallback reports (no scanner confirms it): too weak to raise risk."""
+    if getattr(v, "match_method", None) != "binary_name":
+        return False
+    return not any(k != "vg_match" and (x or {}).get("status") == VULN_OPEN for k, x in (v.reporters or {}).items())
+
+
 def recompute_asset_risk(db: Session, asset: Asset, refresh_intel: bool = False,
                          active_alerts: Optional[int] = None) -> float:
     """Enrich + chấm điểm từng vuln MỞ, rồi tổng hợp điểm asset. Vuln đã đóng không tính. Trả risk_score.
@@ -710,6 +717,9 @@ def recompute_asset_risk(db: Session, asset: Asset, refresh_intel: bool = False,
             v.risk_score = 0.0
             excluded.append({"cve": v.cve, "reason": v.workflow_status,
                              "until": v.accepted_until.isoformat() if v.accepted_until else None})
+            continue
+        if _unconfirmed_binary_match(v):                  # shown as probable, never scored: v.risk_score stays 0
+            v.risk_score = 0.0
             continue
         if CVE_RE.fullmatch(v.cve or ""):
             if refresh_intel:
