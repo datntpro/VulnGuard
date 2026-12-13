@@ -12,30 +12,13 @@ from api.asset_models import Asset, AssetAlert, AssetVuln
 from api.connector_models import ConnectorConfig
 from scanner.assets.scoring import band
 from scanner.connectors import openvas, wazuh
-from scanner.connectors.base import NormAsset, NormVuln, norm_status
+from scanner.connectors.base import NormAsset
 from scanner.connectors.qualys import QualysConnector
+from scanner.connectors.tenable import parse_export_record
 from scanner.connectors.trellix import parse_detection
 from tests._inventory import FakeConnector, fresh_db, load_fixture, run_sync_with
 
 ROOT = Path(__file__).resolve().parents[1]
-
-
-def _first(v):
-    return (v[0] if v else None) if isinstance(v, list) else v
-
-
-def _tenable_vuln(r):
-    """Tenable export record (fixture, written from public API docs) → NormVuln; None without asset keys."""
-    a, p = r.get("asset") or {}, r.get("plugin") or {}
-    host = _first(a.get("fqdn")) or _first(a.get("hostname"))
-    ip, mac = _first(a.get("ipv4")), _first(a.get("mac_address"))
-    if not (host or ip or mac):
-        return None
-    cves = list(p.get("cve") or [])
-    return NormVuln(hostname=host, ip=ip, mac=mac, cves=cves, vuln_id=cves[0] if cves else f"TENABLE-{p.get('id')}",
-                    cvss=p.get("cvss3_base_score") or p.get("cvss_base_score"), severity=r.get("severity"),
-                    status=norm_status(r.get("state"), ("fixed",)), title=p.get("name"),
-                    external_id=str(p.get("id")))
 
 
 def _sync_all(db, monkeypatch, extra_assets=()):
@@ -48,7 +31,7 @@ def _sync_all(db, monkeypatch, extra_assets=()):
     async def qget(path):
         return qk if "knowledge_base" in path else qd
     monkeypatch.setattr(q, "_get", qget)
-    tenable = [v for v in (_tenable_vuln(r) for r in load_fixture("tenable_vulns_export_chunk.json")) if v]
+    tenable = [v for v in (parse_export_record(r) for r in load_fixture("tenable_vulns_export_chunk.json")) if v]
     plan = [
         ("TENABLE_IO", FakeConnector(vulns=tenable, emits_alerts=False)),
         ("QUALYS_VMDR", q),
@@ -171,6 +154,8 @@ def test_legacy_database_boots_twice_and_second_boot_changes_nothing(tmp_path):
     assert [r[0] for r in c.execute("SELECT id FROM asset_alerts")] == ["al4"]
     assert c.execute("SELECT COUNT(*) FROM assets WHERE dedup_key LIKE 'unknown:%'").fetchone()[0] == 0
     assert c.execute("SELECT COUNT(*) FROM asset_vulns WHERE asset_id='a-junk'").fetchone()[0] == 0
+    assert c.execute("SELECT COUNT(*) FROM asset_software WHERE asset_id='a-junk'").fetchone()[0] == 0   # junk child rows gone
+    assert c.execute("SELECT COUNT(*) FROM asset_software").fetchone()[0] == 0
     assert c.execute("SELECT last_sync_status FROM connectors").fetchone()[0] == "error"
     assert dict(c.execute("SELECT id, hostname_short FROM assets")) == {
         "a-vm": "app-01", "a-edr": "edr-01", "a-short": "web-01", "a-fqdn": "web-01"}
