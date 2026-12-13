@@ -150,6 +150,8 @@ def test_legacy_database_boots_twice_and_second_boot_changes_nothing(tmp_path):
     cols = lambda t: {r[1] for r in c.execute(f"PRAGMA table_info({t})")}               # noqa: E731  # nosec B608
     assert {"external_id", "first_seen", "last_seen", "closed_at"} <= cols("asset_vulns")
     assert {"hostname_short", "user_set_fields"} <= cols("assets")
+    assert "reporters" in cols("asset_vulns")
+    assert c.execute("SELECT COUNT(*) FROM asset_vulns WHERE reporters IS NULL").fetchone()[0] == 0   # backfilled
     assert c.execute("SELECT COUNT(*) FROM asset_alerts_vm_backup").fetchone()[0] == 4
     assert [r[0] for r in c.execute("SELECT id FROM asset_alerts")] == ["al4"]
     assert c.execute("SELECT COUNT(*) FROM assets WHERE dedup_key LIKE 'unknown:%'").fetchone()[0] == 0

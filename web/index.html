@@ -6484,7 +6484,7 @@ function renderAssetDrawer(a) {
       <thead><tr><th>CVE</th><th>Trạng thái</th><th>CVSS</th><th>EPSS</th><th>KEV</th><th>Điểm</th><th>Mức</th></tr></thead>
       <tbody>${vulns.map(v => `<tr${v.status === 'CLOSED' ? ' style="opacity:.55;"' : ''}>
         <td class="text-mono" style="color:var(--info);">${escHtml(v.cve)}</td>
-        <td class="text-sm">${v.status === 'CLOSED' ? 'Đã đóng' : 'Mở'}</td>
+        <td class="text-sm">${v.status === 'CLOSED' ? 'Đã đóng' : 'Mở'}${(v.reporters || []).map(r => ` <span class="badge" style="${r.status === 'OPEN' ? '' : 'opacity:.5;'}" title="${escHtml(r.status === 'OPEN' ? 'Đang báo cáo' : 'Đã đóng')}">${escHtml(r.source)}</span>`).join('')}</td>
         <td>${v.cvss_score ?? '—'}</td>
         <td>${v.epss != null ? (v.epss * 100).toFixed(1) + '%' : '—'}</td>
         <td>${v.kev ? '<span class="badge badge-critical" title="Đang bị khai thác thực tế (CISA KEV)">KEV</span>' : '—'}</td>
