@@ -83,6 +83,7 @@
   "GET /api/intel/status",
   "POST /api/intel/refresh",
   "GET /api/connectors/kinds",
+  "GET /api/connectors/scheduler",
   "GET /api/connectors",
   "POST /api/connectors",
   "PATCH /api/connectors/{cid}",
@@ -293,6 +294,7 @@
    "/api/intel/status": "f9ebd21804ec3b09",
    "/api/intel/refresh": "aaa94d56de599de8",
    "/api/connectors/kinds": "8fdbf6b705a0725c",
+   "/api/connectors/scheduler": "8484b88842e38917",
    "/api/connectors": "24e79ca38f683574",
    "/api/connectors/{cid}": "ae106c4da7b42011",
    "/api/connectors/{cid}/test": "b0f4f871a53b4822",
@@ -427,7 +429,7 @@
    "ConnCreate": "fee66db921471b1d",
    "ConnectorIn": "7ea71695674955fd",
    "ConnectorKind": "3963302d8e81347f",
-   "ConnectorPatch": "043c5403b7029d59",
+   "ConnectorPatch": "53faa56b507e237a",
    "ConversationStepRequest": "da2c22e398d641c3",
    "CrawlCreate": "4be55f4e0bce71dd",
    "CrawlOut": "a7f80ce00fa985db",
@@ -515,6 +517,6 @@
    "WebScanCreate": "9a67c06565d40357"
   },
   "rest": "ace9f937674a12fa",
-  "whole": "7abd3d81d5ac65f4"
+  "whole": "5b52a68cf4551345"
  }
 }
