@@ -129,8 +129,13 @@ def record_cves(rec: Dict[str, Any]) -> List[str]:
     out: List[str] = []
     for k in ("aliases", "upstream"):
         for v in rec.get(k) or []:
-            if isinstance(v, str) and _CVE.fullmatch(v.strip().upper()) and v.strip().upper() not in out:
-                out.append(v.strip().upper())
+            if not isinstance(v, str):
+                continue
+            u = v.strip().upper()
+            # aliases keep the historical lenient check (CVE- prefix); upstream carries other ids, so it is strict
+            ok = u.startswith("CVE-") if k == "aliases" else bool(_CVE.fullmatch(u))
+            if ok and u not in out:
+                out.append(u)
     return out[:MAX_CVES_PER_RECORD]
 
 
