@@ -67,6 +67,12 @@ def _actor(request: Request) -> str:
     return f"{getattr(user, 'id', '?')}/{getattr(user, 'email', '?')}"
 
 
+def _reporter_list(v) -> list:
+    r = v.reporters if isinstance(v.reporters, dict) else {}
+    return [{"source": k, "status": x.get("status"), "last_seen": x.get("last_seen")}
+            for k, x in r.items() if isinstance(x, dict)]
+
+
 def _asset_out(a: Asset, detail: bool = False) -> dict:
     d = {
         "id": a.id, "hostname": a.hostname, "ip": a.ip, "mac": a.mac,
@@ -88,7 +94,8 @@ def _asset_out(a: Asset, detail: bool = False) -> dict:
         d["vulns"] = [{"cve": v.cve, "title": v.title, "cvss_score": v.cvss_score, "epss": v.epss,
                        "kev": v.kev, "risk_score": v.risk_score, "severity": v.severity,
                        "source": v.source, "status": v.status, "external_id": v.external_id,
-                       "first_seen": v.first_seen, "last_seen": v.last_seen}
+                       "first_seen": v.first_seen, "last_seen": v.last_seen,
+                       "reporters": _reporter_list(v)}
                       for v in sorted(a.vulns, key=lambda x: (x.status != "OPEN", -(x.risk_score or 0)))]
         d["alerts"] = [{"source": al.source, "title": al.title, "severity": al.severity,
                         "status": al.status, "technique": al.technique, "detected_at": al.detected_at}

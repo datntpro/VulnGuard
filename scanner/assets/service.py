@@ -322,15 +322,57 @@ def _clean_cvss(cvss) -> Optional[float]:
     return None if not math.isfinite(f) else max(0.0, min(10.0, f))
 
 
+MAX_REPORTERS = 20
+MATCHER_SOURCE = "vg_match"
+
+
+def _iso(d: Optional[datetime]) -> Optional[str]:
+    return d.isoformat() if d else None
+
+
+def _reporters(v: AssetVuln) -> Dict[str, dict]:
+    """Reporter map of a row; anything that is not a dict of dicts (NULL, "[]", garbage) counts as empty."""
+    r = v.reporters
+    if not isinstance(r, dict):
+        return {}
+    return {str(k): dict(x) for k, x in r.items() if isinstance(x, dict)}
+
+
+def _cap_reporters(rep: Dict[str, dict]) -> Dict[str, dict]:
+    """Keep at most MAX_REPORTERS entries: drop the oldest CLOSED ones first, then the oldest OPEN ones, never
+    the most recent OPEN reporter."""
+    if len(rep) <= MAX_REPORTERS:
+        return rep
+    order = sorted(rep, key=lambda k: (rep[k].get("status") == VULN_OPEN, str(rep[k].get("last_seen") or "")))
+    for k in order[: len(rep) - MAX_REPORTERS]:
+        del rep[k]
+    return rep
+
+
+def _apply_reporters(v: AssetVuln, rep: Dict[str, dict], now: datetime) -> None:
+    """Store the reporter map and derive status / closed_at / source from it."""
+    v.reporters = _cap_reporters(rep)
+    open_src = [k for k, x in v.reporters.items() if x.get("status") == VULN_OPEN]
+    if open_src:
+        v.status = VULN_OPEN
+        v.closed_at = None
+        if v.source not in open_src:
+            v.source = max(open_src, key=lambda k: str(v.reporters[k].get("last_seen") or ""))
+    else:
+        if v.status != VULN_CLOSED:
+            v.closed_at = now
+        v.status = VULN_CLOSED
+
+
 def upsert_vuln(db: Session, asset: Asset, cve: str, cvss: Optional[float], title: str,
                 source: str, severity: Optional[str] = None, status: str = VULN_OPEN,
                 external_id: Optional[str] = None, seen_at: Optional[datetime] = None) -> Optional[AssetVuln]:
-    """Create/update one vulnerability row (unique per asset + id).
+    """Create/update one vulnerability row (unique per asset + id) and record `source` as one of its reporters.
 
-    Raises ValueError for an invalid id. A CLOSED update closes the row only when the same source
-    owns it (or it is already closed): one scanner reporting "fixed" must not close a finding another
-    scanner still sees. An OPEN update from any source (re)opens the row and takes ownership.
-    Returns None when a CLOSED update is ignored.
+    The row is OPEN while any reporter says OPEN; a source can only close its own report (a CLOSED update from a
+    source that never reported the row is ignored and returns None). The last OPEN reporter closing closes the
+    row; any OPEN report reopens it. Raises ValueError for an invalid id. CVSS: a scanner value is never lowered
+    by a matcher estimate (sources starting with ``vg_match``).
     """
     vid = valid_vuln_id(cve)
     if vid is None:
@@ -343,30 +385,70 @@ def upsert_vuln(db: Session, asset: Asset, cve: str, cvss: Optional[float], titl
     if v is None:
         v = AssetVuln(asset_id=asset.id, cve=vid, status=VULN_OPEN, first_seen=now)
         db.add(v)
-    elif status == VULN_CLOSED and v.status != VULN_CLOSED and v.source != source:
-        return None
+        rep: Dict[str, dict] = {}
+    else:
+        rep = _reporters(v)
+        if not rep and v.status == VULN_OPEN and v.source:       # un-backfilled row: its owner is the one reporter
+            rep = {v.source: {"status": VULN_OPEN, "last_seen": _iso(v.last_seen), "external_id": v.external_id}}
+        if status == VULN_CLOSED and v.status != VULN_CLOSED and \
+                (rep.get(source) or {}).get("status") != VULN_OPEN:
+            return None
     sev = _SEVERITIES.get(str(severity or "").strip().lower())
     clean = _clean_cvss(cvss)
-    if clean is not None:
+    if clean is not None and (v.cvss_score is None or not source.startswith(MATCHER_SOURCE)
+                              or (v.source or "").startswith(MATCHER_SOURCE)):
         v.cvss_score = clean
     v.title = (str(title) if title else (v.title or vid))[:500]
-    v.source = source
     v.severity = sev or v.severity
+    ext = str(external_id)[:200] if external_id else (rep.get(source) or {}).get("external_id")
     if external_id:
-        v.external_id = str(external_id)[:200]
+        v.external_id = ext
+    rep[source] = {"status": status, "last_seen": _iso(now), "external_id": ext}
+    if status == VULN_OPEN:
+        v.source = source
     v.last_seen = now
-    if status == VULN_CLOSED:
-        if v.status != VULN_CLOSED:
-            v.closed_at = now
-        v.status = VULN_CLOSED
-    else:
-        v.status = VULN_OPEN
-        v.closed_at = None
+    _apply_reporters(v, rep, now)
     if CVE_RE.fullmatch(vid):
         v.epss = epss_for(vid)
         v.kev = is_kev(vid)
     db.flush()
     return v
+
+
+def close_report(db: Session, vuln: AssetVuln, source: str, reason: str = "") -> bool:
+    """Close `source`'s report on `vuln` (no-op when it has none or it is already closed). The row closes only
+    when no other reporter is still OPEN. Returns True when the report changed."""
+    rep = _reporters(vuln)
+    cur = rep.get(source)
+    if not cur or cur.get("status") != VULN_OPEN:
+        return False
+    now = datetime.utcnow()
+    rep[source] = {**cur, "status": VULN_CLOSED, "last_seen": _iso(now)}
+    _apply_reporters(vuln, rep, now)
+    db.flush()
+    return True
+
+
+def backfill_vuln_reporters(engine) -> int:
+    """One-time (ledger mark `inventory_vuln_reporters_pending`): rows without `reporters` get
+    {source or "unknown": {status, last_seen}}. Only rows with reporters IS NULL are touched, so a retry is safe."""
+    from sqlalchemy import text
+    with engine.connect() as conn:
+        if not conn.execute(text("SELECT 1 FROM pentest_schema_migrations "
+                                 "WHERE name = 'inventory_vuln_reporters_pending'")).first():
+            return 0
+    n = 0
+    with Session(bind=engine) as db:
+        for v in db.query(AssetVuln).filter(AssetVuln.reporters.is_(None)).all():
+            v.reporters = {v.source or "unknown": {"status": v.status or VULN_OPEN,
+                                                   "last_seen": _iso(v.last_seen), "external_id": v.external_id}}
+            n += 1
+        db.commit()
+    with engine.connect() as conn:
+        conn.execute(text("DELETE FROM pentest_schema_migrations WHERE name = 'inventory_vuln_reporters_pending'"))
+        conn.commit()
+    logger.warning("[Startup] inventory: reporters filled for %s asset vuln row(s)", n)
+    return n
 
 
 def recompute_asset_risk(db: Session, asset: Asset) -> float:
@@ -472,6 +554,10 @@ def recompute_if_pending(engine) -> int:
         backfill_hostname_short(engine)
     except Exception:
         logger.exception("hostname_short backfill failed (will retry next boot)")
+    try:
+        backfill_vuln_reporters(engine)
+    except Exception:
+        logger.exception("vuln reporters backfill failed (will retry next boot)")
     try:
         with engine.connect() as conn:
             pending = conn.execute(text("SELECT 1 FROM pentest_schema_migrations "

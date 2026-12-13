@@ -3,7 +3,8 @@ import pytest
 
 from api.asset_models import Asset, AssetAlert, AssetVuln
 from scanner.assets.scoring import band
-from scanner.assets.service import recompute_asset_risk, upsert_asset, upsert_vuln, valid_vuln_id
+from scanner.assets.service import (backfill_vuln_reporters, close_report, recompute_asset_risk, upsert_asset,
+                                    upsert_vuln, valid_vuln_id)
 from scanner.connectors.base import NormVuln, norm_status
 from tests._inventory import FakeConnector, fresh_db, run_sync_with
 
@@ -30,16 +31,78 @@ def test_upsert_creates_updates_and_reopens():
         assert db.query(AssetVuln).count() == 1
 
 
-def test_close_by_other_source_is_ignored_but_open_takes_ownership():
+def test_close_by_other_source_is_ignored_and_reporters_are_independent():
     with fresh_db() as db:
         a = _asset(db)
         upsert_vuln(db, a, KEV, 9.8, "t", "tenable_io")
-        assert upsert_vuln(db, a, KEV, 9.8, "t", "qualys_vmdr", status="CLOSED") is None
+        assert upsert_vuln(db, a, KEV, 9.8, "t", "qualys_vmdr", status="CLOSED") is None   # never reported it
         assert db.query(AssetVuln).one().status == "OPEN"
         upsert_vuln(db, a, KEV, 9.8, "t", "qualys_vmdr", status="OPEN")
-        assert db.query(AssetVuln).one().source == "qualys_vmdr"
+        v = db.query(AssetVuln).one()
+        assert v.source == "qualys_vmdr" and set(v.reporters) == {"tenable_io", "qualys_vmdr"}
         upsert_vuln(db, a, KEV, 9.8, "t", "qualys_vmdr", status="CLOSED")
-        assert db.query(AssetVuln).one().status == "CLOSED"
+        assert v.status == "OPEN" and v.closed_at is None and v.source == "tenable_io"   # Tenable still reports it
+        upsert_vuln(db, a, KEV, 9.8, "t", "tenable_io", status="CLOSED")
+        assert v.status == "CLOSED" and v.closed_at is not None
+        upsert_vuln(db, a, KEV, 5.0, "t", "vg_match", status="OPEN")                    # reopened by the matcher
+        assert v.status == "OPEN" and v.closed_at is None and v.cvss_score == 9.8   # scanner CVSS kept
+
+
+def test_matcher_cvss_never_lowers_scanner_value():
+    with fresh_db() as db:
+        a = _asset(db)
+        upsert_vuln(db, a, KEV, 9.8, "t", "tenable_io")
+        upsert_vuln(db, a, KEV, 3.0, "t", "vg_match")
+        assert db.query(AssetVuln).one().cvss_score == 9.8
+
+
+def test_close_report_and_reporter_cap():
+    with fresh_db() as db:
+        a = _asset(db)
+        v = upsert_vuln(db, a, KEV, 9.8, "t", "s0")
+        v = upsert_vuln(db, a, KEV, 9.8, "t", "vg_match")
+        assert close_report(db, v, "vg_match", "gone") and v.status == "OPEN"
+        assert not close_report(db, v, "vg_match") and not close_report(db, v, "nobody")
+        assert close_report(db, v, "s0") and v.status == "CLOSED" and v.closed_at is not None
+        for i in range(1, 26):
+            upsert_vuln(db, a, KEV, 9.8, "t", f"s{i}")
+        assert len(v.reporters) == 20 and v.status == "OPEN"
+        assert v.reporters["s25"]["status"] == "OPEN" and v.source == "s25"
+
+
+@pytest.mark.parametrize("bad", [None, [], "x", {"a": 1}, {"a": "b"}])
+def test_corrupt_reporters_are_treated_as_empty(bad):
+    with fresh_db() as db:
+        a = _asset(db)
+        v = upsert_vuln(db, a, KEV, 9.8, "t", "tenable_io")
+        v.reporters = bad
+        db.commit()
+        v = upsert_vuln(db, a, KEV, 9.8, "t", "tenable_io")
+        assert v.status == "OPEN" and set(v.reporters) >= {"tenable_io"}
+
+
+def test_backfill_reporters_from_p0_rows():
+    from sqlalchemy import text
+    with fresh_db() as db:
+        eng = db.get_bind()
+        a = _asset(db)
+        v1 = upsert_vuln(db, a, KEV, 9.8, "t", "qualys_vmdr")
+        v2 = upsert_vuln(db, a, OTHER, 5.0, "t", "tenable_io")
+        upsert_vuln(db, a, OTHER, 5.0, "t", "tenable_io", status="CLOSED")
+        v1.reporters = None
+        v2.reporters = None
+        db.commit()
+        with eng.connect() as c:
+            c.execute(text("CREATE TABLE IF NOT EXISTS pentest_schema_migrations (name VARCHAR(100) PRIMARY KEY)"))
+            c.execute(text("INSERT INTO pentest_schema_migrations VALUES ('inventory_vuln_reporters_pending')"))
+            c.commit()
+        assert backfill_vuln_reporters(eng) == 2
+        assert backfill_vuln_reporters(eng) == 0                      # mark removed: second boot is a no-op
+        db.expire_all()
+        r1 = db.query(AssetVuln).filter_by(cve=KEV).one()
+        r2 = db.query(AssetVuln).filter_by(cve=OTHER).one()
+        assert r1.reporters["qualys_vmdr"]["status"] == "OPEN"
+        assert r2.reporters["tenable_io"]["status"] == "CLOSED"
 
 
 @pytest.mark.parametrize("bad", ["CVE-2021-44228<script>", "СVE-2021-44228", "", None,

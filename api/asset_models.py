@@ -131,6 +131,9 @@ class AssetVuln(Base):
     first_seen = Column(DateTime, nullable=True)
     last_seen = Column(DateTime, nullable=True)
     closed_at = Column(DateTime, nullable=True)
+    # {source: {"status": "OPEN|CLOSED", "last_seen": iso, "external_id": str|None}}; the row is OPEN while any
+    # reporter says OPEN. `source` above stays the most recent OPEN reporter (display / back-compat).
+    reporters = Column(JSON(none_as_null=True), nullable=True)
     created_at = Column(DateTime, server_default=func.now())
 
     asset = relationship("Asset", back_populates="vulns")
