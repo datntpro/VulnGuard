@@ -74,6 +74,7 @@
   "PUT /api/pentest/engagements/{eng_id}/test-accounts",
   "GET /api/pentest/engagements/{eng_id}/test-accounts",
   "DELETE /api/pentest/engagements/{eng_id}/test-accounts",
+  "GET /api/assets/export.csv",
   "GET /api/assets",
   "GET /api/assets/summary",
   "GET /api/assets/{asset_id}",
@@ -287,6 +288,7 @@
    "/api/pentest/engagements/{eng_id}/proxy/stop": "3a98d91c494d2e3a",
    "/api/pentest/internal/traffic": "7608dc67b7fa7219",
    "/api/pentest/engagements/{eng_id}/test-accounts": "0f5b5bffe6efd8c3",
+   "/api/assets/export.csv": "1ada6695c43fe93d",
    "/api/assets": "536666a0e92ba5cc",
    "/api/assets/summary": "4686890d7b085751",
    "/api/assets/{asset_id}": "c1fc37958767056b",
@@ -517,6 +519,6 @@
    "WebScanCreate": "9a67c06565d40357"
   },
   "rest": "ace9f937674a12fa",
-  "whole": "73679489441b7233"
+  "whole": "afb34b2c0843b3e4"
  }
 }
