@@ -42,7 +42,8 @@ class ConnectorConfig(Base):
     # Scheduled sync: NULL/0 = manual only. Claim/lease columns make "one sync at a time" a DB fact.
     sync_interval_minutes = Column(Integer, nullable=True)
     next_sync_at = Column(DateTime, nullable=True)
-    sync_started_at = Column(DateTime, nullable=True)
+    sync_started_at = Column(DateTime, nullable=True)      # lease heartbeat of the owner of sync_claim_id
+    sync_claim_id = Column(String(36), nullable=True)      # token of the run that owns the claim
     consecutive_failures = Column(Integer, default=0)
 
     created_at = Column(DateTime, server_default=func.now())

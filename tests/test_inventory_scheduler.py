@@ -47,8 +47,8 @@ def test_claim_two_sessions_exactly_one_wins():
         cid = _cfg(db)
         other = db.session_factory()
         try:
-            assert sync.claim_sync(db, cid, NOW) is True
-            assert sync.claim_sync(other, cid, NOW) is False
+            assert sync.claim_sync(db, cid, NOW)
+            assert sync.claim_sync(other, cid, NOW) is None
         finally:
             other.close()
         assert _row(db, cid).last_sync_status == "running"
@@ -63,7 +63,7 @@ def test_claim_threads_race_single_winner():
             s = db.session_factory()
             try:
                 barrier.wait()
-                results.append(sync.claim_sync(s, cid, NOW))
+                results.append(bool(sync.claim_sync(s, cid, NOW)))
             finally:
                 s.close()
         ts = [threading.Thread(target=worker) for _ in range(8)]
@@ -75,28 +75,29 @@ def test_claim_threads_race_single_winner():
 def test_claim_refused_when_disabled():
     with fresh_db() as db:
         cid = _cfg(db, enabled=False)
-        assert sync.claim_sync(db, cid, NOW) is False
+        assert sync.claim_sync(db, cid, NOW) is None
 
 
 def test_lease_expiry_allows_reclaim():
     with fresh_db() as db:
         cid = _cfg(db, last_sync_status="running", sync_started_at=NOW - timedelta(minutes=119))
-        assert sync.claim_sync(db, cid, NOW, lease_minutes=120) is False
-        assert sync.claim_sync(db, cid, NOW + timedelta(minutes=2), lease_minutes=120) is True
+        assert sync.claim_sync(db, cid, NOW, lease_minutes=120) is None
+        assert sync.claim_sync(db, cid, NOW + timedelta(minutes=2), lease_minutes=120)
 
 
-def test_claim_after_error_or_missing_started_at():
+def test_claim_after_error_but_not_over_a_running_row_without_lease():
     with fresh_db() as db:
         a = _cfg(db, last_sync_status="error")
-        b = _cfg(db, last_sync_status="running", sync_started_at=None)      # legacy row with no lease start
-        assert sync.claim_sync(db, a, NOW) and sync.claim_sync(db, b, NOW)
+        b = _cfg(db, last_sync_status="running", sync_started_at=None)      # legacy row: the boot sweep resets it
+        assert sync.claim_sync(db, a, NOW) and sync.claim_sync(db, b, NOW) is None
+        assert sync.sweep_expired_claims(db, NOW) == 1 and sync.claim_sync(db, b, NOW)
 
 
 def test_manual_sync_409_while_running(monkeypatch):
     cid = _app_connector("manual-409")
     started = []
 
-    async def fake_bg(c):
+    async def fake_bg(c, *a):
         started.append(c)
     monkeypatch.setattr(routes, "_sync_bg", fake_bg)
     email, _ = make_user(UserRole.ADMIN)
@@ -117,7 +118,7 @@ def test_tick_picks_only_due_and_enabled():
         _cfg(db, sync_interval_minutes=0, next_sync_at=NOW - timedelta(minutes=1))
         _cfg(db, sync_interval_minutes=60, next_sync_at=NOW - timedelta(minutes=1), last_sync_status="running",
              sync_started_at=NOW)                                                                # already running
-        assert routes.claim_due_connectors(db, NOW) == [due]
+        assert [c for c, _ in routes.claim_due_connectors(db, NOW)] == [due]
         r = _row(db, due)
         assert r.last_sync_status == "running"
         assert NOW + timedelta(minutes=60) <= r.next_sync_at <= NOW + timedelta(minutes=63)  # + 0-5 % jitter
@@ -128,7 +129,7 @@ def test_clock_jump_gives_one_run_not_a_burst():
     with fresh_db() as db:
         cid = _cfg(db, sync_interval_minutes=60, next_sync_at=NOW)
         later = NOW + timedelta(days=1)
-        assert routes.claim_due_connectors(db, later) == [cid]
+        assert [c for c, _ in routes.claim_due_connectors(db, later)] == [cid]
         _row(db, cid).last_sync_status = "ok"
         db.commit()
         assert routes.claim_due_connectors(db, later + timedelta(minutes=1)) == []
@@ -262,23 +263,30 @@ def test_sync_when_connector_deleted_mid_run(monkeypatch):
         assert stats["assets"] == 1
 
 
-def test_boot_reset_clears_lease_so_connector_is_claimable(monkeypatch):
+def test_boot_reset_only_clears_expired_leases(monkeypatch):
+    """Two app instances on one DB: the second one's start-up must not reset the first one's live run (F3)."""
     import api.database
     import api.main
     with fresh_db() as db:
-        cid = _cfg(db, last_sync_status="running", sync_started_at=datetime.utcnow())
+        live = _cfg(db, last_sync_status="running", sync_started_at=datetime.utcnow(), sync_claim_id="A")
+        dead = _cfg(db, last_sync_status="running", sync_started_at=datetime.utcnow() - timedelta(minutes=30),
+                    sync_claim_id="B")
+        legacy = _cfg(db, last_sync_status="running", sync_started_at=None)
         monkeypatch.setattr(api.database, "SessionLocal", db.session_factory)
         api.main._cleanup_stale_connector_syncs()
-        r = _row(db, cid)
-        assert r.last_sync_status == "error" and r.sync_started_at is None
-        assert sync.claim_sync(db, cid)
+        assert _row(db, live).last_sync_status == "running" and _row(db, live).sync_claim_id == "A"
+        for cid in (dead, legacy):
+            r = _row(db, cid)
+            assert r.last_sync_status == "error" and r.sync_started_at is None and r.sync_claim_id is None
+            assert sync.claim_sync(db, cid)
+        assert sync.claim_sync(db, live) is None                    # still owned by the live run
 
 
 def test_syncs_run_one_at_a_time(monkeypatch):
     """Two claimed connectors started together: the global semaphore serialises the sync phase."""
     active, peak = [0], [0]
 
-    async def slow_run_sync(session, cfg):
+    async def slow_run_sync(session, cfg, **kw):
         active[0] += 1
         peak[0] = max(peak[0], active[0])
         await asyncio.sleep(0.05)
@@ -287,7 +295,8 @@ def test_syncs_run_one_at_a_time(monkeypatch):
         session.commit()
     with fresh_db() as db:
         a, b = _cfg(db), _cfg(db)
-        assert sync.claim_sync(db, a) and sync.claim_sync(db, b)
+        ta, tb = sync.claim_sync(db, a), sync.claim_sync(db, b)
+        assert ta and tb
         monkeypatch.setattr(sync, "run_sync", slow_run_sync)
         monkeypatch.setattr(routes, "SessionLocal", db.session_factory)
 
@@ -296,3 +305,123 @@ def test_syncs_run_one_at_a_time(monkeypatch):
         run_async(both())
         assert peak[0] == 1
         assert _row(db, a).last_sync_status == "ok" and _row(db, b).last_sync_status == "ok"
+
+
+# ── owner-aware finish (F1) ──
+def test_finish_of_run_a_does_not_touch_a_newer_claim():
+    """Run A stored its result; a new claim B lands before A's final cleanup: A must not clear or fail B."""
+    with fresh_db() as db:
+        cid = _cfg(db, sync_interval_minutes=60)
+        ta = sync.claim_sync(db, cid, NOW)
+        c = _row(db, cid)
+        c.last_sync_status = "ok"                       # A's result is stored (status no longer 'running')
+        db.commit()
+        tb = sync.claim_sync(db, cid, NOW + timedelta(seconds=1))
+        assert tb and tb != ta
+        routes._mark_sync_error(db, cid, "sync interrupted", ta)
+        routes._finish_schedule(db, cid, NOW, ta)
+        r = _row(db, cid)
+        assert r.last_sync_status == "running" and r.sync_claim_id == tb and r.sync_started_at is not None
+        assert r.consecutive_failures == 0 and r.next_sync_at is None
+        assert sync.claim_sync(db, cid, NOW + timedelta(seconds=2)) is None      # B still holds it
+        routes._finish_schedule(db, cid, NOW, tb)                                # the owner can release
+        assert _row(db, cid).sync_claim_id is None
+
+
+def test_run_that_lost_its_claim_does_not_write_its_result(monkeypatch):
+    with fresh_db() as db:
+        cfg = make_config(db)
+        token = sync.claim_sync(db, cfg.id)
+        monkeypatch.setattr(sync, "connector_from_config", lambda _c: FakeConnector(
+            assets=[NormAsset(hostname="lc-1", ip="10.8.0.1")]))
+        # the lease is taken over by another run before this one reports
+        s2 = db.session_factory()
+        s2.execute(ConnectorConfig.__table__.update().where(ConnectorConfig.__table__.c.id == cfg.id)
+                   .values(sync_claim_id="other", last_sync_status="running"))
+        s2.commit()
+        s2.close()
+        run_async(sync.run_sync(db, cfg, claim=token))
+        r = _row(db, cfg.id)
+        assert r.sync_claim_id == "other" and r.last_sync_status == "running" and r.last_sync_stats is None
+
+
+def test_sync_bg_full_cycle_releases_only_its_own_claim(monkeypatch):
+    with fresh_db() as db:
+        cid = _cfg(db, sync_interval_minutes=60)
+        token = sync.claim_sync(db, cid)
+        monkeypatch.setattr(routes, "SessionLocal", db.session_factory)
+        monkeypatch.setattr(sync, "connector_from_config", lambda _c: FakeConnector(
+            assets=[NormAsset(hostname="fc-1", ip="10.8.1.1")]))
+        run_async(routes._sync_bg(cid, False, token))
+        r = _row(db, cid)
+        assert r.last_sync_status == "ok" and r.sync_claim_id is None and r.sync_started_at is None
+
+
+# ── hung connector (F2) ──
+def test_hung_sync_times_out_and_frees_the_queue(monkeypatch):
+    from api.config import settings
+    monkeypatch.setattr(settings, "sync_timeout_minutes", 0.02)       # ~1.2 s
+
+    class Hang(FakeConnector):
+        async def fetch_assets(self):
+            await asyncio.sleep(3600)
+    with fresh_db() as db:
+        a, b = _cfg(db), _cfg(db)
+        ta, tb = sync.claim_sync(db, a), sync.claim_sync(db, b)
+        monkeypatch.setattr(routes, "SessionLocal", db.session_factory)
+        monkeypatch.setattr(sync, "connector_from_config", lambda c: Hang() if c.id == a else FakeConnector(
+            assets=[NormAsset(hostname="q-1", ip="10.8.2.1")]))
+
+        async def both():
+            await asyncio.wait_for(asyncio.gather(routes._sync_bg(a, False, ta), routes._sync_bg(b, False, tb)), 20)
+        run_async(both())
+        ra, rb = _row(db, a), _row(db, b)
+        assert ra.last_sync_status == "error" and "timed out" in ra.last_sync_message and ra.sync_claim_id is None
+        assert rb.last_sync_status == "ok"
+        assert ra.consecutive_failures == 1
+
+
+def test_shutdown_cancels_running_syncs_in_bounded_time(monkeypatch):
+    class Hang(FakeConnector):
+        async def fetch_assets(self):
+            await asyncio.sleep(3600)
+    with fresh_db() as db:
+        cid = _cfg(db)
+        tok = sync.claim_sync(db, cid)
+        monkeypatch.setattr(routes, "SessionLocal", db.session_factory)
+        monkeypatch.setattr(sync, "connector_from_config", lambda _c: Hang())
+
+        async def go():
+            t = asyncio.create_task(routes._sync_bg(cid, False, tok))
+            await asyncio.sleep(0.3)
+            t0 = time.monotonic()
+            await routes.cancel_all_syncs(timeout=5)
+            assert time.monotonic() - t0 < 5
+            assert t.done()
+        run_async(go())
+        r = _row(db, cid)
+        assert r.last_sync_status == "error" and "interrupted" in r.last_sync_message and r.sync_claim_id is None
+
+
+def test_heartbeat_renews_lease(monkeypatch):
+    from api.config import settings
+    monkeypatch.setattr(settings, "sync_heartbeat_seconds", 1)
+
+    class Slow(FakeConnector):
+        async def fetch_assets(self):
+            await asyncio.sleep(2.5)
+            return []
+    with fresh_db() as db:
+        cid = _cfg(db)
+        tok = sync.claim_sync(db, cid, NOW)          # lease start far in the past
+        monkeypatch.setattr(routes, "SessionLocal", db.session_factory)
+        monkeypatch.setattr(sync, "connector_from_config", lambda _c: Slow())
+        seen = []
+
+        async def go():
+            t = asyncio.create_task(routes._sync_bg(cid, False, tok))
+            await asyncio.sleep(1.8)
+            seen.append(_row(db, cid).sync_started_at)
+            await t
+        run_async(go())
+        assert seen[0] > NOW + timedelta(days=1) or seen[0] > datetime(2026, 12, 1)

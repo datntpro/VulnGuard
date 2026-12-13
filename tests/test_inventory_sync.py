@@ -43,7 +43,7 @@ def test_exception_in_fetch_ends_in_error_status(monkeypatch):
 def test_failed_flush_then_exception_is_recorded(monkeypatch):
     """The session is in a failed state when run_sync raises: _sync_bg must roll back before re-querying."""
     with fresh_db() as db:
-        async def bad_sync(session, cfg):
+        async def bad_sync(session, cfg, **kw):
             session.add(Asset(dedup_key="host:dup"))
             session.add(Asset(dedup_key="host:dup"))
             session.flush()          # IntegrityError, session now needs rollback
@@ -54,7 +54,7 @@ def test_failed_flush_then_exception_is_recorded(monkeypatch):
 
 def test_cancelled_sync_ends_in_error_status(monkeypatch):
     with fresh_db() as db:
-        async def cancelled(session, cfg):
+        async def cancelled(session, cfg, **kw):
             raise asyncio.CancelledError()
         routes, cid = _sync_bg_with(db, monkeypatch, run_sync=cancelled)
         with pytest.raises(asyncio.CancelledError):
@@ -166,7 +166,7 @@ def test_database_error_message_has_no_sql_text(monkeypatch):
 
 def test_plain_runtime_error_in_run_sync_is_recorded(monkeypatch):
     with fresh_db() as db:
-        async def boom(session, cfg):
+        async def boom(session, cfg, **kw):
             raise RuntimeError("plain failure")
         routes, cid = _sync_bg_with(db, monkeypatch, run_sync=boom)
         run_async(routes._sync_bg(cid))

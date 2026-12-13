@@ -92,9 +92,18 @@ async def _connector_tick():
         finally:
             db.close()
 
-    for cid in await asyncio.to_thread(_claim):
+    def _sweep():
+        db = SessionLocal()
+        try:
+            return sweep_expired_claims(db)
+        finally:
+            db.close()
+    from scanner.connectors.sync import sweep_expired_claims
+    if await asyncio.to_thread(_sweep):
+        logger.warning("[scheduler] connector sync(s) with an expired lease marked as error")
+    for cid, token in await asyncio.to_thread(_claim):
         logger.info("[scheduler] đồng bộ connector %s", cid)
-        _spawn(_sync_bg(cid))
+        _spawn(_sync_bg(cid, False, token))
 
 
 _bg_tasks: set = set()

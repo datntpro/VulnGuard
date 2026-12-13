@@ -169,16 +169,28 @@ def _sync_semaphore() -> asyncio.Semaphore:
     return _sem_state["sem"]
 
 
-def _mark_sync_error(db, cid: str, message: str) -> None:
-    """Record an error status on a fresh transaction; never raises."""
+def _owned_update(db, cid: str, token: Optional[str], values: dict, *, only_running: bool = False) -> int:
+    """UPDATE the connector row only while ``token`` is still the owner of its claim (token None = legacy callers
+    without a claim: update unconditionally). Returns the number of rows changed."""
+    from sqlalchemy import update
+    t = ConnectorConfig.__table__
+    conds = [t.c.id == cid]
+    if token is not None:
+        conds.append(t.c.sync_claim_id == token)
+    if only_running:
+        conds.append(t.c.last_sync_status == "running")
+    res = db.execute(update(t).where(*conds).values(**values))
+    db.commit()
+    return res.rowcount
+
+
+def _mark_sync_error(db, cid: str, message: str, token: Optional[str] = None) -> None:
+    """Record an error status on a fresh transaction; never raises. Only the owner of the claim may do it, and only
+    while the row is still 'running' (a run that already reported its result is left alone)."""
     try:
         db.rollback()
-        c = db.get(ConnectorConfig, cid)
-        if c is not None:
-            c.last_sync_status = "error"
-            c.last_sync_message = message[:500]
-            c.last_sync_at = datetime.utcnow()
-            db.commit()
+        _owned_update(db, cid, token, {"last_sync_status": "error", "last_sync_message": message[:500],
+                                       "last_sync_at": datetime.utcnow()}, only_running=True)
     except Exception:
         logger.exception("could not record sync error for connector %s", cid)
         try:
@@ -187,24 +199,28 @@ def _mark_sync_error(db, cid: str, message: str) -> None:
             pass
 
 
-def _finish_schedule(db, cid: str, now: datetime) -> None:
-    """After a run: failure counter and, on failure, a backed-off next_sync_at. Never raises."""
+def _finish_schedule(db, cid: str, now: datetime, token: Optional[str] = None) -> None:
+    """Release the claim of a finished run and update its failure counter / next run, in guarded statements: if the
+    claim now belongs to another run (a newer claim after our result was stored), nothing is touched. Never raises."""
     try:
         db.rollback()
-        c = db.get(ConnectorConfig, cid)
+        q = db.query(ConnectorConfig).filter(ConnectorConfig.id == cid)
+        if token is not None:
+            q = q.filter(ConnectorConfig.sync_claim_id == token)
+        c = q.first()
         if c is None:
             return
+        values: dict = {"sync_started_at": None, "sync_claim_id": None}
         if c.last_sync_status == "ok":
-            c.consecutive_failures = 0
+            values["consecutive_failures"] = 0
         else:
-            c.consecutive_failures = (c.consecutive_failures or 0) + 1
+            failures = (c.consecutive_failures or 0) + 1
+            values["consecutive_failures"] = failures
             iv = c.sync_interval_minutes
             if iv and c.enabled:
                 base = timedelta(minutes=iv)
-                delay = min(base * (2 ** min(c.consecutive_failures, 10)), max(MAX_BACKOFF, base))
-                c.next_sync_at = now + delay
-        c.sync_started_at = None
-        db.commit()
+                values["next_sync_at"] = now + min(base * (2 ** min(failures, 10)), max(MAX_BACKOFF, base))
+        _owned_update(db, cid, token, values)
     except Exception:
         logger.exception("could not update schedule for connector %s", cid)
         try:
@@ -213,38 +229,89 @@ def _finish_schedule(db, cid: str, now: datetime) -> None:
             pass
 
 
-async def _sync_bg(cid: str):
-    """Run a sync that the caller has already claimed (``claim_sync``)."""
+_active: set = set()          # running _sync_bg tasks, cancelled at shutdown
+
+
+async def cancel_all_syncs(timeout: float = 5.0) -> None:
+    """Shutdown: cancel running/queued syncs and wait a bounded time for them to record 'interrupted'."""
+    tasks = [t for t in _active if not t.done()]
+    for t in tasks:
+        t.cancel()
+    if tasks:
+        await asyncio.wait(tasks, timeout=timeout)
+
+
+async def _heartbeat(cid: str, token: Optional[str]):
+    """Renew the lease while the sync runs, so another process / the start-up reset can tell it is alive."""
+    from api.config import settings
+
+    def _beat():
+        db = SessionLocal()
+        try:
+            return _owned_update(db, cid, token, {"sync_started_at": datetime.utcnow()}, only_running=True)
+        finally:
+            db.close()
+    while True:
+        await asyncio.sleep(max(1, settings.sync_heartbeat_seconds))
+        try:
+            await asyncio.to_thread(_beat)
+        except Exception:
+            logger.warning("sync heartbeat failed for connector %s", cid)
+
+
+async def _sync_bg(cid: str, force_reconcile: bool = False, token: Optional[str] = None):
+    """Run a sync that the caller has already claimed (``claim_sync``; ``token`` is its claim token). Everything this
+    run writes about the claim is guarded by the token. The run has a hard time limit and a lease heartbeat."""
+    from api.config import settings
     db = SessionLocal()
+    me = asyncio.current_task()
+    _active.add(me)
+    beat = None
     try:
+        if token is None:                 # adopt the claim that is current now (callers that do not pass it)
+            row = db.get(ConnectorConfig, cid)
+            token = row.sync_claim_id if row else None
         async with _sync_semaphore():
             c = db.get(ConnectorConfig, cid)
             if not c:
                 return
-            c.sync_started_at = datetime.utcnow()      # the lease counts from the actual start, not the queueing
-            db.commit()
+            # the lease counts from the actual start, not the queueing; 0 rows = the claim is no longer ours
+            if _owned_update(db, cid, token, {"sync_started_at": datetime.utcnow()}, only_running=True) != 1 \
+                    and token is not None:
+                logger.warning("connector %s: claim lost before the sync started", cid)
+                token = None
+                return
+            beat = asyncio.create_task(_heartbeat(cid, token))
             from scanner.connectors.sync import run_sync
-            await run_sync(db, c)
+            kw = {"claim": token}
+            if force_reconcile:
+                kw["force_reconcile"] = True
+            try:
+                await asyncio.wait_for(run_sync(db, c, **kw), timeout=settings.sync_timeout_minutes * 60)
+            except asyncio.TimeoutError:
+                _mark_sync_error(db, cid, f"sync timed out after {settings.sync_timeout_minutes} min", token)
     except Exception as e:
-        _mark_sync_error(db, cid, brief_error(e))
+        _mark_sync_error(db, cid, brief_error(e), token)
     except BaseException:
         # e.g. CancelledError at shutdown: record the status, then let it propagate
-        _mark_sync_error(db, cid, "sync interrupted")
+        _mark_sync_error(db, cid, "sync interrupted", token)
         raise
     finally:
+        _active.discard(me)
+        if beat is not None:
+            beat.cancel()
         try:
             db.rollback()
-            c = db.get(ConnectorConfig, cid)
-            if c is not None and c.last_sync_status == "running":
-                _mark_sync_error(db, cid, "sync interrupted")
-            _finish_schedule(db, cid, datetime.utcnow())
+            if token is not None:
+                _mark_sync_error(db, cid, "sync interrupted", token)      # no-op unless still 'running' and ours
+                _finish_schedule(db, cid, datetime.utcnow(), token)
         except Exception:
             logger.exception("final sync status check failed for connector %s", cid)
         db.close()
 
 
-def claim_due_connectors(db, now: datetime) -> List[str]:
-    """Scheduler: claim every enabled connector whose next_sync_at is due; returns the ids to run."""
+def claim_due_connectors(db, now: datetime) -> List[tuple]:
+    """Scheduler: claim every enabled connector whose next_sync_at is due; returns [(id, claim token)] to run."""
     claimed = []
     rows = db.query(ConnectorConfig).filter(
         ConnectorConfig.enabled.is_(True), ConnectorConfig.sync_interval_minutes.isnot(None),
@@ -261,8 +328,9 @@ def claim_due_connectors(db, now: datetime) -> List[str]:
             continue
         c.next_sync_at = now + timedelta(minutes=iv + jitter)
         db.commit()
-        if claim_sync(db, cid, now):
-            claimed.append(cid)
+        token = claim_sync(db, cid, now)
+        if token:
+            claimed.append((cid, token))
     return claimed
 
 
@@ -274,7 +342,8 @@ def sync_connector(cid: str, background: BackgroundTasks, _=Depends(require_admi
     if not c.enabled:
         raise HTTPException(status_code=400, detail="Connector đang tắt")
     from scanner.connectors.sync import claim_sync
-    if not claim_sync(db, cid):
+    token = claim_sync(db, cid)
+    if not token:
         raise HTTPException(status_code=409, detail="Đang đồng bộ")
-    background.add_task(_sync_bg, cid)
+    background.add_task(_sync_bg, cid, False, token)
     return {"started": True}
