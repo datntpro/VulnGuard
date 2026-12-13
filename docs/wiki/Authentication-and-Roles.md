@@ -49,6 +49,7 @@ Chỉ ADMIN (middleware `ADMIN_ONLY`):
 - `POST`/`PUT`/`DELETE` trên `/api/ollama/*`
 - mọi method trên `/api/coworker/*` và `/api/connectors/*`
 - `POST /api/intel/refresh`
+- `DELETE /api/assets/{id}` và `POST /api/assets/recompute` (ANALYST vẫn sửa được owner/criticality/exposure/tags qua `PATCH`; mọi `PATCH`/`DELETE`/`recompute` ghi một dòng audit trên logger `vulnguard.audit.assets`)
 
 Chỉ ADMIN (kiểm tra trong route):
 

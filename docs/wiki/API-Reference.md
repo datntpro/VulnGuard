@@ -115,8 +115,9 @@ Chi tiết: [[Pentest Agent|Pentest-Agent]].
 | Method | Path | Quyền |
 |---|---|---|
 | GET | `/api/assets`, `/api/assets/summary`, `/api/assets/{asset_id}` | |
-| PATCH / DELETE | `/api/assets/{asset_id}` | |
-| POST | `/api/assets/recompute` | |
+| PATCH | `/api/assets/{asset_id}` | ANALYST+ (owner ≤ 200 ký tự, tối đa 50 tag ≤ 64 ký tự, không ký tự điều khiển; vi phạm → 422; ghi audit) |
+| DELETE | `/api/assets/{asset_id}` | ADMIN (ghi audit; bị khoá khi `AUTH_ENABLED=false`) |
+| POST | `/api/assets/recompute` | ADMIN (ghi audit; bị khoá khi `AUTH_ENABLED=false`) |
 | GET | `/api/connectors/kinds` | ADMIN |
 | GET / POST | `/api/connectors` | ADMIN |
 | PATCH / DELETE | `/api/connectors/{cid}` | ADMIN |

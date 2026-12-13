@@ -1,27 +1,60 @@
 """
 Asset inventory + risk scoring API.
 """
-from typing import List, Literal, Optional
+from typing import Annotated, List, Literal, Optional
 
-from fastapi import APIRouter, Depends, HTTPException
-from pydantic import BaseModel, Field
+from fastapi import APIRouter, Depends, HTTPException, Request
+from pydantic import AfterValidator, BaseModel, Field, StringConstraints, field_validator
 from sqlalchemy.orm import Session
 
 from api.asset_models import Asset, AssetAlert, AssetSoftware, AssetVuln, Criticality, Exposure
+from api.config import settings
 from api.database import get_db
+from api.routes.auth import require_admin
+from api.services.audit_log import audit_event
 from scanner.assets.scoring import band
-from scanner.assets.service import recompute_all, recompute_asset_risk
+from scanner.assets.service import OWNER_MAX, has_bad_chars, TAG_MAX, TAGS_MAX, recompute_all, recompute_asset_risk
 
 router = APIRouter(prefix="/api/assets", tags=["assets"])
+
+
+def _no_control_chars(v: str) -> str:
+    if has_bad_chars(v):
+        raise ValueError("Không được chứa ký tự điều khiển")
+    return v
+
+
+_Owner = Annotated[str, StringConstraints(strip_whitespace=True, max_length=OWNER_MAX), AfterValidator(_no_control_chars)]
+_Tag = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=TAG_MAX),
+                 AfterValidator(_no_control_chars)]
 
 
 class AssetPatch(BaseModel):
     criticality: Optional[Criticality] = None
     exposure: Optional[Exposure] = None
-    owner: Optional[str] = None
-    tags: Optional[List[str]] = None
+    owner: Optional[_Owner] = None
+    tags: Optional[List[_Tag]] = Field(default=None, max_length=TAGS_MAX)
     # hand the field back to the connectors (the value stays until the next sync)
     release_fields: Optional[List[Literal["criticality", "exposure", "owner", "tags"]]] = None
+
+    @field_validator("tags")
+    @classmethod
+    def _dedupe_tags(cls, v):
+        if v is None:
+            return v
+        seen, out = set(), []
+        for t in v:
+            if t.lower() not in seen:
+                seen.add(t.lower())
+                out.append(t)
+        return out
+
+
+def _actor(request: Request) -> str:
+    user = getattr(request.state, "user", None)
+    if user is None:
+        return "anon" if settings.auth_enabled else "auth-disabled"
+    return f"{getattr(user, 'id', '?')}/{getattr(user, 'email', '?')}"
 
 
 def _asset_out(a: Asset, detail: bool = False) -> dict:
@@ -90,19 +123,28 @@ def get_asset(asset_id: str, db: Session = Depends(get_db)):
 
 
 @router.patch("/{asset_id}")
-def patch_asset(asset_id: str, payload: AssetPatch, db: Session = Depends(get_db)):
+def patch_asset(asset_id: str, payload: AssetPatch, request: Request, db: Session = Depends(get_db)):
     a = db.query(Asset).filter(Asset.id == asset_id).first()
     if not a:
         raise HTTPException(status_code=404, detail="Asset không tồn tại")
     data = payload.model_dump(exclude_unset=True)
+    fields = {}   # one audit field per value, each capped separately; the field names are always listed in full
     if "criticality" in data and data["criticality"]:
+        old = a.criticality.value if a.criticality else None
         a.criticality = data["criticality"]
+        fields["criticality"] = f"{old}->{a.criticality.value}"
     if "exposure" in data and data["exposure"]:
+        old = a.exposure.value if a.exposure else None
         a.exposure = data["exposure"]
+        fields["exposure"] = f"{old}->{a.exposure.value}"
     if "owner" in data:
+        fields["owner_old"], fields["owner_new"] = a.owner, data["owner"]
         a.owner = data["owner"]
     if "tags" in data and data["tags"] is not None:
-        a.tags = sorted(set(data["tags"]))
+        old_tags, new_tags = set(a.tags or []), set(data["tags"])
+        fields["tags_added"] = sorted(new_tags - old_tags)
+        fields["tags_removed"] = sorted(old_tags - new_tags)
+        a.tags = sorted(data["tags"])
     # every field set to a value is locked against connector overwrites; a null changes nothing for
     # criticality/exposure/tags and clears owner, and in no case locks the field
     locked = set(a.user_set_fields or []) | {f for f in ("criticality", "exposure", "owner", "tags")
@@ -111,20 +153,29 @@ def patch_asset(asset_id: str, payload: AssetPatch, db: Session = Depends(get_db
     a.user_set_fields = sorted(locked)
     recompute_asset_risk(db, a)   # criticality/exposure đổi → risk đổi
     db.commit()
+    names = sorted({k.split("_")[0] for k in fields} | set(data.get("release_fields") or []))
+    audit_event("assets", "asset.patch", _actor(request), "ok", asset_id=a.id, hostname=a.hostname,
+                fields=",".join(names) or "none", release_fields=",".join(data.get("release_fields") or []) or "-",
+                locked=",".join(a.user_set_fields or []) or "-", **fields)
     return _asset_out(a, detail=True)
 
 
 @router.delete("/{asset_id}", status_code=204)
-def delete_asset(asset_id: str, db: Session = Depends(get_db)):
+def delete_asset(asset_id: str, request: Request, db: Session = Depends(get_db),
+                 _admin=Depends(require_admin)):
     a = db.query(Asset).filter(Asset.id == asset_id).first()
     if not a:
         raise HTTPException(status_code=404, detail="Asset không tồn tại")
+    info = dict(asset_id=a.id, hostname=a.hostname, ip=a.ip, vulns=len(a.vulns), alerts=len(a.alerts),
+                software=len(a.software))
     db.delete(a)
     db.commit()
+    audit_event("assets", "asset.delete", _actor(request), "ok", **info)
     return None
 
 
 @router.post("/recompute")
-def recompute(db: Session = Depends(get_db)):
+def recompute(request: Request, db: Session = Depends(get_db), _admin=Depends(require_admin)):
     n = recompute_all(db)
+    audit_event("assets", "asset.recompute", _actor(request), "ok", count=n)
     return {"recomputed": n}

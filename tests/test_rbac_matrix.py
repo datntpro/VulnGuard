@@ -13,6 +13,8 @@ ADMIN_ONLY_CALLS = [
     ("DELETE", "/api/scm/connections/x"),
     ("GET", "/api/scm/connections/x/remote-repos"),
     ("POST", "/api/ai/test"),
+    ("DELETE", "/api/assets/x"),
+    ("POST", "/api/assets/recompute"),
 ]
 
 
