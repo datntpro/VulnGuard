@@ -1,0 +1,51 @@
+{
+ "agent": "001",
+ "data": {
+  "affected_items": [
+   {
+    "name": "openssl",
+    "version": "3.0.11-1~deb12u1",
+    "vendor": "Debian OpenSSL Maintainers",
+    "architecture": "amd64",
+    "format": "deb",
+    "source": "openssl"
+   },
+   {
+    "name": "libssl3",
+    "version": "3.0.11-1~deb12u1",
+    "vendor": "Debian OpenSSL Maintainers",
+    "architecture": "amd64",
+    "format": "deb",
+    "source": "openssl"
+   },
+   {
+    "name": "bash",
+    "version": "5.1.8-1.el9",
+    "vendor": "Rocky",
+    "architecture": "x86_64",
+    "format": "rpm",
+    "source": "bash-5.1.8-1.el9.src.rpm",
+    "epoch": "1"
+   },
+   {
+    "name": "Mozilla Firefox 120",
+    "version": "120.0",
+    "vendor": "Mozilla",
+    "architecture": "x64",
+    "format": "win"
+   },
+   {
+    "name": "Contoso Agent",
+    "version": "4.2.0",
+    "vendor": "Contoso",
+    "architecture": "x64",
+    "format": "msi"
+   }
+  ],
+  "total_affected_items": 5,
+  "total_failed_items": 0,
+  "failed_items": []
+ },
+ "message": "All specified syscollector information was returned",
+ "error": 0
+}

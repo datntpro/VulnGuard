@@ -7,6 +7,7 @@ import json
 import os
 import tempfile
 from contextlib import contextmanager
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import List, Optional
 
@@ -97,3 +98,75 @@ def run_sync_with(db, kind: str, connector: BaseConnector, monkeypatch) -> Conne
     run_async(sync.run_sync(db, cfg))
     db.refresh(cfg)
     return cfg
+
+
+# ---------------------------------------------------------------------------------------------------------------
+# P1 helpers
+# ---------------------------------------------------------------------------------------------------------------
+def client_as(role="ADMIN"):
+    """``(TestClient, email)`` signed in as a fresh user of ``role`` (ADMIN / ANALYST / VIEWER, str or UserRole).
+
+    The bearer token is set as a default header, so every call on the client is authenticated as that user.
+    Uses the session-wide test DB, like the other RBAC tests.
+    """
+    from api.auth_models import UserRole
+    from tests._authutil import bearer, login, make_user, new_client
+    r = role if isinstance(role, UserRole) else UserRole[str(role).upper()]
+    email, _ = make_user(r)
+    c = new_client()
+    c.headers.update(bearer(login(c, email)))
+    return c, email
+
+
+def make_kb(tmp_path, advisories=None, ranges=None, epss=None, kev=None) -> str:
+    """Build a small knowledge-base sqlite under ``tmp_path`` and return its path.
+
+    ``advisories`` rows use the ``advisory`` columns (``id`` and ``package``/``ecosystem`` required, the rest optional),
+    ``epss`` = [{cve, epss, percentile, score_date}], ``kev`` = [{cve, date_added, ...}].
+    ``ranges`` is reserved for the KB v2 ``affected_range`` table and needs ``store.set_ranges`` (not present before
+    that PR); passing it earlier raises so a test cannot silently run against a KB without ranges.
+    """
+    from pathlib import Path
+    from scanner.knowledge import store
+    Path(tmp_path).mkdir(parents=True, exist_ok=True)
+    path = str(Path(tmp_path) / "kb.sqlite")
+    store.init_db(path)
+    if advisories:
+        store.bulk_insert(path, list(advisories))
+    if epss:
+        store.set_epss(path, list(epss))
+    if kev:
+        store.set_kev(path, list(kev))
+    if ranges:
+        setter = getattr(store, "set_ranges", None)
+        if setter is None:
+            raise NotImplementedError("KB v2 ranges are not available yet (store.set_ranges)")
+        setter(path, list(ranges))
+    return path
+
+
+def freeze_now(monkeypatch, dt: datetime):
+    """Freeze ``datetime.now``/``utcnow`` as seen by the inventory modules that import ``datetime`` by name.
+
+    Patches the ``datetime`` class in ``scanner.assets.service`` / ``scanner.connectors.sync`` (and the scheduler if
+    already imported). Returns ``dt`` (naive UTC, as the code stores it).
+    """
+    import datetime as _dt
+    import importlib
+    import sys
+    naive = dt.astimezone(timezone.utc).replace(tzinfo=None) if dt.tzinfo else dt
+
+    class _Frozen(_dt.datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return naive.replace(tzinfo=timezone.utc).astimezone(tz) if tz else naive
+
+        @classmethod
+        def utcnow(cls):
+            return naive
+
+    for name in ("scanner.assets.service", "scanner.connectors.sync", "api.services.scheduler"):
+        mod = sys.modules.get(name) or (importlib.import_module(name) if name != "api.services.scheduler" else None)
+        if mod is not None and hasattr(mod, "datetime"):
+            monkeypatch.setattr(mod, "datetime", _Frozen)
+    return naive

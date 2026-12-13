@@ -1,0 +1,5 @@
+hostname,ip,mac,asset_type,os,os_version,criticality,exposure,owner,tags
+web-01.corp.local,10.0.1.10,00:11:22:33:44:55,SERVER,Debian,12,HIGH,INTERNET,team-web,prod;pci
+db-01.corp.local,10.0.1.20,,SERVER,Ubuntu,22.04,CRITICAL,INTERNAL,team-data,prod;db
+laptop-17,10.0.2.17,aa:bb:cc:dd:ee:ff,WORKSTATION,Windows,11,LOW,INTERNAL,j.doe,
+fw-edge-1,192.0.2.1,,NETWORK,FortiOS,7.4,HIGH,INTERNET,netops,edge

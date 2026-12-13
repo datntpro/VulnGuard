@@ -1,0 +1,122 @@
+[
+ {
+  "id": "OSV-2024-0001",
+  "aliases": [
+   "CVE-2024-0001"
+  ],
+  "summary": "fixture",
+  "affected": [
+   {
+    "package": {
+     "ecosystem": "PyPI",
+     "name": "django"
+    },
+    "ranges": [
+     {
+      "type": "ECOSYSTEM",
+      "events": [
+       {
+        "introduced": "3.2"
+       },
+       {
+        "fixed": "3.2.20"
+       },
+       {
+        "introduced": "4.0"
+       },
+       {
+        "fixed": "4.1.10"
+       }
+      ]
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "id": "OSV-2024-0002",
+  "aliases": [
+   "CVE-2024-0002"
+  ],
+  "summary": "fixture",
+  "affected": [
+   {
+    "package": {
+     "ecosystem": "npm",
+     "name": "lodash"
+    },
+    "ranges": [
+     {
+      "type": "SEMVER",
+      "events": [
+       {
+        "introduced": "0"
+       },
+       {
+        "last_affected": "4.17.20"
+       }
+      ]
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "id": "OSV-2024-0003",
+  "aliases": [
+   "CVE-2024-0003"
+  ],
+  "summary": "fixture",
+  "affected": [
+   {
+    "package": {
+     "ecosystem": "PyPI",
+     "name": "pillow"
+    },
+    "ranges": [
+     {
+      "type": "ECOSYSTEM",
+      "events": [
+       {
+        "introduced": "0"
+       }
+      ]
+     }
+    ],
+    "versions": [
+     "9.0.0",
+     "9.1.0"
+    ]
+   }
+  ]
+ },
+ {
+  "id": "OSV-2024-0004",
+  "aliases": [
+   "CVE-2024-0004"
+  ],
+  "summary": "fixture",
+  "affected": [
+   {
+    "package": {
+     "ecosystem": "npm",
+     "name": "git-only"
+    },
+    "ranges": [
+     {
+      "type": "GIT",
+      "repo": "https://example.invalid/r.git",
+      "events": [
+       {
+        "introduced": "0"
+       },
+       {
+        "fixed": "abc123"
+       }
+      ]
+     }
+    ]
+   }
+  ]
+ }
+]

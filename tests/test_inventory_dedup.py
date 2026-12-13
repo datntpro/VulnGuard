@@ -153,10 +153,28 @@ def test_upsert_stays_fast_with_many_assets():
                                          "ip": f"10.{i // 60000}.{(i // 250) % 250}.{i % 250}"}
                                         for i in range(20000)])
         db.commit()
-        t = time.perf_counter()
-        up(db, hostname="h19999")
-        up(db, hostname="brand-new", ip="9.9.9.9")
-        assert (time.perf_counter() - t) < 5.0   # generous: shared CI hosts; a full scan per upsert would be far slower
+        # Structural check instead of a tight wall-clock bound: upserts must not scan the assets table.
+        from sqlalchemy import event
+        eng = db.get_bind()
+        stmts = []
+
+        def _log(conn, cursor, statement, params, context, executemany):
+            stmts.append(statement)
+        event.listen(eng, "before_cursor_execute", _log)
+        try:
+            t = time.perf_counter()
+            up(db, hostname="h19999")
+            up(db, hostname="brand-new", ip="9.9.9.9")
+            elapsed = time.perf_counter() - t
+        finally:
+            event.remove(eng, "before_cursor_execute", _log)
+        assert len(stmts) < 40                       # a per-row scan in Python would issue/iterate far more
+        with eng.connect() as c:
+            for col, val in (("dedup_key", "host:h19999.corp.local"), ("hostname_short", "h19999")):
+                plan = " ".join(str(r[-1]) for r in c.execute(
+                    text(f"EXPLAIN QUERY PLAN SELECT id FROM assets WHERE {col} = :v"), {"v": val}))
+                assert "USING" in plan.upper() and "INDEX" in plan.upper(), plan
+        assert elapsed < 30.0                        # generous guard only; the checks above are the real assertion
 
 
 def test_backfill_fills_hostname_short_once(tmp_path):
