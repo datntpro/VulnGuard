@@ -24,6 +24,7 @@ from scanner.assets.service import (
 )
 from scanner.inventory import importers
 from scanner.inventory.batching import BATCH_SIZE, apply_in_batches
+from scanner.inventory.cyclonedx import SbomError, parse_cyclonedx
 from scanner.inventory.importers import ImportFileError, ParsedCsv, parse_csv
 
 logger = logging.getLogger(__name__)
@@ -206,10 +207,10 @@ def _record(db: Session, kind: str, filename: str, digest: str, actor: str, dry_
     db.commit()
 
 
-async def _read_upload(request: Request):
+async def _read_upload(request: Request, limit: Optional[int] = None):
     from starlette.datastructures import UploadFile
     from starlette.formparsers import MultiPartException
-    limit = settings.asset_import_max_bytes
+    limit = limit or settings.asset_import_max_bytes
     try:
         form = await request.form(max_files=1, max_fields=4)
     except MultiPartException as e:
@@ -235,13 +236,18 @@ async def _read_upload(request: Request):
 
 
 @router.post("/import")
-async def import_assets(request: Request, kind: Literal["assets", "software"] = "assets",
+async def import_assets(request: Request, kind: Literal["assets", "software", "cyclonedx"] = "assets",
                         dry_run: bool = True, override_locks: bool = False,
+                        asset_id: Optional[str] = Query(default=None, max_length=64),
                         db: Session = Depends(get_db), _admin=Depends(require_admin)):
     """Admin only. ``dry_run=true`` (default) validates and counts; ``dry_run=false`` writes.
 
     Fields a user set by hand (``user_set_fields``) are kept unless ``override_locks=true``; the dry run lists the
-    rows that would hit a lock or that are IP-only rows matching a named host (their user fields are never applied)."""
+    rows that would hit a lock or that are IP-only rows matching a named host (their user fields are never applied).
+
+    ``kind=cyclonedx`` (with ``asset_id``) attaches the components of a CycloneDX JSON SBOM to that asset as software."""
+    if kind == "cyclonedx":
+        return await _import_sbom(request, db, asset_id, dry_run)
     raw, filename = await _read_upload(request)
     actor = _actor(request)
     digest = hashlib.sha256(raw).hexdigest()
@@ -307,3 +313,63 @@ def _finish(db: Session, actor: str, base: Dict, outcome: str, parsed: ParsedCsv
 def _plan_in_thread(bind, parsed: ParsedCsv, override_locks: bool = False) -> Dict:
     with Session(bind=bind) as s:
         return _plan(s, parsed, override_locks)
+
+
+# ── CycloneDX SBOM ───────────────────────────────────────────────────────────
+def _apply_sbom(bind, asset_id: str, sbom) -> int:
+    with Session(bind=bind) as s:
+        a = s.get(Asset, asset_id)
+        if a is None:
+            raise LookupError("asset")
+        replace_software(s, a, sbom.components, sbom.source)
+        s.commit()
+        return len(sbom.components)
+
+
+async def _import_sbom(request: Request, db: Session, asset_id: Optional[str], dry_run: bool):
+    if not asset_id:
+        raise HTTPException(status_code=422, detail="Cần asset_id cho kind=cyclonedx")
+    if db.get(Asset, asset_id) is None:
+        raise HTTPException(status_code=404, detail="Asset không tồn tại")
+    raw, filename = await _read_upload(request, settings.sbom_max_bytes)
+    actor = _actor(request)
+    digest = hashlib.sha256(raw).hexdigest()
+    base = dict(kind="cyclonedx", filename=filename, sha256=digest, dry_run=int(dry_run), asset_id=asset_id)
+    try:
+        sbom = await run_in_threadpool(parse_cyclonedx, raw, settings.sbom_max_bytes)
+    except SbomError as e:
+        audit_event("assets", "asset.import", actor, "rejected", reason=str(e)[:100], **base)
+        raise HTTPException(status_code=e.status, detail=str(e))
+    result = {"kind": "cyclonedx", "dry_run": dry_run, "asset_id": asset_id, "source": sbom.source,
+              "spec_version": sbom.spec_version, "distro": sbom.distro, "components_seen": sbom.total_seen,
+              "components": len(sbom.components), "by_type": sbom.by_type, "by_ecosystem": sbom.by_ecosystem,
+              "without_purl": sbom.without_purl, "purl_invalid": sbom.purl_invalid,
+              "skipped_types": sbom.skipped_types, "rejected_total": sbom.rejected_total,
+              "rejected": sbom.rejected}
+    counts = {k: v for k, v in result.items() if isinstance(v, int) and not isinstance(v, bool)}
+    counts["asset_id"] = asset_id
+    outcome = "ok"
+    if not dry_run:
+        try:
+            result["applied"] = {"software": await run_in_threadpool(_apply_sbom, db.get_bind(), asset_id, sbom)}
+        except LookupError:
+            raise HTTPException(status_code=404, detail="Asset không tồn tại")
+        except Exception as e:
+            logger.exception("SBOM import failed")
+            outcome = "error"
+            _record_sbom(db, base, actor, counts)
+            audit_event("assets", "asset.import", actor, outcome, error=type(e).__name__, **base)
+            raise HTTPException(status_code=500, detail="Nhập SBOM bị lỗi")
+        counts["applied"] = result["applied"]
+    _record_sbom(db, base, actor, counts)
+    audit_event("assets", "asset.import", actor, outcome, components=len(sbom.components), rejected=sbom.rejected_total,
+                source=sbom.source, **base)
+    return result
+
+
+def _record_sbom(db: Session, base: Dict, actor: str, counts: Dict) -> None:
+    try:
+        _record(db, "cyclonedx", base["filename"], base["sha256"], actor, bool(base["dry_run"]), counts)
+    except Exception:
+        db.rollback()
+        logger.exception("could not record SBOM import")

@@ -85,12 +85,21 @@
 
   // ── CSV import (ADMIN) ──
   window.invOpenImport = function () {
-    const kind = select('ai-kind', ['assets', 'software']);
-    kind.options[0].textContent = 'Tài sản'; kind.options[1].textContent = 'Phần mềm';
+    const kind = select('ai-kind', ['assets', 'software', 'cyclonedx']);
+    kind.options[0].textContent = 'Tài sản'; kind.options[1].textContent = 'Phần mềm'; kind.options[2].textContent = 'SBOM CycloneDX (JSON)';
+    // SBOM goes to one asset: an open asset drawer pre-fills its id
+    const assetId = el('input', { id: 'ai-asset-id', maxlength: '64', placeholder: 'ID tài sản (mở từ ngăn chi tiết để tự điền)',
+      value: (typeof assetEditId !== 'undefined' && assetEditId) ? assetEditId : '' });
+    const assetRow = field('ID tài sản (chỉ cho SBOM)', assetId);
+    assetRow.style.display = 'none';
     const file = el('input', { type: 'file', id: 'ai-file', accept: '.csv,text/csv' });
     const out = el('div', { id: 'ai-result', class: 'text-sm' });
     const tpl = el('a', { href: '/static/assets/templates/assets-template.csv', text: 'Tải mẫu CSV', download: '' });
     kind.addEventListener('change', () => {
+      const sbom = kind.value === 'cyclonedx';
+      assetRow.style.display = sbom ? '' : 'none';
+      file.setAttribute('accept', sbom ? '.json,application/json' : '.csv,text/csv');
+      tpl.style.display = sbom ? 'none' : '';
       tpl.setAttribute('href', '/static/assets/templates/' + (kind.value === 'software' ? 'software' : 'assets') + '-template.csv');
     });
     let applyBtn;
@@ -101,15 +110,19 @@
     override.addEventListener('change', resetApply);
     const run = async (dry) => {
       out.textContent = '';
-      if (!file.files[0]) { out.textContent = 'Chọn file CSV (UTF-8, tối đa 5 MB, 10 000 dòng)'; return; }
+      const sbom = kind.value === 'cyclonedx';
+      if (!file.files[0]) { out.textContent = sbom ? 'Chọn file CycloneDX JSON (UTF-8, tối đa 20 MB)' : 'Chọn file CSV (UTF-8, tối đa 5 MB, 10 000 dòng)'; return; }
+      if (sbom && !assetId.value.trim()) { out.textContent = 'Nhập ID tài sản'; return; }
       const fd = new FormData(); fd.append('file', file.files[0]);
       try {
-        const r = await apiUpload('/api/assets/import?kind=' + kind.value + '&dry_run=' + dry + (override.checked ? '&override_locks=true' : ''), fd);
+        const r = await apiUpload('/api/assets/import?kind=' + kind.value + '&dry_run=' + dry + (override.checked ? '&override_locks=true' : '') +
+          (sbom ? '&asset_id=' + encodeURIComponent(assetId.value.trim()) : ''), fd);
         render(r, dry);
       } catch (e) { out.textContent = String(e.message || e); if (applyBtn) applyBtn.disabled = true; }
     };
     const render = (r, dry) => {
       out.textContent = '';
+      if (r.kind === 'cyclonedx') { renderSbom(r, dry); return; }
       const lines = [`Dòng: ${r.rows} · hợp lệ: ${r.valid_rows} · lỗi: ${r.errors_total}`];
       if (r.kind === 'assets') {
         lines.push(`Sẽ tạo: ${r.would_create} · sẽ cập nhật: ${r.would_update}`);
@@ -131,10 +144,26 @@
       if (dry && applyBtn) applyBtn.disabled = r.valid_rows === 0;
       if (!dry) { toast('Đã nhập xong', 'success'); loadAssets(); if (applyBtn) applyBtn.disabled = true; }
     };
+    const renderSbom = (r, dry) => {
+      const lines = [`Component: ${r.components}/${r.components_seen} · không có purl: ${r.without_purl} · purl lỗi: ${r.purl_invalid} · bị loại: ${r.rejected_total}`,
+        'Hệ sinh thái: ' + (Object.entries(r.by_ecosystem || {}).map(([k, v]) => k + '=' + v).join(', ') || '—'),
+        'Loại: ' + (Object.entries(r.by_type || {}).map(([k, v]) => k + '=' + v).join(', ') || '—') + (r.distro ? ' · distro: ' + r.distro : ''),
+        'Nguồn: ' + r.source];
+      if (r.applied) lines.push('Đã ghi: ' + r.applied.software + ' phần mềm');
+      lines.forEach(t => out.appendChild(el('div', { text: t })));
+      if ((r.rejected || []).length) {
+        const body = el('tbody');
+        r.rejected.forEach(e => body.appendChild(el('tr', {}, el('td', { text: String(e.index) }), el('td', { text: e.name }), el('td', { text: e.reason }))));
+        out.appendChild(el('div', { class: 'table-wrap', style: 'max-height:200px;overflow:auto;margin-top:8px;' },
+          el('table', {}, el('thead', {}, el('tr', {}, el('th', { text: '#' }), el('th', { text: 'Tên' }), el('th', { text: 'Lý do' }))), body)));
+      }
+      if (dry && applyBtn) applyBtn.disabled = r.components === 0;
+      if (!dry) { toast('Đã nhập SBOM', 'success'); loadAssets(); if (applyBtn) applyBtn.disabled = true; }
+    };
     applyBtn = el('button', { class: 'btn btn-primary', text: 'Xác nhận nhập', disabled: '', onclick: () => run(false) });
-    dialog('asset-import-modal', 'Nhập CSV', [
+    dialog('asset-import-modal', 'Nhập dữ liệu', [
       el('div', { class: 'field-hint', text: 'Chỉ ADMIN. Giá trị được lưu nguyên dạng văn bản; công thức không bao giờ được thực thi và được vô hiệu hoá khi xuất CSV. Độ quan trọng/phơi bày/chủ sở hữu/tag trong file được coi là do người dùng đặt (connector không ghi đè).' }),
-      field('Loại dữ liệu', kind), field('File CSV', file),
+      field('Loại dữ liệu', kind), assetRow, field('File', file),
       el('label', { style: 'display:flex;gap:8px;align-items:center;cursor:pointer;' }, override, el('span', { text: 'Ghi đè các trường do người dùng đặt (override_locks)' })), el('div', {}, tpl), out,
     ], [
       el('button', { class: 'btn btn-ghost', text: 'Đóng', onclick: () => document.getElementById('asset-import-modal').remove() }),
