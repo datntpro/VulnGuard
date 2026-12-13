@@ -68,6 +68,7 @@ class Asset(Base):
     exposure = Column(Enum(Exposure), default=Exposure.UNKNOWN)
     owner = Column(String(200), nullable=True)
     tags = Column(JSON, default=list)
+    user_set_fields = Column(JSON, default=list)         # fields edited by a user; connectors do not overwrite them
 
     # Ngữ cảnh từ NAC
     vlan = Column(String(50), nullable=True)

@@ -58,6 +58,7 @@ Quy tắc gộp (theo thứ tự): **MAC** (chuẩn hoá `aa:bb:cc:dd:ee:ff`) �
 - Hostname thực chất là địa chỉ IP được coi là IP; hostname dài quá 253 ký tự bị coi là không hợp lệ (không bao giờ gộp theo IP vào máy đã có tên); `localhost`, MAC toàn số 0 và MAC broadcast không bao giờ là khoá định danh.
 - Asset đã bị gộp sai hoặc tách đôi (FQDN + tên ngắn) bởi bản cũ **không** tự sửa; log khởi động ghi hai số để xử lý thủ công (xoá + sync lại): số nhóm có asset tên ngắn đứng cạnh asset FQDN, và số asset bị đổi tên bởi lỗi gộp IP cũ.
 - Khớp theo hostname bỏ qua MAC khác: máy cài lại/thay NIC cùng tên vẫn là một asset và MAC được cập nhật.
+- **Trường do người dùng sửa**: khi sửa `criticality`, `exposure`, `owner` hoặc `tags` (PATCH `/api/assets/{id}`), trường đó được khoá (`user_set_fields`) và connector không ghi đè nữa; các trường khác (hostname, vlan, os...) vẫn cập nhật. Gửi `release_fields: ["owner", ...]` (hoặc bấm "Dùng giá trị từ connector" trong drawer) để trả trường lại cho connector; giá trị hiện tại giữ nguyên đến lần đồng bộ sau. `owner: null` xoá giá trị nhưng không khoá trường (giá trị `null` không bao giờ khoá). Asset có sẵn trước khi nâng cấp không có trường nào bị khoá (không phân biệt được sửa tay với dữ liệu connector).
 - Hạn chế: connector (do ADMIN cấu hình, được tin cậy) báo hostname giả vẫn gộp vào host đó.
 
 | Method | Path | Mô tả |

@@ -11,7 +11,7 @@ import re
 from datetime import datetime
 from typing import Dict, List, Optional
 
-from sqlalchemy import func
+from sqlalchemy import func, inspect as sa_inspect
 from sqlalchemy.orm import Session
 
 from api.asset_models import (
@@ -199,20 +199,25 @@ def upsert_asset(db: Session, norm: Dict, source: str) -> Asset:
     if asset.hostname and display and "." in asset.hostname and "." not in display \
             and short_name(_lc(asset)) == display.lower():
         norm["hostname"] = None
+    # Fields a user set by hand (PATCH) are never overwritten by a connector. Re-read the flag so a PATCH
+    # committed after this asset was loaded is still honoured.
+    if sa_inspect(asset).persistent:
+        db.refresh(asset, ["user_set_fields"])
+    locked = set(asset.user_set_fields or [])
     # Merge — chỉ ghi đè khi có giá trị mới (không xoá dữ liệu cũ bằng None)
     for f in ("hostname", "ip", "mac", "os", "os_version", "vlan", "switch_port", "nac_status",
               "edr_health", "owner"):
-        if norm.get(f):
+        if norm.get(f) and f not in locked:
             setattr(asset, f, norm[f])
     if norm.get("asset_type"):
         asset.asset_type = _enum_val(AssetType, norm["asset_type"], AssetType.UNKNOWN)
-    if norm.get("criticality"):
+    if norm.get("criticality") and "criticality" not in locked:
         asset.criticality = _enum_val(Criticality, norm["criticality"], asset.criticality or Criticality.MEDIUM)
-    if norm.get("exposure"):
+    if norm.get("exposure") and "exposure" not in locked:
         asset.exposure = _enum_val(Exposure, norm["exposure"], asset.exposure or Exposure.UNKNOWN)
     if "edr_agent_present" in norm and norm["edr_agent_present"] is not None:
         asset.edr_agent_present = bool(norm["edr_agent_present"])
-    if norm.get("tags"):
+    if norm.get("tags") and "tags" not in locked:
         asset.tags = sorted(set((asset.tags or []) + list(norm["tags"])))
     asset.hostname_short = short_name(norm_host(asset.hostname)) if asset.hostname else None
     asset.sources = sorted(set((asset.sources or []) + [source]))

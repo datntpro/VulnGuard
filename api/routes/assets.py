@@ -1,7 +1,7 @@
 """
 Asset inventory + risk scoring API.
 """
-from typing import List, Optional
+from typing import List, Literal, Optional
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
@@ -20,6 +20,8 @@ class AssetPatch(BaseModel):
     exposure: Optional[Exposure] = None
     owner: Optional[str] = None
     tags: Optional[List[str]] = None
+    # hand the field back to the connectors (the value stays until the next sync)
+    release_fields: Optional[List[Literal["criticality", "exposure", "owner", "tags"]]] = None
 
 
 def _asset_out(a: Asset, detail: bool = False) -> dict:
@@ -34,6 +36,7 @@ def _asset_out(a: Asset, detail: bool = False) -> dict:
         "active_alert_count": a.active_alert_count, "sources": a.sources or [],
         "risk_score": a.risk_score, "risk_band": band(a.risk_score or 0),
         "last_seen": a.last_seen, "first_seen": a.first_seen,
+        "user_set_fields": list(a.user_set_fields or []),
     }
     if detail:
         d["risk_factors"] = a.risk_factors or {}
@@ -100,6 +103,12 @@ def patch_asset(asset_id: str, payload: AssetPatch, db: Session = Depends(get_db
         a.owner = data["owner"]
     if "tags" in data and data["tags"] is not None:
         a.tags = sorted(set(data["tags"]))
+    # every field set to a value is locked against connector overwrites; a null changes nothing for
+    # criticality/exposure/tags and clears owner, and in no case locks the field
+    locked = set(a.user_set_fields or []) | {f for f in ("criticality", "exposure", "owner", "tags")
+                                             if data.get(f) is not None}
+    locked -= set(data.get("release_fields") or [])
+    a.user_set_fields = sorted(locked)
     recompute_asset_risk(db, a)   # criticality/exposure đổi → risk đổi
     db.commit()
     return _asset_out(a, detail=True)

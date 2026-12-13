@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+### Inventory — user-edited asset fields are kept (m0017)
+- Once a user edits an asset's criticality, exposure, owner or tags, connector syncs no longer overwrite that field (new column `assets.user_set_fields`, migration `m0017`). `PATCH /api/assets/{id}` accepts `release_fields` to hand a field back to the connectors, and the asset drawer marks locked fields ("đặt thủ công") with a link to release them; the drawer now sends only the fields that changed. Existing assets start with nothing locked.
+
 ### Inventory — safer asset de-duplication (m0016)
 - An IP address no longer merges two assets that have different hostnames (shared DHCP addresses stay two assets, and a sync no longer renames a host to the other one's name). `web-01` and `web-01.corp.local` now match each other (never replacing the qualified name; two different FQDNs never match), MAC addresses are normalised (`AA-BB-…`, `aabb.ccdd.eeff`), blank hostnames and hostnames that are IP addresses are handled, hostnames over 253 characters are unusable (they never merge an observation into a named host by IP); `localhost` and the all-zero/broadcast MAC are placeholders and never an identity key. New column `assets.hostname_short` (migration `m0016`, backfilled once at start-up). The one-time start-up pass also canonicalises stored MACs and moves an IP-valued hostname into `ip`. Existing duplicates are not merged automatically; the start-up log reports how many short-name/FQDN groups are split and how many assets were renamed by the old IP-merge bug, for manual review.
 
