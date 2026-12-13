@@ -79,6 +79,42 @@ async def _kb_tick():
         logger.debug("[scheduler] KB: %s", res.get("reason"))
 
 
+async def _connector_tick():
+    """Start the syncs that are due (interval set, enabled). Each is claimed in the DB before it is queued, so a
+    restart, a manual click or a second tick cannot start the same connector twice; syncs then run one at a time."""
+    from api.database import SessionLocal
+    from api.routes.connectors import _sync_bg, claim_due_connectors
+
+    def _claim():
+        db = SessionLocal()
+        try:
+            return claim_due_connectors(db, datetime.utcnow())
+        finally:
+            db.close()
+
+    def _sweep():
+        db = SessionLocal()
+        try:
+            return sweep_expired_claims(db)
+        finally:
+            db.close()
+    from scanner.connectors.sync import sweep_expired_claims
+    if await asyncio.to_thread(_sweep):
+        logger.warning("[scheduler] connector sync(s) with an expired lease marked as error")
+    for cid, token in await asyncio.to_thread(_claim):
+        logger.info("[scheduler] đồng bộ connector %s", cid)
+        _spawn(_sync_bg(cid, False, token))
+
+
+_bg_tasks: set = set()
+
+
+def _spawn(coro):
+    t = asyncio.create_task(coro)          # keep a reference: the loop only holds tasks weakly
+    _bg_tasks.add(t)
+    t.add_done_callback(_bg_tasks.discard)
+
+
 _last_ai_purge = None
 
 
@@ -113,6 +149,10 @@ async def _loop():
             await _tick()
         except Exception as e:
             logger.warning(f"[scheduler] tick lỗi: {e}")
+        try:
+            await _connector_tick()
+        except Exception as e:
+            logger.warning(f"[scheduler] connector tick lỗi: {e}")
         try:
             await _kb_tick()
         except Exception as e:

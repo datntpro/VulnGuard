@@ -154,16 +154,19 @@ def _cleanup_stale_connector_syncs():
     from api.connector_models import ConnectorConfig
     from api.database import SessionLocal
 
+    from scanner.connectors.sync import sweep_expired_claims
+
     db = SessionLocal()
     try:
-        stale = db.query(ConnectorConfig).filter(ConnectorConfig.last_sync_status == "running").all()
-        for c in stale:
-            c.last_sync_status = "error"
-            c.last_sync_message = "Sync interrupted by restart"
-            c.last_sync_at = datetime.utcnow()
-        if stale:
-            logging.getLogger(__name__).warning("[Startup] reset %d connector sync(s) stuck at running", len(stale))
-            db.commit()
+        # Only claims whose lease expired: a live run of another process on the same DB keeps renewing its lease.
+        n = sweep_expired_claims(db)
+        if n:
+            logging.getLogger(__name__).warning("[Startup] reset %d connector sync(s) stuck at running", n)
+        live = db.query(ConnectorConfig).filter(ConnectorConfig.last_sync_status == "running").count()
+        if live:
+            logging.getLogger(__name__).warning(
+                "[Startup] %d connector sync(s) still hold a fresh lease (another process, or this one restarted "
+                "within the lease); they are reclaimed when the lease expires", live)
     except Exception as e:
         logging.getLogger(__name__).error(f"[Startup] connector sync cleanup failed: {e}")
         db.rollback()
@@ -306,6 +309,12 @@ async def _init_setup_token():
     except Exception as e:
         import logging
         logging.getLogger(__name__).warning(f"[setup-token] không khởi tạo được: {e}")
+
+
+@app.on_event("shutdown")
+async def _cancel_connector_syncs():
+    from api.routes.connectors import cancel_all_syncs
+    await cancel_all_syncs()
 
 
 @app.on_event("startup")

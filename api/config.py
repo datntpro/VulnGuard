@@ -103,6 +103,13 @@ class Settings(BaseSettings):
     kb_auto_update: bool = True            # kiểm tra + tải bản mới hàng ngày
     kb_update_interval_hours: int = 24     # chu kỳ kiểm tra
 
+    # ── Connector sync ──
+    # A running sync renews its lease every sync_heartbeat_seconds; a claim whose lease is older than
+    # sync_lease_minutes belongs to a dead process and can be taken over (also by the start-up reset).
+    sync_lease_minutes: int = 10
+    sync_heartbeat_seconds: int = 60
+    sync_timeout_minutes: float = 120      # hard limit of one sync run (a hung vendor must not hold the queue)
+
     # ── Plugin (docs/PLUGINS.md) ──
     # VG_PLUGINS_DIR: thư mục chứa plugin đã ký. Rỗng → không nạp plugin nào.
     plugins_dir: str = Field(default="", validation_alias="VG_PLUGINS_DIR")

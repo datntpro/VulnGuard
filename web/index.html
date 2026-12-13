@@ -1881,6 +1881,12 @@
       </div>
       <div class="form-group"><label>Base URL</label><input id="conn-baseurl" placeholder="https://api.vendor.example.com"></div>
       <div id="conn-dynamic-fields"></div>
+      <div class="form-group" style="margin-top:12px;"><label>Tự động đồng bộ</label>
+        <select id="conn-interval">
+          <option value="0">Thủ công</option><option value="60">Mỗi giờ</option><option value="240">Mỗi 4 giờ</option>
+          <option value="720">Mỗi 12 giờ</option><option value="1440">Mỗi ngày</option><option value="10080">Mỗi tuần</option>
+        </select>
+        <div class="field-hint" id="conn-interval-hint"></div></div>
       <div class="form-group" style="margin-top:12px;"><label style="display:flex;align-items:center;gap:10px;cursor:pointer;">
         <span class="toggle"><input type="checkbox" id="conn-enabled" checked><span class="toggle-slider"></span></span>
         <span>Bật kết nối (cho phép đồng bộ)</span></label></div>
@@ -6886,6 +6892,7 @@ function renderConnectors(rows) {
         <span>🚨 Cảnh báo: <strong style="color:var(--text);">${st.alerts ?? 0}</strong></span>
         <span>🧩 Phần mềm: <strong style="color:var(--text);">${st.software ?? 0}</strong></span>
         ${c.last_sync_at ? `<span>· Đồng bộ lần cuối: ${fmtDate(c.last_sync_at)}</span>` : ''}
+        ${c.sync_interval_minutes && c.enabled && c.next_sync_at ? `<span>· Lần tới: ${fmtDate(c.next_sync_at)}${c.consecutive_failures ? ' (sau ' + c.consecutive_failures + ' lần lỗi)' : ''}</span>` : ''}
       </div>
       <div class="flex" style="margin-top:12px;flex-wrap:wrap;">
         <button class="btn btn-ghost btn-sm" onclick="testConnector('${jsStr(c.id)}')">🔍 Kiểm tra</button>
@@ -6994,6 +7001,10 @@ function renderConnectorFields() {
   }
   html += `<div class="field-hint" style="margin-top:8px;">Secret được mã hoá, không hiển thị lại; đường dẫn endpoint có thể chỉnh theo phiên bản thiết bị.${def.supports_isolate ? ' · Thiết bị này hỗ trợ cô lập host.' : ''}</div>`;
   document.getElementById('conn-dynamic-fields').innerHTML = html;
+  document.getElementById('conn-interval').value = String(c && c.sync_interval_minutes ? c.sync_interval_minutes : 0);
+  api('/api/connectors/scheduler').then(r => {
+    document.getElementById('conn-interval-hint').textContent = r.enabled ? '' : 'Bộ lập lịch đang tắt (VULNGUARD_SCHEDULER) — lịch được lưu nhưng chưa chạy.';
+  }).catch(() => {});
 }
 
 async function saveConnector() {
@@ -7024,17 +7035,19 @@ async function saveConnector() {
 
   const base_url = document.getElementById('conn-baseurl').value.trim() || null;
   const enabled = document.getElementById('conn-enabled').checked;
+  const interval = parseInt(document.getElementById('conn-interval').value, 10) || 0;
   const btn = document.getElementById('conn-save-btn');
   btn.disabled = true;
   try {
     if (connEditId) {
-      const body = { name, base_url, enabled, config };
+      const body = { name, base_url, enabled, config, sync_interval_minutes: interval };
       if (Object.keys(secrets).length) body.secrets = secrets;
       if (clear_secrets.length) body.clear_secrets = clear_secrets;
       await api('/api/connectors/' + connEditId, { method: 'PATCH', body });
       toast('Đã cập nhật kết nối', 'success');
     } else {
-      await api('/api/connectors', { method: 'POST', body: { name, kind, base_url, enabled, config, secrets } });
+      const created = await api('/api/connectors', { method: 'POST', body: { name, kind, base_url, enabled, config, secrets } });
+      if (interval) await api('/api/connectors/' + created.id, { method: 'PATCH', body: { sync_interval_minutes: interval } });
       toast('Đã tạo kết nối', 'success');
     }
     closeConnectorModal();
