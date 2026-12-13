@@ -20,6 +20,7 @@ from sqlalchemy.orm import Session
 
 from api.config import settings
 from api.database import SessionLocal, get_db
+from api.services.csv_safe import cell
 from api.domain_models import CrawlEndpoint, CrawlStatus, Domain, DomainCrawl
 from api.webscan_models import WebFinding, WebFindingStatus, WebScan, WebScanStatus
 
@@ -286,8 +287,8 @@ def export_webscan(scan_id: str, format: str = Query(default="json", pattern="^(
         buf = _io.StringIO(); w = _csv.writer(buf)
         w.writerow(["severity", "name", "host", "matched_at", "template_id", "cve", "cwe", "status", "remediation"])
         for f in findings:
-            w.writerow([f["severity"], f["name"], f["host"], f["matched_at"], f["template_id"],
-                        f["cve"] or "", f["cwe"] or "", f["status"], (f["remediation"] or "")[:300]])
+            w.writerow([cell(c) for c in (f["severity"], f["name"], f["host"], f["matched_at"], f["template_id"],
+                                          f["cve"] or "", f["cwe"] or "", f["status"], (f["remediation"] or "")[:300])])
         return StreamingResponse(iter([buf.getvalue().encode()]), media_type="text/csv; charset=utf-8",
             headers={"Content-Disposition": f'attachment; filename="{base}.csv"'})
 
