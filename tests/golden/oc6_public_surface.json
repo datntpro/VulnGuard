@@ -41,6 +41,7 @@
   "PATCH /api/webscans/findings/{finding_id}/status",
   "DELETE /api/webscans/{scan_id}",
   "GET /api/pentest/oob/status",
+  "POST /api/pentest/oob/status/refresh",
   "POST /api/pentest/engagements",
   "GET /api/pentest/engagements",
   "GET /api/pentest/engagements/{eng_id}",
@@ -278,6 +279,7 @@
    "/api/webscans/{scan_id}/export": "a56d9f9592c0ff99",
    "/api/webscans/findings/{finding_id}/status": "f3ccd19625d9aece",
    "/api/pentest/oob/status": "2e1504cdee6c4bd4",
+   "/api/pentest/oob/status/refresh": "41d794a07d1437a8",
    "/api/pentest/engagements": "5d6e53bad4591cac",
    "/api/pentest/engagements/{eng_id}": "6da169fe2ab1d795",
    "/api/pentest/engagements/{eng_id}/runs": "51951e3be5d2698a",
@@ -552,6 +554,6 @@
    "Workflow": "f9d6c7cee120d963"
   },
   "rest": "ace9f937674a12fa",
-  "whole": "c45b0e5850769036"
+  "whole": "655550abe2063ed9"
  }
 }

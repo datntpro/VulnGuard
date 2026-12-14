@@ -201,3 +201,19 @@ def test_parity_with_scanner_collector(col):
     assert col.TOKEN.pattern == oob._TOKEN.pattern
     for t in (_tok(1), oob.new_token()):
         assert col.write_tag(t) == oob.write_tag(WRITE, t)
+
+
+def test_main_entry_warns_before_serving(monkeypatch, caplog):
+    """`python collector.py` must call `_warn_if_unkeyed` before it starts serving (the warning is the only signal)."""
+    import logging
+    import runpy
+    monkeypatch.setenv("VG_OOB_ADMIN_KEY", ADMIN)
+    monkeypatch.setenv("VG_OOB_WRITE_KEY", "")
+    monkeypatch.delenv("VG_OOB_ALLOW_UNKEYED", raising=False)
+    import http.server
+    served = []
+    monkeypatch.setattr(http.server.ThreadingHTTPServer, "__init__", lambda self, *a, **k: None)
+    monkeypatch.setattr(http.server.ThreadingHTTPServer, "serve_forever", lambda self: served.append(1))
+    with caplog.at_level(logging.WARNING):
+        runpy.run_path(str(SCRIPT), run_name="__main__")
+    assert served == [1] and "callbacks are refused" in caplog.text

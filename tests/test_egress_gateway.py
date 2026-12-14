@@ -508,9 +508,12 @@ def test_gateway_mask_matches_api_scrub():
     from vg_egw import mask
     assert (mask._TAG_RE.pattern, mask._TAG_RE.flags) == (oob._TAG_RE.pattern, oob._TAG_RE.flags)
     assert mask.TAG_PLACEHOLDER == oob.TAG_PLACEHOLDER
+    assert (mask._CUT_TAG_RE.pattern, mask._CUT_TAG_RE.flags) == (oob._CUT_TAG_RE.pattern, oob._CUT_TAG_RE.flags)
+    assert (mask._ANY_TAG_RE.pattern, mask._ANY_TAG_RE.flags) == (oob._ANY_TAG_RE.pattern, oob._ANY_TAG_RE.flags)
     assert (mask._PCT_RE.pattern, mask._DECODE_ROUNDS) == (oob._PCT_RE.pattern, oob._DECODE_ROUNDS)
     tag, cb = _oob_callback()
-    for text in (cb, cb.upper(), quote(quote(cb, safe=""), safe=""), f"a {tag}{tag} b", "không có tag vgw1- ở đây",
+    cuts = [f"x/{tag[:k]}" for k in (6, 7, 20, 37)] + [f"x/{_pct(tag[:12])}", f"x/{tag[:9]}%2"]
+    for text in (cb, cb.upper(), quote(quote(cb, safe=""), safe=""), f"a {tag}{tag} b", *cuts, "không có tag vgw1- ở đây",
                  *(f"é u={v}&x=%20 {tag} {v}{v} 100%" for v in _encodings(tag))):
         assert mask.scrub(text) == oob.scrub(text)
 

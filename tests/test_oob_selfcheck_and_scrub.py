@@ -590,3 +590,17 @@ def test_count_in_file_across_chunk_boundary(tmp_path, monkeypatch):
     f = tmp_path / "f"
     f.write_text("x" * 50 + key + "y" * 100 + key)
     assert scrub_script.count_in_file(f, scrub_script.Scrubber(key)) == 2
+
+
+@pytest.mark.parametrize("keep", [1, 6, 20, 31])
+def test_scrub_masks_a_cut_write_tag(keep):
+    tag = oob.write_tag("k" * 8, oob.new_token())
+    cut = tag[:keep + len("vgw1-")]
+    assert oob.scrub(f"http://oob.lab/{cut}") == "http://oob.lab/<write_tag>"
+    assert oob.scrub({"location": f"x?t={cut}&y=1"}) == {"location": "x?t=<write_tag>&y=1"}
+    assert oob.scrub(f"http://oob.lab/{quote(cut, safe='')}") == "http://oob.lab/<write_tag>"
+    assert oob.scrub(f"http://oob.lab/{cut[:7]}{quote(cut[7:], safe='')}") == "http://oob.lab/<write_tag>"
+
+
+def test_scrub_leaves_text_without_a_tag_prefix_alone():
+    assert oob.scrub("vgw2-abc and vgw1 and vgw1-zz") == "vgw2-abc and vgw1 and vgw1-zz"

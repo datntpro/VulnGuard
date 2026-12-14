@@ -4,6 +4,7 @@ Fail (exit 1) nếu thiếu cấu hình khoá, nếu callback thiếu/sai tag v�
 import asyncio
 import os
 import sys
+import urllib.error
 import urllib.request
 
 from scanner.pentest import oob
@@ -11,10 +12,17 @@ from scanner.pentest import oob
 BASE = "http://172.31.250.30:8081"   # IP cố định của oob-collector trong docker-compose.lab.yml
 
 
-def _get(url: str) -> None:
+def _get(url: str) -> int:
+    """Trả mã HTTP. 403 (collector không có write key từ chối mọi callback) không phải ngoại lệ; lỗi khác vẫn raise."""
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-    with opener.open(url, timeout=5) as r:  # nosec B310 - fixed lab-internal http URL
-        r.read()
+    try:
+        with opener.open(url, timeout=5) as r:  # nosec B310 - fixed lab-internal http URL
+            r.read()
+            return r.status
+    except urllib.error.HTTPError as e:
+        if e.code != 403:
+            raise
+        return 403
 
 
 async def check(base: str, admin_key: str, write_key: str) -> list:
@@ -31,12 +39,12 @@ async def check(base: str, admin_key: str, write_key: str) -> list:
     }
     for name, url_of in cases.items():
         token = oob.new_token()
-        _get(url_of(token))
+        _get(url_of(token))      # 403 = bị từ chối = không ghi: đúng ý
         if await col.hits(token):
             errors.append(f"hit recorded for rejected case: {name}")
     token = oob.new_token()
-    _get(col.callback_url(token))
-    if len(await col.hits(token)) != 1:
+    refused = _get(col.callback_url(token)) == 403
+    if refused or len(await col.hits(token)) != 1:
         errors.append("valid callback was not recorded (collector and API keys differ?)")
     code, _ = await col.self_check()
     if code != "ok":

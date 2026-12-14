@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+### OOB collector follow-ups (#214)
+- New `POST /api/pentest/oob/status/refresh` (ADMIN): re-runs the collector self-check on demand (bypassing the short self-check cache; `not_configured` when no collector is set; audited as `pentest.oob_recheck`) and returns only the code and time, like `GET /api/pentest/oob/status`. One run at a time; a second request within 30 s answers 429 with `Retry-After`. The Pentest page shows the status with a "Kiểm tra lại" button (ADMIN only).
+- `oob.scrub` now also masks a truncated write tag (plain or percent-encoded), the same rule as the egress gateway; the parity test covers it.
+- `eval/harness/oob_check.py`: a 403 on a rejected case counts as "not recorded"; a collector that refuses the valid callback is reported as a failure instead of raising. Any other HTTP error still fails the run.
+- Tests: the lab collector's `__main__` entry warns about a missing write key before serving; refresh RBAC and cooldown.
+
 ### Inventory P1 follow-ups: KB, matcher, intel, NVD (#287)
 - `POST /api/assets/recompute` is now a single-flight background job and answers **202** (was 200 with a count); poll `GET /api/assets/recompute` (also fixed: `GET /api/assets/rematch` was shadowed by `/{asset_id}`). The web button polls it. A failed job is audited.
 - ADMIN `?merge=true` keeps hand-set fields unless `override_locks=true` is also passed. KB: the snapshot download is streamed to a temp file; CVEs beyond the 20 per record are counted (`cves_dropped`); `kev` is lowered only when the KB has KEV rows. Matcher: for source-keyed distro packages with no KB row under the source name, the binary name is tried only when the PURL gives a source version equal to the binary's; such hits are `probable` / `binary_name` and never scored. The NVD key test waits at most 5 s on retries.
