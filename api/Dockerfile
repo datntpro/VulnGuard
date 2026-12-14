@@ -199,7 +199,8 @@ COPY api/docker-entrypoint.sh /usr/local/bin/docker-entrypoint.sh
 RUN chmod 0755 /usr/local/bin/docker-entrypoint.sh
 
 RUN mkdir -p /app/storage/db /app/storage/reports /app/storage/.trivy-cache \
-    && chown -R appuser:appuser /app /home/appuser
+    && chown -R appuser:appuser /app \
+    && chown appuser:appuser /home/appuser
 
 USER appuser
 

@@ -273,8 +273,21 @@ def test_ci_audit_steps_cannot_pass_silently():
     steps = [(n, b) for n, b in _ci_steps() if "pip-audit" in b or "audit_scanner_locks" in b]
     assert len(steps) >= 3, [n for n, _ in steps]
     for name, body in steps:
-        assert "|| true" not in body and "continue-on-error" not in body, name
+        assert not _SILENT.search(body), name
         assert "set +e" not in body, name
+    # a job-level continue-on-error would make every step of the job advisory
+    header = "\n".join(ln for ln in _read(".github/workflows/ci.yml").split("\n      - name: ", 1)[0].splitlines()
+                       if not ln.strip().startswith("#"))
+    assert "continue-on-error" not in header
+
+
+_SILENT = re.compile(r"\|\|\s*(true|:|exit\s+0)\b|\|\|\s*:(\s|$)|continue-on-error")
+
+
+@pytest.mark.parametrize("bad", ["pip-audit x || true", "pip-audit x || :", "pip-audit x || exit 0",
+                                 "continue-on-error: true"])
+def test_silent_pass_pattern_catches_the_known_forms(bad):
+    assert _SILENT.search(bad)
 
 
 def test_ci_comment_stripper_ignores_comments(monkeypatch):
@@ -914,33 +927,39 @@ def test_image_smoke_uses_selftest_offline_as_appuser():
 def test_selftest_only_semgrep_usage_and_failure_modes(tmp_path, monkeypatch):
     st = _load("scanner/scanners/selftest.py", "selftest_a")
     assert st.main(["x", "--only", "semgrep"]) == 2
+    assert st.main(["x", "--only", "sempgrep", str(tmp_path)]) == 2
+    assert st.main(["x", "--only"]) == 2
     assert st.main(["x", "--only", "semgrep", str(tmp_path / "missing")]) == 2
 
-    class Fake:
-        warnings: list = []
-        result: list = []
-        boom = False
-
-        def __init__(self, path):
-            pass
-
-        async def _run_semgrep(self, config_args, timeout=90):
-            return []
-
-        async def scan(self):
-            if Fake.boom:
-                raise RuntimeError("semgrep exploded")
-            return Fake.result
+    import json
 
     import scanner.scanners.sast as sast
-    monkeypatch.setattr(sast, "SemgrepScanner", Fake)
-    assert st.main(["x", "--only", "semgrep", str(tmp_path)]) == 1          # 0 findings
-    Fake.result = [{"rule_id": "r"}]
+
+    class Out:
+        rc, payload = 0, {"results": [{"check_id": "r", "path": "a.py", "start": {"line": 1},
+                                       "end": {"line": 1}, "extra": {"message": "m", "severity": "ERROR",
+                                                                   "lines": "x", "metadata": {}}}],
+                          "errors": []}
+
+    async def fake_run(cmd, *a, **k):
+        return Out.rc, json.dumps(Out.payload), ""
+
+    monkeypatch.setattr(sast, "run_command", fake_run)
+    monkeypatch.setattr(sast, "_has_internet", lambda: False)
     assert st.main(["x", "--only", "semgrep", str(tmp_path)]) == 0
-    Fake.warnings = ["partial"]
-    assert st.main(["x", "--only", "semgrep", str(tmp_path)]) == 1          # warning
-    Fake.warnings, Fake.boom = [], True
-    assert st.main(["x", "--only", "semgrep", str(tmp_path)]) == 1          # error
+    assert sast.run_command is fake_run                                       # restored by the smoke
+    Out.payload = dict(Out.payload, errors=[{"message": "x"}])
+    assert st.main(["x", "--only", "semgrep", str(tmp_path)]) == 1          # exit 0 + errors
+    Out.rc = 2
+    assert st.main(["x", "--only", "semgrep", str(tmp_path)]) == 1          # exit >= 2 with results
+    Out.rc, Out.payload = 0, {"results": [], "errors": []}
+    assert st.main(["x", "--only", "semgrep", str(tmp_path)]) == 1          # 0 findings
+
+    async def boom(cmd, *a, **k):
+        raise RuntimeError("semgrep exploded")
+
+    monkeypatch.setattr(sast, "run_command", boom)
+    assert st.main(["x", "--only", "semgrep", str(tmp_path)]) == 1          # exception
 
 
 @pytest.mark.skipif(shutil.which("semgrep") is None, reason="semgrep not installed")
