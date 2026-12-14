@@ -15,7 +15,9 @@ import tomllib
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-LOCKS = ["semgrep", "bandit", "checkov", "pip-audit"]
+LOCKS = ["semgrep", "bandit", "checkov", "pip-audit", "sqlmap"]
+# sqlmap is bumped by hand (not relocked by the scheduled job), so its lock lives under scripts/.
+LOCK_FILES = {"sqlmap": ROOT / "scripts" / "tool-requirements-sqlmap.txt"}
 REQUIRED = ["id", "lock", "package", "version", "reason", "evidence", "added", "expires", "tracking"]
 MAX_DAYS = 120
 
@@ -104,7 +106,7 @@ def main(argv=None, audit=run_pip_audit, today=None):
     warnings = []
     for lock in LOCKS:
         mine = [e for e in valid if e["lock"] == lock]
-        report = audit(a.pip_audit, locks_dir / f"{lock}.txt", [])
+        report = audit(a.pip_audit, LOCK_FILES.get(lock) or locks_dir / f"{lock}.txt", [])
         e, w, applied = evaluate(lock, mine, report)
         errors += e
         warnings += w

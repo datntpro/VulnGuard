@@ -1,4 +1,5 @@
-"""Scanner smoke trong image: ``python -m scanner.scanners.selftest <fixtures-root> [--xfail a,b]``.
+"""Scanner smoke trong image: ``python -m scanner.scanners.selftest <fixtures-root> [--xfail a,b]``
+(or ``--only semgrep <dir>`` for the image build: production semgrep argv, non-zero on 0 findings or any error).
 
 Chạy TỪNG scanner đóng gói sẵn (đúng class + đúng argv như production) trên fixture đã biết lỗi
 và khẳng định số finding tối thiểu. Một tool hỏng im lặng (vd gitleaks từ chối ``--quiet`` → 0
@@ -407,8 +408,36 @@ def run(root: str, xfail: set) -> int:
         shutil.rmtree(tmp, ignore_errors=True)
 
 
+def run_only_semgrep(target: str) -> int:
+    """``--only semgrep <dir>``: the production SemgrepScanner (real class, real argv) on one directory.
+
+    Exit 0 only when it reports at least one finding and no error or warning; used by the image build."""
+    sc = None
+    try:
+        from scanner.scanners.sast import SemgrepScanner
+
+        sc = SemgrepScanner(target)
+        n = len(asyncio.run(sc.scan()))
+    except Exception as e:  # noqa: BLE001 — any error is a failed smoke
+        print(f"semgrep smoke FAIL: {type(e).__name__}: {str(e)[-300:]}", file=sys.stderr)
+        return 1
+    if sc.warnings:
+        print(f"semgrep smoke FAIL: warnings: {'; '.join(sc.warnings)[:300]}", file=sys.stderr)
+        return 1
+    if n < 1:
+        print("semgrep smoke FAIL: 0 findings", file=sys.stderr)
+        return 1
+    print(f"semgrep smoke ok: {n} findings")
+    return 0
+
+
 def main(argv: List[str]) -> int:
     args = argv[1:]
+    if args[:2] == ["--only", "semgrep"]:
+        if len(args) != 3 or not os.path.isdir(args[2]):
+            print("usage: python -m scanner.scanners.selftest --only semgrep <dir>", file=sys.stderr)
+            return 2
+        return run_only_semgrep(args[2])
     xfail: set = set()
     if "--xfail" in args:
         i = args.index("--xfail")

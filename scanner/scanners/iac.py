@@ -3,6 +3,12 @@ IaC Scanners:
 - Checkov: Terraform, K8s, Dockerfile, Ansible, CloudFormation, ARM
 - TFSec: Terraform deep-dive
 - Trivy IaC: Terraform, K8s manifests
+
+Kustomize (#198): checkov's kustomize framework does not read ``kustomization.yaml`` itself; it needs the
+external ``kustomize`` binary to render overlays, and a render may fetch remote bases (network from a scanned
+target's config). The image ships no such binary, so the framework is skipped (``--skip-framework kustomize``),
+plain manifests are still scanned as Kubernetes, and the scan is reported as partial. Shipping a pinned binary
+was considered and not done (owner default). See docs/wiki/Troubleshooting.md.
 """
 import asyncio
 import json

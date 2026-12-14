@@ -59,7 +59,11 @@ jobs:
           "${{ steps.py313.outputs.python-path }}" -m venv "$RUNNER_TEMP/pipaudit"
           "$RUNNER_TEMP/pipaudit/bin/pip" install -q --require-hashes -r docker/scanners/pip-audit.txt
           "$RUNNER_TEMP/pipaudit/bin/pip-audit" -r api/requirements.txt --require-hashes --disable-pip
-          # the KB signing job holds KB_SIGNING_KEY: a known advisory in its lock fails CI, not only the relock report
+      - name: Audit KB signing lock
+        # the KB signing job holds KB_SIGNING_KEY: a known advisory in its lock fails CI, not only the relock report.
+        # Runs even when the API audit above failed, so one failure does not hide the other.
+        if: ${{ !cancelled() }}
+        run: |
           "$RUNNER_TEMP/pipaudit/bin/pip-audit" -r .github/kb-sign-requirements.txt --require-hashes --disable-pip
       - name: Audit scanner lockfiles (docker/scanners/*.txt) with expiring, evidenced ignores
         # #101 PR-C: blocking. Ignores live in docker/scanners/audit-ignores.toml (expiry <= 120 days).
