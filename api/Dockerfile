@@ -211,7 +211,7 @@ RUN python -m scanner.pdf.selftest
 # Semgrep smoke scan (as appuser, offline, production class and argv): build FAIL on 0 findings or any error.
 # `semgrep --version` alone does not prove that a scan runs.
 COPY --chown=appuser:appuser docker/scanners/smoke/ /tmp/semgrep-smoke/
-RUN --network=none python -m scanner.scanners.selftest --only semgrep /tmp/semgrep-smoke \
+RUN --network=none SEMGREP_ENABLE_VERSION_CHECK=0 python -m scanner.scanners.selftest --only semgrep /tmp/semgrep-smoke \
  && rm -rf /tmp/semgrep-smoke
 
 # Ghi vào log build số template mà nuclei nạp được bằng đúng user chạy app (0 = tải template đã bị bỏ qua).

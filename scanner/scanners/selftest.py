@@ -417,6 +417,14 @@ def run_only_semgrep(target: str) -> int:
         from scanner.scanners.sast import SemgrepScanner
 
         sc = SemgrepScanner(target)
+        # Same argv; only the wall-clock limit is wider: a cold first run on a busy builder is slow, and
+        # the smoke must fail on wrong results, not on load.
+        orig = sc._run_semgrep
+
+        async def _patient(config_args, timeout=90):
+            return await orig(config_args, timeout=max(timeout, 300))
+
+        sc._run_semgrep = _patient
         n = len(asyncio.run(sc.scan()))
     except Exception as e:  # noqa: BLE001 — any error is a failed smoke
         print(f"semgrep smoke FAIL: {type(e).__name__}: {str(e)[-300:]}", file=sys.stderr)

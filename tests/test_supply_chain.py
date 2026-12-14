@@ -906,7 +906,7 @@ def test_nuclei_templates_layer_precedes_source_copy():
 
 def test_image_smoke_uses_selftest_offline_as_appuser():
     d = _read("api/Dockerfile")
-    assert "RUN --network=none python -m scanner.scanners.selftest --only semgrep" in d
+    assert "RUN --network=none SEMGREP_ENABLE_VERSION_CHECK=0 python -m scanner.scanners.selftest --only semgrep" in d
     assert d.index("USER appuser") < d.index("selftest --only semgrep")
     assert "semgrep --config" not in "\n".join(_code_lines("api/Dockerfile"))
 
@@ -923,6 +923,9 @@ def test_selftest_only_semgrep_usage_and_failure_modes(tmp_path, monkeypatch):
 
         def __init__(self, path):
             pass
+
+        async def _run_semgrep(self, config_args, timeout=90):
+            return []
 
         async def scan(self):
             if Fake.boom:
