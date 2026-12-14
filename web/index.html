@@ -686,6 +686,10 @@
       và <strong>uỷ quyền</strong>. Agent chỉ thao tác trong scope; hành động xâm lấn/phá huỷ luôn cần người duyệt.
       Chỉ kiểm thử tài sản bạn <strong>sở hữu hoặc được uỷ quyền bằng văn bản</strong>.
     </div>
+    <div id="pt-oob-row" class="flex" style="display:none;gap:8px;align-items:center;margin-bottom:12px;">
+      <span>Collector OOB: <strong id="pt-oob-status">—</strong></span>
+      <button class="btn btn-ghost btn-sm" id="pt-oob-recheck" onclick="ptOobRecheck()">Kiểm tra lại</button>
+    </div>
     <div id="pentest-list">
       <div class="sk-list" aria-busy="true" aria-label="Đang tải..."><div class="vg-skeleton sk-row"></div><div class="vg-skeleton sk-row"></div><div class="vg-skeleton sk-row"></div></div>
     </div>
@@ -5442,7 +5446,25 @@ function ptCode(v, label) {
 }
 
 // ─── Engagement list ──────────────────────────────────────────
+function ptOobShow(s) {
+  const el = document.getElementById('pt-oob-status'); if (!el) return;
+  el.textContent = s && s.code ? `${s.code} (${s.checked_at || ''})` : 'chưa có kết quả';
+}
+async function ptOobLoad() {
+  const row = document.getElementById('pt-oob-row'); if (!row) return;
+  if (!isSignedInAdmin()) { row.style.display = 'none'; return; }
+  row.style.display = 'flex';
+  try { ptOobShow(await api('/api/pentest/oob/status')); } catch { ptOobShow(null); }
+}
+async function ptOobRecheck() {
+  const btn = document.getElementById('pt-oob-recheck'); if (btn) btn.disabled = true;
+  try { ptOobShow(await api('/api/pentest/oob/status/refresh', { method: 'POST' })); }
+  catch (e) { toast(e.message, 'error'); }
+  finally { if (btn) btn.disabled = false; }
+}
+
 async function loadPentest() {
+  ptOobLoad();
   const cb = document.getElementById('pt-create-btn'); if (cb) cb.style.display = canWrite() ? '' : 'none';
   const el = document.getElementById('pentest-list');
   if (!ptState.engagements.length) el.innerHTML = SKELETON_HTML;
