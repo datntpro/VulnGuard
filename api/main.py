@@ -340,7 +340,7 @@ async def _start_pdf_maintenance():
 _oob_check_task = None   # giữ tham chiếu để task không bị GC
 
 
-async def _run_oob_self_check():
+async def _run_oob_self_check(fresh: bool = False):
     """#179: báo sớm cấu hình collector OOB sai. Chỉ log MÃ, không bao giờ log khoá/URL/exception."""
     import logging
     log = logging.getLogger("uvicorn.error")     # logger này có handler INFO khi chạy dưới uvicorn
@@ -352,8 +352,10 @@ async def _run_oob_self_check():
             log.warning("pentest OOB self-check: %s", oob.record_self_check("config_invalid"))
             return
         if col is None:
+            if fresh:     # kiểm lại theo yêu cầu: không trả kết quả cũ khi không còn collector nào
+                oob.record_self_check("not_configured")
             return
-        code, _ = await col.self_check()
+        code, _ = await col.self_check(fresh=fresh)
         (log.info if code == "ok" else log.warning)("pentest OOB self-check: %s", oob.record_self_check(code))
     except Exception as e:
         log.warning("pentest OOB self-check: error (%s)", type(e).__name__)

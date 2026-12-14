@@ -5452,7 +5452,7 @@ function ptOobShow(s) {
 }
 async function ptOobLoad() {
   const row = document.getElementById('pt-oob-row'); if (!row) return;
-  if (!isSignedInAdmin()) { row.style.display = 'none'; return; }
+  if (!canAdmin()) { row.style.display = 'none'; return; }
   row.style.display = 'flex';
   try { ptOobShow(await api('/api/pentest/oob/status')); } catch { ptOobShow(null); }
 }

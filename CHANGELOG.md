@@ -3,7 +3,7 @@
 ## Unreleased
 
 ### OOB collector follow-ups (#214)
-- New `POST /api/pentest/oob/status/refresh` (ADMIN): re-runs the collector self-check on demand and returns only the code and time, like `GET /api/pentest/oob/status`. One run at a time; a second request within 30 s answers 429 with `Retry-After`. The Pentest page shows the status with a "Kiểm tra lại" button (ADMIN only).
+- New `POST /api/pentest/oob/status/refresh` (ADMIN): re-runs the collector self-check on demand (bypassing the short self-check cache; `not_configured` when no collector is set; audited as `pentest.oob_recheck`) and returns only the code and time, like `GET /api/pentest/oob/status`. One run at a time; a second request within 30 s answers 429 with `Retry-After`. The Pentest page shows the status with a "Kiểm tra lại" button (ADMIN only).
 - `oob.scrub` now also masks a truncated write tag (plain or percent-encoded), the same rule as the egress gateway; the parity test covers it.
 - `eval/harness/oob_check.py`: a 403 on a rejected case counts as "not recorded"; a collector that refuses the valid callback is reported as a failure instead of raising. Any other HTTP error still fails the run.
 - Tests: the lab collector's `__main__` entry warns about a missing write key before serving; refresh RBAC and cooldown.
