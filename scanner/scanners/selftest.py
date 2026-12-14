@@ -1,4 +1,5 @@
-"""Scanner smoke trong image: ``python -m scanner.scanners.selftest <fixtures-root> [--xfail a,b]``.
+"""Scanner smoke trong image: ``python -m scanner.scanners.selftest <fixtures-root> [--xfail a,b]``
+(or ``--only semgrep <dir>`` for the image build: production semgrep argv, non-zero on 0 findings or any error).
 
 Chạy TỪNG scanner đóng gói sẵn (đúng class + đúng argv như production) trên fixture đã biết lỗi
 và khẳng định số finding tối thiểu. Một tool hỏng im lặng (vd gitleaks từ chối ``--quiet`` → 0
@@ -407,8 +408,63 @@ def run(root: str, xfail: set) -> int:
         shutil.rmtree(tmp, ignore_errors=True)
 
 
+def run_only_semgrep(target: str) -> int:
+    """``--only semgrep <dir>``: the production SemgrepScanner (real class, real argv and timeout) on one dir.
+
+    Exit 0 only when it reports at least one finding, no scanner warning, and every semgrep call exited
+    0/1 with an empty JSON ``errors`` list (the scanner itself tolerates both); used by the image build."""
+    import json
+
+    import scanner.scanners.sast as sast
+
+    calls: list = []
+    orig_run = sast.run_command
+
+    async def _record(cmd, *a, **k):
+        res = await orig_run(cmd, *a, **k)
+        calls.append(res)
+        return res
+
+    sc = None
+    sast.run_command = _record
+    try:
+        sc = sast.SemgrepScanner(target)
+        n = len(asyncio.run(sc.scan()))
+    except Exception as e:  # noqa: BLE001 — any error is a failed smoke
+        print(f"semgrep smoke FAIL: {type(e).__name__}: {str(e)[-300:]}", file=sys.stderr)
+        return 1
+    finally:
+        sast.run_command = orig_run
+    problems = [f"warnings: {'; '.join(sc.warnings)[:300]}"] if sc.warnings else []
+    if not calls:
+        problems.append("semgrep was never run")
+    for rc, stdout, _stderr in calls:
+        if rc not in (0, 1):
+            problems.append(f"semgrep exit {rc}")
+            continue
+        try:
+            errs = json.loads(stdout).get("errors")
+        except (ValueError, AttributeError):
+            problems.append("semgrep output is not JSON")
+            continue
+        if errs:
+            problems.append(f"semgrep reported {len(errs)} error(s): {str(errs[0])[:200]}")
+    if n < 1:
+        problems.append("0 findings")
+    if problems:
+        print(f"semgrep smoke FAIL: {'; '.join(problems)}", file=sys.stderr)
+        return 1
+    print(f"semgrep smoke ok: {n} findings")
+    return 0
+
+
 def main(argv: List[str]) -> int:
     args = argv[1:]
+    if "--only" in args:
+        if args[:2] != ["--only", "semgrep"] or len(args) != 3 or not os.path.isdir(args[2]):
+            print("usage: python -m scanner.scanners.selftest --only semgrep <dir>", file=sys.stderr)
+            return 2
+        return run_only_semgrep(args[2])
     xfail: set = set()
     if "--xfail" in args:
         i = args.index("--xfail")

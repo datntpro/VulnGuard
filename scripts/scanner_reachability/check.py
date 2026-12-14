@@ -30,10 +30,10 @@ CHECKOV_WATCH = ["/soupsieve/", "/bs4/", "/ecdsa/", "/policy_sentry/util/policy_
                  "/checkov/common/runners/runner_registry.py"]
 # RUN-time calls that make an ignore invalid. Local-context reads such as get_current_span /
 # get_span_context / is_valid are NOT header parsing and are allowed.
-SEMGREP_FORBIDDEN = re.compile(r"^(mcp/|wcmatch/)|:(from_header|extract)$")
+SEMGREP_FORBIDDEN = re.compile(r"^(mcp/|wcmatch/)|:(from_header|extract)(?: x\d+)?$")
 # wcmatch IS reached in registry mode (rule `paths:` globs, ~650 globmatch calls): documented in the
 # CVE-2026-132276 entry. It stays forbidden for the offline/bundled scan.
-SEMGREP_REGISTRY_FORBIDDEN = re.compile(r"^mcp/|:(from_header|extract)$")
+SEMGREP_REGISTRY_FORBIDDEN = re.compile(r"^mcp/|:(from_header|extract)(?: x\d+)?$")
 # orjson (CVE ignores for orjson 3.13.0): any dumps() call is forbidden, and so is any loads() call except the one that
 # reads policy-sentry's own IAM definition at import time. policy_files.py (loads a caller-supplied file) is forbidden too.
 CHECKOV_FORBIDDEN = re.compile(r"^(soupsieve/|bs4/|ecdsa/|policy_sentry/util/policy_files\.py:get_actions_from_json_policy_file(?: x\d+)?$"

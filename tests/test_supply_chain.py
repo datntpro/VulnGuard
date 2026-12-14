@@ -249,9 +249,51 @@ def test_kb_sign_lock_is_capped_below_51_and_not_exact():
     assert "--hash=sha256:" in _read(".github/kb-sign-requirements.txt")
 
 
+def _ci_steps():
+    """(name, text of the step without comment lines) for every step of ci.yml."""
+    out = []
+    for chunk in re.split(r"(?m)^      - name: ", _read(".github/workflows/ci.yml"))[1:]:
+        name, _, body = chunk.partition("\n")
+        out.append((name, "\n".join(ln for ln in body.splitlines() if not ln.strip().startswith("#"))))
+    return out
+
+
 def test_ci_audits_the_kb_sign_lock():
-    ci = _read(".github/workflows/ci.yml")
-    assert re.search(r"pip-audit\"? -r \.github/kb-sign-requirements\.txt --require-hashes", ci)
+    steps = [(n, b) for n, b in _ci_steps() if "kb-sign-requirements.txt" in b]
+    assert len(steps) == 1, steps
+    name, body = steps[0]
+    assert re.search(r"pip-audit\"? -r \.github/kb-sign-requirements\.txt --require-hashes", body)
+    # its own step that still runs when the api audit fails, and it must not be able to pass silently
+    assert "if: ${{ !cancelled() }}" in body
+    assert "api/requirements.txt" not in body
+
+
+def test_ci_audit_steps_cannot_pass_silently():
+    # comments are stripped first: a mention of `|| true` in a comment must neither fail nor satisfy this
+    steps = [(n, b) for n, b in _ci_steps() if "pip-audit" in b or "audit_scanner_locks" in b]
+    assert len(steps) >= 3, [n for n, _ in steps]
+    for name, body in steps:
+        assert not _SILENT.search(body), name
+        assert "set +e" not in body, name
+    # a job-level continue-on-error would make every step of the job advisory
+    header = "\n".join(ln for ln in _read(".github/workflows/ci.yml").split("\n      - name: ", 1)[0].splitlines()
+                       if not ln.strip().startswith("#"))
+    assert "continue-on-error" not in header
+
+
+_SILENT = re.compile(r"\|\|\s*(true|:|exit\s+0)\b|\|\|\s*:(\s|$)|continue-on-error")
+
+
+@pytest.mark.parametrize("bad", ["pip-audit x || true", "pip-audit x || :", "pip-audit x || exit 0",
+                                 "continue-on-error: true"])
+def test_silent_pass_pattern_catches_the_known_forms(bad):
+    assert _SILENT.search(bad)
+
+
+def test_ci_comment_stripper_ignores_comments(monkeypatch):
+    monkeypatch.setattr(__name__ + "._read", lambda rel: "      - name: x\n        run: |\n          # a || true\n          pip-audit -r f\n")
+    (_, body), = _ci_steps()
+    assert "|| true" not in body and "pip-audit -r f" in body
 
 
 def test_uvicorn_single_worker_and_forwarded_ips_in_image():
@@ -847,6 +889,90 @@ def test_relock_audit_lists_upstream_pinned_packages():
 
 def test_dockerfile_smoke_scans_with_semgrep_not_only_version():
     code = "\n".join(_code_lines("api/Dockerfile"))
-    assert "docker/scanners/smoke/" in code and "python-security.yaml" in code
-    assert "d['results'] and not d['errors']" in code
+    assert "docker/scanners/smoke/" in code and "selftest --only semgrep" in code
     assert (ROOT / "docker/scanners/smoke/smoke.py").is_file()
+
+
+# ── #258 / #211: scanner probe, image smoke, template layer, sqlmap audit ───────────────────
+def _load(rel, name):
+    spec = importlib.util.spec_from_file_location(name, ROOT / rel)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+@pytest.mark.parametrize("pat", ["SEMGREP_FORBIDDEN", "SEMGREP_REGISTRY_FORBIDDEN"])
+def test_probe_regex_matches_the_counted_suffix(pat):
+    rx = getattr(_load("scripts/scanner_reachability/check.py", "reach_check_a"), pat)
+    for line in ("semgrep/x.py:extract", "semgrep/x.py:extract x3", "a.py:from_header x12", "mcp/server.py"):
+        assert rx.search(line), line
+    for line in ("semgrep/x.py:extractor", "semgrep/x.py:extract x", "semgrep/x.py:extract x3 more"):
+        assert not rx.search(line), line
+
+
+def test_nuclei_templates_layer_precedes_source_copy():
+    d = "\n".join(_code_lines("api/Dockerfile"))
+    useradd, tmpl, copy_api = d.index("useradd"), d.index("nuclei-templates/archive"), d.index("COPY api/ ./api/")
+    assert useradd < tmpl < copy_api
+    assert "sha256sum -c" in d[tmpl - 400:tmpl + 400] and "NUCLEI_TEMPLATES_SHA256" in d
+
+
+def test_image_smoke_uses_selftest_offline_as_appuser():
+    d = _read("api/Dockerfile")
+    assert "RUN --network=none SEMGREP_ENABLE_VERSION_CHECK=0 python -m scanner.scanners.selftest --only semgrep" in d
+    assert d.index("USER appuser") < d.index("selftest --only semgrep")
+    assert "semgrep --config" not in "\n".join(_code_lines("api/Dockerfile"))
+
+
+def test_selftest_only_semgrep_usage_and_failure_modes(tmp_path, monkeypatch):
+    st = _load("scanner/scanners/selftest.py", "selftest_a")
+    assert st.main(["x", "--only", "semgrep"]) == 2
+    assert st.main(["x", "--only", "sempgrep", str(tmp_path)]) == 2
+    assert st.main(["x", "--only"]) == 2
+    assert st.main(["x", "--only", "semgrep", str(tmp_path / "missing")]) == 2
+
+    import json
+
+    import scanner.scanners.sast as sast
+
+    class Out:
+        rc, payload = 0, {"results": [{"check_id": "r", "path": "a.py", "start": {"line": 1},
+                                       "end": {"line": 1}, "extra": {"message": "m", "severity": "ERROR",
+                                                                   "lines": "x", "metadata": {}}}],
+                          "errors": []}
+
+    async def fake_run(cmd, *a, **k):
+        return Out.rc, json.dumps(Out.payload), ""
+
+    monkeypatch.setattr(sast, "run_command", fake_run)
+    monkeypatch.setattr(sast, "_has_internet", lambda: False)
+    assert st.main(["x", "--only", "semgrep", str(tmp_path)]) == 0
+    assert sast.run_command is fake_run                                       # restored by the smoke
+    Out.payload = dict(Out.payload, errors=[{"message": "x"}])
+    assert st.main(["x", "--only", "semgrep", str(tmp_path)]) == 1          # exit 0 + errors
+    Out.rc = 2
+    assert st.main(["x", "--only", "semgrep", str(tmp_path)]) == 1          # exit >= 2 with results
+    Out.rc, Out.payload = 0, {"results": [], "errors": []}
+    assert st.main(["x", "--only", "semgrep", str(tmp_path)]) == 1          # 0 findings
+
+    async def boom(cmd, *a, **k):
+        raise RuntimeError("semgrep exploded")
+
+    monkeypatch.setattr(sast, "run_command", boom)
+    assert st.main(["x", "--only", "semgrep", str(tmp_path)]) == 1          # exception
+
+
+@pytest.mark.skipif(shutil.which("semgrep") is None, reason="semgrep not installed")
+def test_selftest_only_semgrep_on_the_image_fixture():
+    p = subprocess.run(["python", "-m", "scanner.scanners.selftest", "--only", "semgrep",
+                        str(ROOT / "docker" / "scanners" / "smoke")],
+                       cwd=ROOT, capture_output=True, text=True, timeout=300)
+    assert p.returncode == 0, p.stdout + p.stderr
+
+
+def test_scanner_lock_audit_covers_sqlmap():
+    text = _read("scripts/audit_scanner_locks.py")
+    assert '"sqlmap"' in text and "tool-requirements-sqlmap.txt" in text
+    assert "sqlmap==" in _read("scripts/tool-requirements-sqlmap.txt")
+    # still bumped by hand: the scheduled relock must keep skipping it
+    assert "scripts/tool-requirements-sqlmap.txt" in _read("scripts/relock.py").split("SKIP", 1)[1].split("\n", 1)[0]

@@ -47,6 +47,10 @@ Mở chi tiết scan hoặc báo cáo HTML, mục **Công cụ đã dùng**. Too
 - Cài tool còn thiếu: `bash setup.sh --no-run` (xem [[Installation]]).
 - **Trivy IaC luôn bị bỏ qua** dù đã cài `trivy`: lỗi đã biết (orchestrator tìm binary `trivy-iac`). IaC vẫn được Checkov quét.
 
+## Kustomize: scan IaC báo "partial"
+
+Checkov chỉ render overlay Kustomize khi có binary `kustomize` bên ngoài, và việc render có thể tải base từ xa theo cấu hình của thư mục bị quét. Image không kèm binary này nên framework `kustomize` bị bỏ qua (`--skip-framework kustomize`); các manifest thường vẫn được quét như Kubernetes và scan được đánh dấu **partial**. Overlay chỉ ghép từ `kustomization.yaml` (patch, bases) sẽ không được đánh giá ở dạng đã render: chạy `kustomize build` trong CI của bạn rồi quét thư mục kết quả.
+
 ## Scan thư mục bị từ chối vì chứa thư mục dữ liệu của ứng dụng
 
 Thông báo `scan_path bị từ chối: … thư mục dữ liệu của ứng dụng (STORAGE_DIR)`: VulnGuard không quét thư mục dữ liệu của chính nó (DB, khoá, báo cáo), kể cả mọi thư mục cha của nó. STORAGE_DIR là thư mục cha của thư mục chứa DB (`…/storage/db/vulnguard.db` → `…/storage`).

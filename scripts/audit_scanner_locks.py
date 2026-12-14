@@ -15,7 +15,9 @@ import tomllib
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-LOCKS = ["semgrep", "bandit", "checkov", "pip-audit"]
+LOCKS = ["semgrep", "bandit", "checkov", "pip-audit", "sqlmap"]
+# sqlmap is bumped by hand (not relocked by the scheduled job), so its lock lives under scripts/.
+LOCK_FILES = {"sqlmap": ROOT / "scripts" / "tool-requirements-sqlmap.txt"}
 REQUIRED = ["id", "lock", "package", "version", "reason", "evidence", "added", "expires", "tracking"]
 MAX_DAYS = 120
 
@@ -104,11 +106,12 @@ def main(argv=None, audit=run_pip_audit, today=None):
     warnings = []
     for lock in LOCKS:
         mine = [e for e in valid if e["lock"] == lock]
-        report = audit(a.pip_audit, locks_dir / f"{lock}.txt", [])
+        lock_file = LOCK_FILES.get(lock) or locks_dir / f"{lock}.txt"
+        report = audit(a.pip_audit, lock_file, [])
         e, w, applied = evaluate(lock, mine, report)
         errors += e
         warnings += w
-        print(f"{lock}.txt: {len(report.get('dependencies', []))} packages, "
+        print(f"{lock_file.relative_to(ROOT) if lock_file.is_relative_to(ROOT) else lock_file}: {len(report.get('dependencies', []))} packages, "
               f"ignored {len(applied)} vuln(s): {', '.join(sorted(set(applied))) or '-'}")
     for w in warnings:
         print(f"WARNING: {w}")

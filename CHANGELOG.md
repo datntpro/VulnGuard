@@ -8,6 +8,13 @@
 - `eval/harness/oob_check.py`: a 403 on a rejected case counts as "not recorded"; a collector that refuses the valid callback is reported as a failure instead of raising. Any other HTTP error still fails the run.
 - Tests: the lab collector's `__main__` entry warns about a missing write key before serving; refresh RBAC and cooldown.
 
+### Supply chain, CI and image follow-ups (#211, #258, #198)
+- Image: the nuclei-templates layer now sits before `COPY api/`, so source edits no longer re-download it (pin, sha256 and soft-fail unchanged). The build-time semgrep smoke is `python -m scanner.scanners.selftest --only semgrep <dir>` (production class and argv, offline, as `appuser`); it fails on 0 findings, any warning or any error.
+- CI: the KB-signing lock audit is its own step (`if: !cancelled()`), so a failure of the API audit no longer hides it. `scripts/audit_scanner_locks.py` also audits `scripts/tool-requirements-sqlmap.txt` (still bumped by hand, still skipped by the scheduled relock).
+- Scanner reachability probe: `SEMGREP_FORBIDDEN` / `SEMGREP_REGISTRY_FORBIDDEN` accept the ` xN` suffix, as the checkov rules do.
+- Docs: why Kustomize overlays are skipped by the IaC scan (`docs/wiki/Troubleshooting.md`, `scanner/scanners/iac.py`); no behaviour change.
+- Tests (`tests/test_supply_chain.py`): CI audit steps ignore comments and fail on `|| true` / `continue-on-error`; probe regexes; template layer order; selftest `--only semgrep` exit codes (plus a real run when semgrep is installed); sqlmap audited. Refs #211, #258, #198.
+
 ### Inventory P1 follow-ups: KB, matcher, intel, NVD (#287)
 - `POST /api/assets/recompute` is now a single-flight background job and answers **202** (was 200 with a count); poll `GET /api/assets/recompute` (also fixed: `GET /api/assets/rematch` was shadowed by `/{asset_id}`). The web button polls it. A failed job is audited.
 - ADMIN `?merge=true` keeps hand-set fields unless `override_locks=true` is also passed. KB: the snapshot download is streamed to a temp file; CVEs beyond the 20 per record are counted (`cves_dropped`); `kev` is lowered only when the KB has KEV rows. Matcher: for source-keyed distro packages with no KB row under the source name, the binary name is tried only when the PURL gives a source version equal to the binary's; such hits are `probable` / `binary_name` and never scored. The NVD key test waits at most 5 s on retries.
