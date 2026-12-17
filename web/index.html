@@ -5380,7 +5380,7 @@ async function triggerWebScan() {
 const PT_SEVS = ['critical', 'high', 'medium', 'low', 'info'];
 const PT_ACTIVE_STATUS = ['PENDING', 'RUNNING', 'WAITING_APPROVAL', 'PAUSED'];
 const ptActive = s => PT_ACTIVE_STATUS.includes(s);
-const ptState = { engagements: [], curEng: null, curEngId: null, runs: [], curRunId: null, run: null, steps: [], findings: [], approvals: [], runTraffic: [], engTraffic: [], proxy: null, engTab: 'runs', bindFindings: [], proxySecret: null, tasks: [], runtime: null, graph: null, graphKind: '' };
+const ptState = { engagements: [], curEng: null, curEngId: null, runs: [], curRunId: null, run: null, steps: [], findings: [], approvals: [], runTraffic: [], engTraffic: [], proxy: null, engTab: 'runs', bindFindings: [], proxySecret: null, tasks: [], runtime: null, graph: null, graphKind: '', expert: false };
 let ptPollTimer = null;
 let ptEs = null, ptRefreshTimer = null, ptAuxTimer = null;
 function stopPentestPoll() {
@@ -5809,6 +5809,17 @@ async function startRun() {
   } catch (e) { toast('Lỗi: ' + e.message, 'error'); btn.disabled = false; }
 }
 
+// L2b: chính sách hiển thị — "Đã xác thực / Tất cả (expert)"; số finding bị ẩn luôn hiển thị
+function ptVisibilityBar(rt) {
+  const v = rt && rt.visibility;
+  if (!v || !v.validated_only) return '';
+  const hidden = Number(v.excluded_candidates || 0);
+  const note = `<span class="text-sm" style="color:var(--text3);margin-left:8px;">Chỉ hiển thị finding đã xác thực — ${hidden} ứng viên bị ẩn</span>`;
+  if (!canAdmin()) return note;
+  return `${note}<span class="flex" style="gap:6px;margin-left:8px;"><button class="btn btn-sm${ptState.expert ? '' : ' btn-primary'}" onclick="ptSetExpert(false)">Đã xác thực</button><button class="btn btn-sm${ptState.expert ? ' btn-primary' : ''}" onclick="ptSetExpert(true)">Tất cả (expert)</button></span>`;
+}
+function ptSetExpert(on) { ptState.expert = !!on; loadRunDetail(false); }
+
 // ─── Run detail ───────────────────────────────────────────────
 function openRun(id) {
   ptState.curRunId = id;
@@ -5826,7 +5837,7 @@ async function loadRunDetail(showSkeleton) {
     const [run, steps, findings, approvals, tasks, runtime] = await Promise.all([
       api(`/api/pentest/runs/${id}`),
       api(`/api/pentest/runs/${id}/steps`).catch(() => []),
-      api(`/api/pentest/runs/${id}/findings`).catch(() => []),
+      api(`/api/pentest/runs/${id}/findings${ptState.expert && canAdmin() ? '?confidence=all' : ''}`).catch(() => []),
       api(`/api/pentest/runs/${id}/approvals`).catch(() => []),
       api(`/api/pentest/runs/${id}/tasks`).catch(() => []),
       api(`/api/pentest/runs/${id}/runtime`).catch(() => null),
@@ -6138,7 +6149,7 @@ function renderRunDetail() {
     </div>
 
     <div class="card" style="padding:0;overflow:hidden;">
-      <div style="padding:14px 16px;border-bottom:1px solid var(--border);"><label style="margin:0;">🔎 Findings (${ptState.findings.length})</label></div>
+      <div style="padding:14px 16px;border-bottom:1px solid var(--border);"><label style="margin:0;">🔎 Findings (${ptState.findings.length})</label>${ptVisibilityBar(ptState.runtime)}</div>
       <div class="table-wrap"><table><thead><tr><th width="100">Severity</th><th>Tiêu đề</th><th>Target</th><th width="170">Độ tin cậy</th></tr></thead><tbody>
         ${ptState.findings.length ? ptState.findings.map(f => `<tr class="vuln-row" onclick="openPentestFindingDrawer('${jsStr(f.id)}')">
           <td>${psevBadge(f.severity)}</td>
