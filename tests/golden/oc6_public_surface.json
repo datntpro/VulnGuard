@@ -56,6 +56,7 @@
   "GET /api/pentest/engagements/{eng_id}/runs",
   "GET /api/pentest/engagements/{eng_id}/graph",
   "GET /api/pentest/runs/{run_id}/tasks",
+  "GET /api/pentest/validators/enforce-readiness",
   "GET /api/pentest/runs/{run_id}/runtime",
   "GET /api/pentest/runs/{run_id}",
   "GET /api/pentest/runs/{run_id}/audit/verify",
@@ -302,6 +303,7 @@
    "/api/pentest/engagements/{eng_id}/runs": "51951e3be5d2698a",
    "/api/pentest/engagements/{eng_id}/graph": "7d174b5caa1869c1",
    "/api/pentest/runs/{run_id}/tasks": "74f7afcd843df686",
+   "/api/pentest/validators/enforce-readiness": "c8f654bf07019aa2",
    "/api/pentest/runs/{run_id}/runtime": "067142c40a3d7336",
    "/api/pentest/runs/{run_id}": "3a3e4cdcc49db808",
    "/api/pentest/runs/{run_id}/audit/verify": "44aafdbc8bbee76a",
@@ -507,8 +509,8 @@
    "DomainOut": "98f35620b32237d6",
    "EndpointOut": "7741add7166ea300",
    "EndpointRequest": "5200ac817224dc50",
-   "EngagementCreate": "1b4608e4e5529fdf",
-   "EngagementUpdate": "af735dbd2e77f323",
+   "EngagementCreate": "2a361bb36a119444",
+   "EngagementUpdate": "0935c566cd81bd1a",
    "EnrichQuery": "39c77607d17807b7",
    "ExecRequest": "5815ed8919bb0d99",
    "Exposure": "9fec84a54feb7ee5",
@@ -584,6 +586,6 @@
    "Workflow": "f9d6c7cee120d963"
   },
   "rest": "ace9f937674a12fa",
-  "whole": "e29a0126b78b2eef"
+  "whole": "ebd7970daad7d12e"
  }
 }
