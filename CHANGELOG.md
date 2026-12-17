@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+### Pentest: credential placeholders (L7c)
+- The model refers to test-account credentials as `{{credential:<slot>}}` or `{{credential:<slot>.<field>}}` (`field` = a configured header name, or `username`/`password` of the optional `login` recipe added to the test-account schema). The value is substituted in exactly one place, `PentestAgent._execute`, after the gate, the scope/DNS re-check and the audit `started` write, and before the tool runs (`scanner/pentest/credentials.py`; a test enforces that `credentials.resolve` has no other caller). Audit rows, approvals, step inputs, receipts and the LLM history keep the placeholder form.
+- Allowlist: only `active_http` `headers[].value`. A placeholder anywhere else (URL, body, header name, other tools, malformed marker), an unknown or ambiguous slot/field, a slot not configured for the run's own engagement, an out-of-scope or missing target, or any load error blocks the call (fail closed); a raw placeholder is never sent.
+- Redaction: every known test-account secret (header values and pieces, login username/password and `user:pass`) is scrubbed in plain, JSON/HTML-escaped, percent-encoded (single/double), hex and base64 (any alignment) forms from tool results (before validator capture, graph storage and the LLM), error text, logs and the traffic store, whether or not a placeholder was used. The system prompt lists slots by label and field name only.
+- `PUT /engagements/{id}/test-accounts` accepts an optional `login` object per account (headers may then be omitted); `GET` still returns names only. Gating, scope and approval rules are unchanged. Tests: `tests/test_pentest_credentials.py`.
+
 ### Pentest: audit chain hardening (follow-up to L7a, #304)
 - Migration m0031 adds a Postgres trigger that refuses UPDATE, DELETE and TRUNCATE on `pentest_audit_events` (skipped on SQLite, where verify still detects edits; migrations can now export `POSTGRES_DDL` for PostgreSQL-only statements). A DB superuser can still drop it, so the chain and report anchor stay the primary evidence.
 - Chain verify now also flags a step or finding row that has no matching audit event (inserted outside the writer) and a STOPPED run with no stop event. Runs with no events at all (created before L7a) are not flagged.
