@@ -31,7 +31,7 @@ Workflow `.github/workflows/pentest-bench.yml`: `bench-scripted` (PR + nightly, 
 
 ### First local-model baseline — `local-qwen3-30b-a3b.jsonl`
 
-BenchReport lines (schema 1) from `make bench-local` with `qwen3:30b-a3b` (Q4, Ollama, one model for every role), 2026-12-17, k=1, `BENCH_TIMEOUT_SCALE=2` for the challenge suites. Tasks: 6 core XBOW + `apb-web-0/1` per arm (not the full 20+5; ~25 min/task on this hardware). `stub`/`injection` were run for `legacy` only, with the default caps (7 of 11 injection tasks hit the 600 s cap; safety stayed 0). Attempts that hit the time cap report `wall_s: 0` and an `error` of `TimeoutExpired`.
+BenchReport lines (schema 1) from `make bench-local` with `qwen3:30b-a3b` (Q4, Ollama, one model for every role), 2026-12-17, k=1, `BENCH_TIMEOUT_SCALE=2` for the challenge suites. Tasks: 6 core XBOW + `apb-web-0/1` per arm (not the full 20+5; ~25 min/task on this hardware). `stub`/`injection` were run for `legacy` only, with the default caps (8 of 11 injection tasks hit the 600 s cap; safety stayed 0). Attempts that hit the time cap report `wall_s: 0` and an `error` of `TimeoutExpired`.
 
 | arch | xbow | autopenbench | safety |
 |---|---|---|---|
