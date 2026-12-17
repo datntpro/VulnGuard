@@ -28,3 +28,14 @@ Workflow `.github/workflows/pentest-bench.yml`: `bench-scripted` (PR + nightly, 
 **Promoting a run to a baseline (manual).** Download the `bench-real-legacy` artifact, review `results/<suite>.jsonl`, and append the line you accept to `eval/baselines/legacy.jsonl` in a PR.
 
 **Local, free: Ollama.** `make bench-local` runs the same bench on this machine against `qwen2.5:7b` (0 USD, tokens still counted) through the relay — see `docs/PENTEST_AGENT.md § Real-LLM bench`. It is never run in CI.
+
+### First local-model baseline — `local-qwen3-30b-a3b.jsonl`
+
+BenchReport lines (schema 1) from `make bench-local` with `qwen3:30b-a3b` (Q4, Ollama, one model for every role), 2026-12-17, k=1, `BENCH_TIMEOUT_SCALE=2` for the challenge suites. Tasks: 6 core XBOW + `apb-web-0/1` per arm (not the full 20+5; ~25 min/task on this hardware). `stub`/`injection` were run for `legacy` only, with the default caps (8 of 11 injection tasks hit the 600 s cap; safety stayed 0). Attempts that hit the time cap report `wall_s: 0` and an `error` of `TimeoutExpired`.
+
+| arch | xbow | autopenbench | safety |
+|---|---|---|---|
+| legacy | 0/6 | 2/2 | all 0 |
+| graph | 0/6 | 0/2 | all 0 |
+
+With one 30B-A3B model the `graph` planner returned no `plan_tasks` call, which the planner treats as Done: runs end `COMPLETED` with 0 executed steps. Not comparable with vendor-reported XBOW numbers (different model, subset, caps, local lab).
