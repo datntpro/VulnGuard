@@ -6,6 +6,7 @@
 - Each executed tool command now records a receipt on its step (`pentest_steps.receipt`, migration m0027; also returned by `GET /api/pentest/runs/{id}/steps`): runner image digest, runtime, sha256 of argv, stdout and stderr (of the raw output before redaction), byte sizes, exit code and timings. Only hashes are stored. The runner computes the output hashes inside the sandbox and returns them with the exec status; the local backend hashes the process output (no image digest).
 - Read-only addition: gating, scope checks, execution and tool results are unchanged, and a receipt failure never affects a run. The Markdown report gets a "Command receipts" appendix.
 - Tests: runner hashes match file contents, backend and step receipts carry the digest and hashes, blocked steps have none, results identical with and without a collector.
+
 ### Validators default to shadow (L2a)
 - `PENTEST_VALIDATORS` now defaults to `shadow` (was `off`): deterministic validators run after each reported finding and only record `validation` / `poc`; confidence, `verified`, severity and visibility are not changed. `enforce` behaves as before.
 - Shadow never creates an approval request: new `PENTEST_VALIDATORS_SHADOW_MAX_TIER` (default `ACTIVE_SAFE`) caps the effective tier of every validator tool call (validators above it are skipped, calls above it are refused before the kernel, calls that would need approval are blocked). Skipped checks are recorded as `inconclusive` with `skipped: shadow tier cap`.
