@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+### Pentest: finding visibility policy (L2b)
+- New `PENTEST_FINDING_VISIBILITY` (`all` default | `validated_only`). With `validated_only` the findings list, SSE stream and report show only independently validated (`confirmed`) findings by default. The policy is read-side only: findings are never deleted or downgraded, and the excluded count is always disclosed (`X-Excluded-Candidates` header, `visibility` in `/runs/{id}/runtime` and in the report JSON, a note in the Markdown report).
+- Expert view (`?confidence=all|likely|suspected` on findings/events, `include=likely|all` on report/PDF) is ADMIN-only while the policy is restricted (403 otherwise). The web UI gets a "Validated / All (expert)" toggle with the hidden count.
+- Fixes #297 (F1): the default filter no longer keys off the global `PENTEST_VALIDATORS`; an engagement is restricted when `finding_visibility=validated_only` or its own effective `validators_mode` is `enforce`. Shadow never promotes or unlocks findings.
+- Tests: `tests/test_pentest_visibility.py`.
+
 ### Pentest: per-command receipts (L7b)
 - Each executed tool command now records a receipt on its step (`pentest_steps.receipt`, migration m0027; also returned by `GET /api/pentest/runs/{id}/steps`): runner image digest, runtime, sha256 of argv, stdout and stderr (of the raw output before redaction), byte sizes, exit code and timings. Only hashes are stored. The runner computes the output hashes inside the sandbox and returns them with the exec status; the local backend hashes the process output (no image digest).
 - Read-only addition: gating, scope checks, execution and tool results are unchanged, and a receipt failure never affects a run. The Markdown report gets a "Command receipts" appendix.

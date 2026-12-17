@@ -223,6 +223,8 @@ def _prepare_pentest(rid: str, db, user: Any, options: Dict[str, Any]) -> Prepar
     include = options.get("include") or "confirmed"
     if include not in ("confirmed", "likely", "all"):
         raise HTTPException(status_code=422, detail="include không hợp lệ")
+    if include != "confirmed" and rp.validated_only(eng) and not _is_admin(user):   # L2b: expert view = ADMIN
+        raise HTTPException(status_code=403, detail="Chỉ ADMIN mới xuất báo cáo gồm finding chưa xác thực (expert view)")
     cap = rp.MAX_FINDINGS["json"]
     try:
         lim = options.get("limit")
