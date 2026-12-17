@@ -47,6 +47,10 @@
   "GET /api/pentest/engagements/{eng_id}",
   "PATCH /api/pentest/engagements/{eng_id}",
   "DELETE /api/pentest/engagements/{eng_id}",
+  "GET /api/pentest/skill-packs",
+  "POST /api/pentest/skill-packs",
+  "DELETE /api/pentest/skill-packs/{pack_id}",
+  "PUT /api/pentest/engagements/{eng_id}/skill-packs",
   "POST /api/pentest/engagements/{eng_id}/runs",
   "GET /api/pentest/engagements/{eng_id}/runs",
   "GET /api/pentest/engagements/{eng_id}/graph",
@@ -282,6 +286,9 @@
    "/api/pentest/oob/status/refresh": "41d794a07d1437a8",
    "/api/pentest/engagements": "5d6e53bad4591cac",
    "/api/pentest/engagements/{eng_id}": "6da169fe2ab1d795",
+   "/api/pentest/skill-packs": "3cbdb817ece51fd1",
+   "/api/pentest/skill-packs/{pack_id}": "26f0d9ff0d03ddb9",
+   "/api/pentest/engagements/{eng_id}/skill-packs": "05172a5e9021e699",
    "/api/pentest/engagements/{eng_id}/runs": "51951e3be5d2698a",
    "/api/pentest/engagements/{eng_id}/graph": "7d174b5caa1869c1",
    "/api/pentest/runs/{run_id}/tasks": "74f7afcd843df686",
@@ -528,6 +535,8 @@
    "SetModelRequest": "4d07bb739152822d",
    "SetupIn": "fb0312a29411b043",
    "Severity": "4a14765764540e2e",
+   "SkillPackEnable": "81607b9d65cf64ff",
+   "SkillPackIn": "29212d13328108bc",
    "SmtpTest": "89641e1642acdd42",
    "SmtpUpdate": "00409c4dd0d3635e",
    "SonarQubeUpdate": "da7450d40d9ae3d2",
@@ -554,6 +563,6 @@
    "Workflow": "f9d6c7cee120d963"
   },
   "rest": "ace9f937674a12fa",
-  "whole": "273cf1e28fa2ccc5"
+  "whole": "007bd98f7cfb9c4e"
  }
 }

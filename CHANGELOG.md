@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+### Pentest: methodology packs (L8a)
+- An ADMIN can load a methodology pack (a `SKILL.md` text file: frontmatter `id`/`name`/`description`, optional informational `tools:`, then a checklist body, at most 32 KB) with `POST /api/pentest/skill-packs` (also `GET`, `DELETE`) and enable it per engagement with `PUT /api/pentest/engagements/{id}/skill-packs` (ADMIN only, audited as `pentest.skill_pack_load|delete|enable`). Malformed, oversized or non-UTF-8 packs are refused with 422. Migration `m0030` adds `pentest_skill_packs` and `pentest_engagements.skill_pack_ids`.
+- A pack is advisory text only. It is appended to the planner/executor (and legacy) system prompt after the mandatory rules, redacted and wrapped as untrusted data, and the injection guard scans it at load. It cannot add tools, change a tier, widen scope or change autonomy: gating, the SafetyKernel and `allowed_tools` never read it, a `tools:` line grants nothing, and a stored pack whose sha256 or parse no longer verifies is skipped at run start. The run summary records the pack ids and sha256 used.
+- Like `agent_arch` and `validators_mode`, the enable list is locked while the engagement is authorized (409; resubmitting the unchanged list is fine), and a pack still enabled on an authorized engagement cannot be deleted. The run summary lists only packs actually sent to the model (`methodology`) and notes any cut by the 48k size cap (`methodology_dropped`).
+- Web UI: ADMIN-only pack panel in the engagement dialog. Tests: `tests/test_pentest_skill_packs.py`.
+
 ### Pentest: two-person approval for DESTRUCTIVE actions (L7d)
 - A DESTRUCTIVE approval now needs two distinct approvers (new `PENTEST_DESTRUCTIVE_TWO_PERSON`, default on; with `PENTEST_DESTRUCTIVE_REQUIRES_ADMIN` both must be ADMIN). One approver voting twice is rejected (409), the run starter can never approve, and a single deny finalises the approval as DENIED (deny beats allow; no later vote changes it). INTRUSIVE keeps a single approval. Each approve needs a note.
 - Votes are stored in `pentest_approval_votes` (one per user per approval) with `pentest_approvals.required_approvals` (migration m0028; the requirement can only be raised, never lowered by the flag) and each vote is audited as `pentest.approval_vote`. `GET /runs/{id}/approvals` and the decision response add `required_approvals`, `approvals_count` and `votes`; the web UI shows "n/2" and the voters.

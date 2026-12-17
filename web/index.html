@@ -1835,6 +1835,14 @@
         </select>
         <div class="field-hint">Engagement đã uỷ quyền thì khoá — thu hồi uỷ quyền để đổi.</div>
       </div>
+      <div class="form-group" id="em-packs-wrap" style="display:none;">
+        <label>Methodology pack (SKILL.md — chỉ ADMIN)</label>
+        <div id="em-packs-list" class="field-hint"></div>
+        <textarea id="em-pack-text" rows="4" placeholder="---&#10;id: my-pack&#10;name: ...&#10;description: ...&#10;---&#10;Checklist…" style="width:100%;font-family:monospace;"></textarea>
+        <div style="margin-top:6px;"><button type="button" class="btn btn-secondary" onclick="loadSkillPack()">Nạp pack</button>
+          <button type="button" class="btn btn-secondary" onclick="saveEngPacks()">Lưu pack đã chọn</button></div>
+        <div class="field-hint">Chỉ là văn bản hướng dẫn (≤ 32 KB): không thêm tool, không đổi tier/scope/quyền. Có hiệu lực từ run kế tiếp.</div>
+      </div>
       <div class="separator"></div>
       <div class="form-group" id="em-roe">
         <label>Rules of Engagement (RoE)</label>
@@ -4910,6 +4918,35 @@ function forceChangePassword() {
   });
 }
 function canWrite() { return !currentUser || currentUser.role !== 'VIEWER'; }   // VIEWER chỉ xem — ẩn nút ghi (server vẫn là nơi cưỡng chế)
+// L8a: methodology packs (ADMIN). Chỉ là văn bản; server cưỡng chế ADMIN + giới hạn.
+async function refreshPackPanel(eng) {
+  const wrap = document.getElementById('em-packs-wrap');
+  wrap.style.display = (canAdmin() && eng && eng.id) ? '' : 'none';
+  if (wrap.style.display === 'none') return;
+  try {
+    const packs = await api('/api/pentest/skill-packs');
+    const on = new Set((eng && eng.skill_pack_ids) || []);
+    document.getElementById('em-packs-list').innerHTML = packs.length ? packs.map(p =>
+      `<label style="display:block;"><input type="checkbox" class="em-pack-cb" value="${escHtml(p.id)}" ${on.has(p.id) ? 'checked' : ''}> ${escHtml(p.name)} <span class="tag">${escHtml(p.sha256.slice(0, 8))}</span>${(p.injection_signals || []).length ? ' <span class="tag">⚠ ' + escHtml(p.injection_signals.join(',')) + '</span>' : ''}</label>`).join('') : 'Chưa có pack.';
+  } catch (e) { document.getElementById('em-packs-list').textContent = e.message; }
+}
+async function loadSkillPack() {
+  const ta = document.getElementById('em-pack-text');
+  try {
+    await api('/api/pentest/skill-packs', { method: 'POST', body: { content: ta.value } });
+    ta.value = '';
+    toast('Đã nạp pack', 'success');
+    refreshPackPanel(await api('/api/pentest/engagements/' + emEditId));
+  } catch (e) { toast(e.message, 'error'); }
+}
+async function saveEngPacks() {
+  const ids = [...document.querySelectorAll('.em-pack-cb:checked')].map(c => c.value);
+  try {
+    await api(`/api/pentest/engagements/${emEditId}/skill-packs`, { method: 'PUT', body: { skill_pack_ids: ids } });
+    toast('Đã lưu pack cho engagement', 'success');
+  } catch (e) { toast(e.message, 'error'); }
+}
+
 function canAdmin() { return !currentUser || currentUser.role === 'ADMIN'; }
 function initials(name) {
   const parts = String(name || '?').trim().split(/\s+/);
@@ -5588,6 +5625,7 @@ function openEngagementModal(eng) {
   document.getElementById('em-arch-wrap').style.display = canAdmin() ? '' : 'none';   // server vẫn là nơi cưỡng chế
   archSel.disabled = !!(eng && eng.authorized);
   document.getElementById('em-error').textContent = '';
+  refreshPackPanel(eng);
   document.getElementById('engagement-modal').classList.add('open');
 }
 function closeEngagementModal() { document.getElementById('engagement-modal').classList.remove('open'); }
