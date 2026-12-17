@@ -108,7 +108,7 @@ def test_hash_mismatch_or_malformed_request_refused_and_nothing_written(tmp_path
     base = _req()
     for bad in ({**base, "server_sha256": "0" * 64}, {k: v for k, v in base.items() if k != "tool"}, {**base, "extra": 1}, {**base, "op": "exec"},
                 {**base, "timeout": 0}, {**base, "timeout": 61}, {**base, "timeout": True}, {**base, "server_code": ""},
-                {**base, "arguments": []}, {**base, "server_code": "x‮"}, {**base, "schema_sha256": "short"}):
+                {**base, "arguments": []}, {**base, "server_code": "x\u202e"}, {**base, "schema_sha256": "short"}):
         with pytest.raises(vg_mcp.Refused):
             vg_mcp.run_mcp(bad, str(tmp_path))
     assert list(tmp_path.iterdir()) == []
