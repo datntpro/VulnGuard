@@ -44,6 +44,8 @@ for line in sys.stdin:
             sys.stdout.write("x" * (3 * 1024 * 1024)); sys.stdout.flush(); time.sleep(5)
         if MODE == "hang":
             time.sleep(60)
+        if MODE == "deep":
+            sys.stdout.write("[" * 200000 + "]" * 200000 + "\n"); sys.stdout.flush(); time.sleep(5)
         if MODE == "sampling":
             send({"jsonrpc": "2.0", "id": 900, "method": "sampling/createMessage", "params": {}})
             reply = json.loads(sys.stdin.readline())
@@ -156,6 +158,12 @@ def test_hang_is_killed_at_the_deadline(tmp_path):
 def test_flood_is_refused_and_killed(tmp_path):
     with pytest.raises(vg_mcp.Refused, match="flood"):
         vg_mcp.run_mcp(_req(mode="flood", timeout=15), str(tmp_path))
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_deeply_nested_json_fails_closed_with_a_clear_error(tmp_path):
+    with pytest.raises(vg_mcp.Refused, match="nested too deeply"):
+        vg_mcp.run_mcp(_req(mode="deep", timeout=15), str(tmp_path))
     assert list(tmp_path.iterdir()) == []
 
 
