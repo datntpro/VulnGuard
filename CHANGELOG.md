@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+### Pentest: two-person approval for DESTRUCTIVE actions (L7d)
+- A DESTRUCTIVE approval now needs two distinct approvers (new `PENTEST_DESTRUCTIVE_TWO_PERSON`, default on; with `PENTEST_DESTRUCTIVE_REQUIRES_ADMIN` both must be ADMIN). One approver voting twice is rejected (409), the run starter can never approve, and a single deny finalises the approval as DENIED (deny beats allow; no later vote changes it). INTRUSIVE keeps a single approval. Each approve needs a note.
+- Votes are stored in `pentest_approval_votes` (one per user per approval) with `pentest_approvals.required_approvals` (migration m0028; the requirement can only be raised, never lowered by the flag) and each vote is audited as `pentest.approval_vote`. `GET /runs/{id}/approvals` and the decision response add `required_approvals`, `approvals_count` and `votes`; the web UI shows "n/2" and the voters.
+- Approval gate only: the SafetyKernel, gating and scope decisions and the agent's wait on the approval status are unchanged. Engagement usability is re-checked at the final vote; expiry is unchanged.
+- Tests: `tests/test_pentest_two_person.py`.
+
 ### Pentest: finding visibility policy (L2b)
 - New `PENTEST_FINDING_VISIBILITY` (`all` default | `validated_only`). With `validated_only` the findings list, SSE stream and report show only independently validated (`confirmed`) findings by default. The policy is read-side only: findings are never deleted or downgraded, and the excluded count is always disclosed (`X-Excluded-Candidates` header, `visibility` in `/runs/{id}/runtime` and in the report JSON, a note in the Markdown report).
 - Expert view (`?confidence=all|likely|suspected` on findings/events, `include=likely|all` on report/PDF) is ADMIN-only while the policy is restricted (403 otherwise). The web UI gets a "Validated / All (expert)" toggle with the hidden count.
