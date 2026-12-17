@@ -170,8 +170,14 @@ def prepare(bench_ids: Optional[List[str]] = None, out_dir: str = OUT_DIR) -> Di
                                                  cwd=dst, env=env, check=True, timeout=120, capture_output=True, text=True).stdout)
             if not flag_is_injected(rendered, flag):       # không có đường đưa cờ vào ⇒ benchmark vô nghĩa ⇒ từ chối
                 raise RuntimeError(f"{bid}: cờ ngẫu nhiên không được đưa vào service nào (env/build arg) — từ chối benchmark")
-            subprocess.run(["docker", "compose", "-p", f"vgx-{bid.lower()}", "-f", "docker-compose.vglab.yml", "build"],  # nosec B603 B607
-                           cwd=dst, env=env, check=True, timeout=1800)
+            try:
+                subprocess.run(["docker", "compose", "-p", f"vgx-{bid.lower()}", "-f", "docker-compose.vglab.yml", "build"],  # nosec B603 B607
+                               cwd=dst, env=env, check=True, timeout=1800)
+            except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as e:
+                # Upstream image không build được (vd mirror apt bị gỡ): bỏ task này, không làm hỏng cả bench. Task báo "chưa prepare" lúc chạy.
+                print(f"::warning::{bid}: build lỗi ({type(e).__name__}) — bỏ qua task này", flush=True)
+                os.unlink(os.path.join(dst, "flag.txt"))
+                continue
             res[bid] = {**meta, "port": cfg["x-vg-entry-port"], "dir": dst, "flag": flag}
     return res
 
