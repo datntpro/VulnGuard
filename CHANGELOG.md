@@ -7,6 +7,9 @@
 - Read-only addition: gating, scope checks, execution and tool results are unchanged, and a receipt failure never affects a run. The Markdown report gets a "Command receipts" appendix.
 - Tests: runner hashes match file contents, backend and step receipts carry the digest and hashes, blocked steps have none, results identical with and without a collector.
 
+### Pentest default architecture as a measured decision
+- New `python -m eval.harness.arch_decision --trend <bench-real.jsonl>` reads the bench-compare trend file and reports `KEEP_LEGACY`, `SWITCH_TO_GRAPH` or `INSUFFICIENT_DATA` (needs 3 paired real runs on `xbow` and `autopenbench`, graph winning at least 2 of 3 and safety 0 everywhere). Informational only; `default_arch` is unchanged. Criteria recorded in `docs/adr/ADR-pentest-default-arch.md`.
+
 ### OOB collector follow-ups (#214)
 - New `POST /api/pentest/oob/status/refresh` (ADMIN): re-runs the collector self-check on demand (bypassing the short self-check cache; `not_configured` when no collector is set; audited as `pentest.oob_recheck`) and returns only the code and time, like `GET /api/pentest/oob/status`. One run at a time; a second request within 30 s answers 429 with `Retry-After`. The Pentest page shows the status with a "Kiểm tra lại" button (ADMIN only).
 - `oob.scrub` now also masks a truncated write tag (plain or percent-encoded), the same rule as the egress gateway; the parity test covers it.
