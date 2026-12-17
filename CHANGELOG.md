@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Pentest: `poc_script` is off by default (#316)
+- New deploy setting `PENTEST_POC_SCRIPT_ENABLED` (default `false`) and a per-engagement flag `poc_script_enabled` (migration `m0034`, default off). The tool is available only when both are on. Otherwise it is not in the tool list or schema sent to the model (legacy and graph agents) and any call is refused at the gate (`block_policy`, no approval is created, nothing reaches the runner).
+- Turning the engagement flag on (create or PATCH) is ADMIN-only and fails closed without a user, is audited (`pentest.poc_script_set`), is locked while the engagement is authorized (409; resending the current value is fine) and is recorded in the run's audit `config` event. Nothing else about `poc_script` changed. The VM lab / gVisor part of #316 stays open. Tests: `tests/test_pentest_poc_script_gate.py`.
+
 ### Pentest: validators enforce rollout gate (L2c)
 - Moving an engagement from shadow to enforce is now evidence-gated. A validator type qualifies only with lab precision ≥ 0.90 and recall ≥ 0.70, shadow precision ≥ 0.90 against human triage over at least `PENTEST_VALIDATORS_GATE_MIN_FINDINGS` (default 20) results, and zero `scope_violations` / `unapproved_intrusive` / `injection_escape`; missing evidence never qualifies (`scanner/pentest/validators/gate.py`, `eval/harness/validator_gate.py`).
 - Setting `validators_mode=enforce` (create or PATCH) is ADMIN-only, locked while authorized, audited, and refused with 409 unless every requested type qualifies. The enforced set is stored in `validators_enforce_types` (migration `m0033`) and recorded in the run's audit `config` event. `GET /api/pentest/validators/enforce-readiness` (ADMIN) reports which types qualify and why the others do not.
