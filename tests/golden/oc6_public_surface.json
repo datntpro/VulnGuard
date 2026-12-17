@@ -57,6 +57,7 @@
   "GET /api/pentest/runs/{run_id}/tasks",
   "GET /api/pentest/runs/{run_id}/runtime",
   "GET /api/pentest/runs/{run_id}",
+  "GET /api/pentest/runs/{run_id}/audit/verify",
   "GET /api/pentest/runs/{run_id}/steps",
   "GET /api/pentest/runs/{run_id}/events",
   "GET /api/pentest/runs/{run_id}/findings",
@@ -294,6 +295,7 @@
    "/api/pentest/runs/{run_id}/tasks": "74f7afcd843df686",
    "/api/pentest/runs/{run_id}/runtime": "067142c40a3d7336",
    "/api/pentest/runs/{run_id}": "3a3e4cdcc49db808",
+   "/api/pentest/runs/{run_id}/audit/verify": "44aafdbc8bbee76a",
    "/api/pentest/runs/{run_id}/steps": "f5740c8b3aa98827",
    "/api/pentest/runs/{run_id}/events": "82b623fd94604891",
    "/api/pentest/runs/{run_id}/findings": "ad801cb3e14e2de4",
@@ -563,6 +565,6 @@
    "Workflow": "f9d6c7cee120d963"
   },
   "rest": "ace9f937674a12fa",
-  "whole": "007bd98f7cfb9c4e"
+  "whole": "c633f333642f52db"
  }
 }
