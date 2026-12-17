@@ -73,7 +73,12 @@ class FakeRunner:
 
     async def exec_status(self, rid, xid):
         self._rec("exec_status", rid, xid)
-        return {"status": self.status, "returncode": self.responder(self.execs[xid]["argv"])[2], "timed_out": False}
+        out, err, rc = self.responder(self.execs[xid]["argv"])
+        import hashlib
+        return {"status": self.status, "returncode": rc, "timed_out": False, "image_digest": "sha256:" + "b" * 64,
+                "runtime": "runc", "stdout_sha256": hashlib.sha256(out.encode()).hexdigest(),
+                "stderr_sha256": hashlib.sha256(err.encode()).hexdigest(), "stdout_bytes": len(out.encode()),
+                "stderr_bytes": len(err.encode()), "started": 1.0, "ended": 2.0}
 
     async def exec_output_chunk(self, rid, xid, stream="stdout", offset=0):
         self._rec("exec_output", rid, xid)
@@ -640,3 +645,30 @@ def test_http_credentials_go_via_stdin_not_argv():
     ex = runner.execed[-1]
     assert secret not in json.dumps(ex["argv"]) and "--req-b64" not in ex["argv"]
     assert json.loads(ex["stdin"])["headers"]["Authorization"] == secret
+
+
+def test_agent_step_receipt_stored_and_gating_unchanged(monkeypatch):
+    """L7b: executed step carries the receipt (digest + hashes); blocked step has none; gating/outcomes as without it."""
+    import hashlib
+    out = "22/tcp open ssh\n"
+    monkeypatch.setattr(policy, "degraded_mode", lambda: False)
+    turns = [[{"name": "port_scan", "input": {"host": IP}}, {"name": "port_scan", "input": {"host": "10.9.9.9"}}], []]
+
+    def mk_sbx(eid, rid):
+        return eb.SandboxBackend(FakeRunner(lambda argv: (out, "", 0)), run_id=rid, engagement_id=eid,
+                                 other_active_runs=lambda e, r: 0, poll_s=0.001)
+    sb, steps, st, _ = _drive_agent(monkeypatch, mk_sbx, turns)
+    assert ("port_scan", "blocked_scope") in [(n, o) for n, o, _ in steps]
+    db = SessionLocal()
+    try:
+        rows = db.query(AgentStep).filter(AgentStep.run_id == sb.run_id).order_by(AgentStep.step_number).all()
+        ex = [s for s in rows if s.outcome == "executed"]
+        bl = [s for s in rows if s.outcome == "blocked_scope"]
+        assert len(ex) == 1 and len(ex[0].receipt) == 1
+        r = ex[0].receipt[0]
+        assert r["image_digest"] == "sha256:" + "b" * 64 and r["backend"] == "sandbox"
+        assert r["stdout_sha256"] == hashlib.sha256(out.encode()).hexdigest()
+        assert all(s.receipt is None for s in bl)
+    finally:
+        db.close()
+    assert st == RunStatus.COMPLETED
