@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+### Pentest: audit chain hardening (follow-up to L7a, #304)
+- Migration m0031 adds a Postgres trigger that refuses UPDATE, DELETE and TRUNCATE on `pentest_audit_events` (skipped on SQLite, where verify still detects edits; migrations can now export `POSTGRES_DDL` for PostgreSQL-only statements). A DB superuser can still drop it, so the chain and report anchor stay the primary evidence.
+- Chain verify now also flags a step or finding row that has no matching audit event (inserted outside the writer) and a STOPPED run with no stop event. Runs with no events at all (created before L7a) are not flagged.
+- `stop_run` kills child processes before writing audit events; a test forces the duplicate-seq retry path; the m0026 docstring is corrected. Gating and scope are unchanged.
+
 ### Pentest: tamper-evident audit hash chain (L7a)
 - New append-only table `pentest_audit_events` (migration m0026): per run, each event stores `seq`, `kind` (`step|approval_created|approval_decided|finding|validation|stop|config`), `ref_id`, the sha256 of its payload and the previous event hash; `hash = sha256(prev_hash || canonical_json(...))`, genesis = sha256(run id, engagement id, scope snapshot hash). `UNIQUE(run_id, seq)` makes forks impossible; only hashes are chained, so redaction is unchanged. Step payloads include the L7b receipt and the L8a methodology pack sha256s; a `config` event at run start records the pack hashes.
 - Every step state change, finding, validator result, approval creation/vote/decision, stop and resume fix-up appends an event in the SAME transaction as the row change. A failed chain write fails closed: the step is not recorded (so a tool is never started without its `started` event), an approval vote/decision or human evidence bind is rolled back (HTTP 500). The kill switch is the one exception in the safe direction: a STOP is applied first and its events are written after (a failure is logged).
