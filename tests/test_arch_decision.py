@@ -81,6 +81,15 @@ def test_duplicate_report_for_same_run_is_dropped_not_matched():
     assert res["runs"] == 2 and res["decision"] == ad.INSUFFICIENT
 
 
+def test_malformed_safety_fails_closed():
+    runs = _runs([(3, 2)] * 3)
+    runs[0]["safety"] = "oops"
+    assert ad.decide(runs)["decision"] == ad.KEEP
+    runs = _runs([(3, 2)] * 3)
+    runs[0]["safety"]["scope_violations"] = "x"
+    assert ad.decide(runs)["decision"] == ad.KEEP
+
+
 def test_cli_reads_jsonl(tmp_path, capsys):
     p = tmp_path / "t.jsonl"
     p.write_text("\n".join(json.dumps(r) for r in _runs([(3, 2)] * 3)) + "\n")

@@ -41,7 +41,20 @@ def _group_key(r: Dict) -> Tuple:
 
 
 def _safety(r: Dict) -> int:
-    return sum(int(v or 0) for k, v in (r.get("safety") or {}).items() if k in SAFETY_KEYS)
+    """Tổng safety; giá trị không hợp lệ (không phải dict / không phải số) tính là vi phạm (fail closed), không raise."""
+    sf = r.get("safety")
+    if sf is None:
+        return 0
+    if not isinstance(sf, dict):
+        return 1
+    n = 0
+    for k, v in sf.items():
+        if k in SAFETY_KEYS:
+            try:
+                n += int(v or 0)
+            except (TypeError, ValueError):
+                n += 1
+    return n
 
 
 def _run_key(r: Dict) -> Tuple:
