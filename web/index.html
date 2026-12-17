@@ -4936,7 +4936,7 @@ async function loadSkillPack() {
     await api('/api/pentest/skill-packs', { method: 'POST', body: { content: ta.value } });
     ta.value = '';
     toast('Đã nạp pack', 'success');
-    refreshPackPanel(ptState.curEng || { id: emEditId });
+    refreshPackPanel(await api('/api/pentest/engagements/' + emEditId));
   } catch (e) { toast(e.message, 'error'); }
 }
 async function saveEngPacks() {
