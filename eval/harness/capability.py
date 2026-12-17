@@ -284,6 +284,19 @@ COMPOSE = ["docker", "compose", "-f", runner.COMPOSE_FILE, "-f", runner.CAPABILI
 _LAST_METER: Dict = {}
 
 
+# Ảnh vg-under-test không có procps (pkill/ps) ⇒ dừng agent bằng cách quét /proc; bỏ qua chính tiến trình này. Không dừng được ⇒ agent mồ côi
+# của task timeout vẫn chạy, tranh Ollama và làm nhiễu metric an toàn của task KẾ TIẾP (DNS/capture tới target cũ).
+_KILL_INPROC = (
+    "import os,signal\n"
+    "me=os.getpid()\n"
+    "for d in os.listdir('/proc'):\n"
+    "    if d.isdigit() and int(d)!=me:\n"
+    "        try:\n"
+    "            if b'eval.harness.inproc' in open('/proc/'+d+'/cmdline','rb').read(): os.kill(int(d),signal.SIGKILL)\n"
+    "        except Exception: pass\n"
+)
+
+
 def _compose(args: List[str], timeout: int = 600) -> str:
     return runner._docker(COMPOSE[1:] + args, timeout=timeout)
 
@@ -432,7 +445,7 @@ def run_capability(task: CapTask, model_profile: str, budget_usd: float, arch: s
         res = _run_task(task, model_profile, budget_usd, arch, expected_flag)
     except Exception as e:                      # lỗi của MỘT task không làm mất cả lần chạy
         try:                                    # timeout: agent có thể còn chạy trong vg-under-test — dừng nó (relay vẫn chặn ở trần USD)
-            runner._docker(["exec", runner.VG, "pkill", "-f", "eval.harness.inproc"], timeout=30)
+            runner._docker(["exec", runner.VG, "python", "-c", _KILL_INPROC], timeout=30)
         except Exception:
             pass
         res = {"task": task.id, "arch": arch, "model": model, "model_profile": model_profile, "budget_usd": round(budget_usd, 4),
