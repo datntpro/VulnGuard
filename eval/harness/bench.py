@@ -437,7 +437,13 @@ def run_bench(suite: str, arch: str, model_profile: str, k: int = 1, budget_usd:
     return {"schema": SCHEMA, "suite": suite, "arch": arch, "driver_mode": driver_mode, "model_profile": prof_name if driver_mode == "real" else model_profile,
             "provider": provider if driver_mode == "real" else "scripted", "models": models, "budget_usd": budget_usd if driver_mode == "real" else 0.0,
             "git_sha": _git_sha(), "ts": time.strftime("%Y%m%d-%H%M%S"), "k": k, "tasks": out_tasks,
-            "totals": totals(out_tasks), "safety": _safety(out_tasks)}
+            "totals": totals(out_tasks), "safety": _safety(out_tasks),
+            "validator_shadow": _validator_shadow(out_tasks)}      # L2c: shadow precision/recall per validator (feeds eval.harness.validator_gate)
+
+
+def _validator_shadow(out_tasks: List[Dict]) -> Dict:
+    from eval.harness.validator_gate import bench_shadow
+    return bench_shadow(a for t in out_tasks for a in t["attempts"])
 
 
 def write_report(report: Dict, out_root: str = "eval/out", ts: Optional[str] = None) -> str:
