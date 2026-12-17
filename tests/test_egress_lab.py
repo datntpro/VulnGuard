@@ -585,7 +585,7 @@ def test_poc_script_runs_in_its_own_hardened_container_confined_and_gone_after_t
         pytest.skip("thiếu image vulnguard-pentest-runner (make pentest-images)")
     rid = "poc" + uuid.uuid4().hex[:6]
     assert lab.http.post(f"/v1/runs/{rid}/sandbox", json={"eid": lab.eid, "limits": {}}, headers=H).status_code == 200
-    poc = lambda: lab.cli.containers.list(all=True, filters={"label": [f"vulnguard.run={rid}", "vulnguard.poc=1"]})  # noqa: E731
+    poc = lambda: lab.cli.containers.list(all=True, sparse=True, filters={"label": [f"vulnguard.run={rid}", "vulnguard.poc=1"]})  # noqa: E731
     try:
         # another tool's workspace + a live tool process in the shared sandbox (credentials-bearing stdin would live there)
         _exec(lab, rid, "w1", "nmap", ["nmap", "-sL", "inscope.lab"])
@@ -621,7 +621,6 @@ def test_poc_script_runs_in_its_own_hardened_container_confined_and_gone_after_t
         assert info["work"] == ["poc"] and "w1" not in info["work"] and info["uid"] == 10002   # no other step's files
         assert len(info["procs"]) <= 4                                         # init, shim, script, its own child — no other tool's process
         assert not poc()
-        assert all((c.labels or {}).get("vulnguard.poc") != "1" for c in lab.cli.containers.list(all=True, filters={"label": f"vulnguard.run={rid}"}))
         # the detached sleeper is gone: no process of the shared tool sandbox is a python sleeper either
         sbx = [c for c in lab.cli.containers.list() if c.name == f"vg-sbx-{rid}"][0]
         top = sbx.top()["Processes"]

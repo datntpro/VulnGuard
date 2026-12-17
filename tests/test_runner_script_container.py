@@ -304,3 +304,73 @@ def test_script_containers_do_not_use_up_the_sandbox_quota():
     assert c.post("/v1/runs/r2/sandbox", json={"eid": "e1"}, headers=H).status_code == 200        # 1 sandbox + 1 script ≠ 2 sandboxes
     assert c.post("/v1/runs/r3/sandbox", json={"eid": "e1"}, headers=H).status_code == 429
     c.post("/v1/runs/r1/kill", headers=H)
+
+
+def test_finished_is_published_only_after_the_container_is_removed():
+    """collect output -> remove + confirm gone -> publish `finished`: a poll never sees `finished` while the container still exists."""
+    c, d, _ = _mk()
+    _wire(d)
+    gate = threading.Event()
+    orig = d.containers.create
+
+    def create(**kw):
+        x = orig(**kw)
+        real_remove = x.remove
+
+        def slow_remove(force=False):
+            gate.wait(10)
+            real_remove(force=force)
+        x.remove = slow_remove
+        return x
+    d.containers.create = create
+    _sandbox(c)
+    xid = _post(c).json()["exec_id"]
+    samples, stop = [], threading.Event()
+
+    def poll():
+        while not stop.is_set():
+            st = c.get(f"/v1/runs/r1/exec/{xid}", headers=H).json()
+            samples.append((st["status"], bool(d.created and d.created[0].removed), st.get("container_removed")))
+            time.sleep(0.005)
+    t = threading.Thread(target=poll, daemon=True)
+    t.start()
+    for _ in range(100):                              # the shim has answered; removal is blocked
+        if d.created and d.created[0].started:
+            break
+        time.sleep(0.01)
+    time.sleep(0.4)
+    assert samples and all(s[0] == "running" for s in samples)       # output is already collected, but nothing is published yet
+    gate.set()
+    st = _wait(c, "r1", xid)
+    stop.set()
+    t.join(2)
+    assert st["status"] == "finished" and st["container_removed"] is True and d.created[0].removed
+    assert not [s for s in samples if s[0] == "finished" and not (s[1] and s[2] is True)]       # never finished-before-removed
+    out = json.loads(c.get(f"/v1/runs/r1/exec/{xid}/output?stream=stdout", headers=H).content)
+    assert out["stdout"] == "hi\n"                                    # and the result is complete the moment it is published
+
+
+def test_script_cap_counts_running_execs_so_back_to_back_requests_cannot_race_past_it():
+    c, d, _ = _mk()
+    _wire(d)
+    gate = threading.Event()
+    orig = d.containers.create
+    d.containers.create = lambda **kw: (gate.wait(10), orig(**kw))[1]       # the first request has not created its container yet
+    _sandbox(c)
+    assert _post(c, step="p1").status_code == 200
+    assert _post(c, step="p2").status_code == 429                          # per-run cap (1), though no container exists yet
+    gate.set()
+    c.post("/v1/runs/r1/kill", headers=H)
+
+
+def test_concurrent_requests_exactly_one_wins_the_per_run_slot_and_global_cap_holds():
+    import concurrent.futures as cf
+    c, d, _ = _mk(PENTEST_RUNNER_MAX_SCRIPTS="2", PENTEST_RUNNER_MAX_SCRIPTS_PER_RUN="1", PENTEST_RUNNER_MAX_EXECS_PER_RUN="8")
+    _wire(d, mode="hang")
+    for rid in ("r1", "r2", "r3"):
+        _sandbox(c, rid=rid)
+    with cf.ThreadPoolExecutor(8) as ex:
+        codes = list(ex.map(lambda i: _post(c, rid=f"r{i % 3 + 1}", step=f"p{i}").status_code, range(12)))
+    assert codes.count(200) == 2 and codes.count(429) == 10                 # global cap 2, at most one per run
+    for rid in ("r1", "r2", "r3"):
+        c.post(f"/v1/runs/{rid}/kill", headers=H)
