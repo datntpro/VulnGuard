@@ -51,6 +51,9 @@ PUBLIC_API_PATHS = {
 
 # (method or "*", path prefix) chỉ ADMIN được gọi
 # P0.2: endpoint quét CHỦ ĐỘNG — khoá khi AUTH_ENABLED=false (method != GET)
+# L8c: endpoint CI tự xác thực bằng CI token (Bearer vgci_…) trong route; middleware chỉ cho qua khi header đúng dạng, route vẫn từ chối token sai.
+_CI_TOKEN_PATH = re.compile(r"^/api/pentest/(engagements/[^/]+/ci-runs|ci/runs/[^/]+(/report)?)/?$")
+
 ACTIVE_SCAN_PREFIXES = ("/api/pentest", "/api/webscans", "/api/domains")
 
 ADMIN_ONLY = [
@@ -318,6 +321,9 @@ async def auth_middleware(request: Request, call_next):
     is_app_shell = path in ("/", "/index.html", "/static/index.html", "/static/agent.html") or path in ("/docs", "/redoc")
     if not (is_api or is_app_shell or is_docs) or path in PUBLIC_API_PATHS or request.method == "OPTIONS":
         return await call_next(request)
+
+    if _CI_TOKEN_PATH.match(path) and request.headers.get("authorization", "").lower().startswith("bearer vgci_"):
+        return await call_next(request)    # L8c: user=None; route xác thực token và chỉ cho đúng 3 thao tác trên đúng 1 engagement
 
     user = resolve_user(request)
     if user is None:

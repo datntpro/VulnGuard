@@ -26,6 +26,7 @@ nó. Danh sách dưới đây để rà soát tuân thủ — **cần kiểm tra
 | Be Vietnam Pro (Be Vietnam Pro Project Authors) | Font báo cáo PDF (400/500/600/700/800 + Italic) | SIL OFL 1.1 | Đóng gói trong `scanner/pdf/templates/fonts/`; văn bản giấy phép: `OFL-BeVietnamPro.txt` |
 | JetBrains Mono v2.304 (JetBrains Mono Project Authors) | Font monospace cho code/evidence trong PDF | SIL OFL 1.1 | Văn bản giấy phép: `OFL-JetBrainsMono.txt` |
 | DejaVu Sans (Bitstream Vera / DejaVu) | Font dự phòng ký hiệu trong PDF | Bitstream Vera License (cho phép tự do phân phối) | Văn bản: `scanner/pdf/templates/fonts/LICENSE-DejaVu.txt` |
+| `github/codeql-action/upload-sarif` (pinned by commit SHA, v4.39.7) | Tải SARIF của Pentest Agent CI mode lên GitHub code scanning (`.github/actions/vulnguard-pentest`, `examples/`) | MIT | GitHub Action chạy trong workflow của khách hàng, không đóng gói; ghim theo SHA. `actions/checkout` (MIT) chỉ xuất hiện trong workflow ví dụ |
 
 ## Hành động cần làm (P0.11)
 - [ ] Luật sư/kỹ thuật xác nhận từng dòng giấy phép ở trên theo phiên bản thực tế đang dùng.

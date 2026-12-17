@@ -78,6 +78,13 @@
   "POST /api/pentest/engagements/{eng_id}/proxy/start",
   "POST /api/pentest/engagements/{eng_id}/proxy/stop",
   "POST /api/pentest/internal/traffic",
+  "PUT /api/pentest/engagements/{eng_id}/ci",
+  "POST /api/pentest/engagements/{eng_id}/ci-tokens",
+  "GET /api/pentest/engagements/{eng_id}/ci-tokens",
+  "DELETE /api/pentest/engagements/{eng_id}/ci-tokens/{token_id}",
+  "POST /api/pentest/engagements/{eng_id}/ci-runs",
+  "GET /api/pentest/ci/runs/{run_id}",
+  "GET /api/pentest/ci/runs/{run_id}/report",
   "PUT /api/pentest/engagements/{eng_id}/test-accounts",
   "GET /api/pentest/engagements/{eng_id}/test-accounts",
   "DELETE /api/pentest/engagements/{eng_id}/test-accounts",
@@ -317,6 +324,12 @@
    "/api/pentest/engagements/{eng_id}/proxy/start": "98acc6e81991ccd2",
    "/api/pentest/engagements/{eng_id}/proxy/stop": "3a98d91c494d2e3a",
    "/api/pentest/internal/traffic": "7608dc67b7fa7219",
+   "/api/pentest/engagements/{eng_id}/ci": "04a2792b991c7edf",
+   "/api/pentest/engagements/{eng_id}/ci-tokens": "3c399db344d2b276",
+   "/api/pentest/engagements/{eng_id}/ci-tokens/{token_id}": "914de2d9bc9fe134",
+   "/api/pentest/engagements/{eng_id}/ci-runs": "75c1a44cbc229893",
+   "/api/pentest/ci/runs/{run_id}": "3d59ce2764f1e16e",
+   "/api/pentest/ci/runs/{run_id}/report": "d272ccb8692ca333",
    "/api/pentest/engagements/{eng_id}/test-accounts": "0f5b5bffe6efd8c3",
    "/api/assets/export.csv": "3809bc095ccaee42",
    "/api/assets": "235fd95d64d3a5aa",
@@ -469,6 +482,9 @@
    "ChatMessage": "e50beb401e3112dc",
    "ChatResponse": "a70614486c417f33",
    "ChunkInfo": "1a45b5818574927d",
+   "CiEnable": "c5d48fa74bc09441",
+   "CiRunCreate": "87b339bf80ef6b65",
+   "CiTokenCreate": "bd37b04f6dcb6e51",
    "CompareFindingDiff": "97b1e68a10388b69",
    "CompareResult": "a3bb7ef3dadb024c",
    "ConnCreate": "fee66db921471b1d",
@@ -568,6 +584,6 @@
    "Workflow": "f9d6c7cee120d963"
   },
   "rest": "ace9f937674a12fa",
-  "whole": "78f035028a643b85"
+  "whole": "e29a0126b78b2eef"
  }
 }
