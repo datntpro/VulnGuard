@@ -51,6 +51,12 @@
   "POST /api/pentest/skill-packs",
   "DELETE /api/pentest/skill-packs/{pack_id}",
   "PUT /api/pentest/engagements/{eng_id}/skill-packs",
+  "GET /api/pentest/mcp-servers",
+  "GET /api/pentest/mcp-servers/{server_id}",
+  "POST /api/pentest/mcp-servers",
+  "DELETE /api/pentest/mcp-servers/{server_id}",
+  "PUT /api/pentest/mcp-servers/{server_id}/tools/{tool_name}/risk",
+  "PUT /api/pentest/engagements/{eng_id}/mcp-servers",
   "PUT /api/pentest/engagements/{eng_id}/linked-projects",
   "POST /api/pentest/engagements/{eng_id}/runs",
   "GET /api/pentest/engagements/{eng_id}/runs",
@@ -299,6 +305,10 @@
    "/api/pentest/skill-packs": "3cbdb817ece51fd1",
    "/api/pentest/skill-packs/{pack_id}": "26f0d9ff0d03ddb9",
    "/api/pentest/engagements/{eng_id}/skill-packs": "05172a5e9021e699",
+   "/api/pentest/mcp-servers": "72633643d247d166",
+   "/api/pentest/mcp-servers/{server_id}": "f78aefa0098895e8",
+   "/api/pentest/mcp-servers/{server_id}/tools/{tool_name}/risk": "60f6a4e4eb2fbfab",
+   "/api/pentest/engagements/{eng_id}/mcp-servers": "41e376501d96c326",
    "/api/pentest/engagements/{eng_id}/linked-projects": "471c1036219ecf27",
    "/api/pentest/engagements/{eng_id}/runs": "51951e3be5d2698a",
    "/api/pentest/engagements/{eng_id}/graph": "7d174b5caa1869c1",
@@ -522,6 +532,10 @@
    "LinkIn": "7d6d2a3d2dd2d3c8",
    "LinkedProjects": "2b67f4cc294525ce",
    "LoginIn": "b0d9b660d96dcf71",
+   "McpEnable": "8fcd7f668fa6179b",
+   "McpRiskIn": "e48451d425b712a8",
+   "McpServerIn": "7a048dd6e06cad45",
+   "McpToolIn": "ed2b346923bac070",
    "MessageCreate": "528167cf466427ed",
    "MessageOut": "e3d0b27502253b7f",
    "MessageRole": "8deeb8e18d7e56d9",
@@ -586,6 +600,6 @@
    "Workflow": "f9d6c7cee120d963"
   },
   "rest": "ace9f937674a12fa",
-  "whole": "531588348c3c081a"
+  "whole": "4f40a1f651fe1de5"
  }
 }
