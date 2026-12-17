@@ -5482,6 +5482,27 @@ function ptCode(v, label) {
     <button class="btn btn-ghost btn-sm" onclick="ptExpand('${id}',this)">Xem thêm (${s.length} ký tự)</button>`;
 }
 
+// L4b: poc_script — the approver must see the WHOLE script as plain text (no JSON escaping, no truncation) with its sha256.
+// Invisible / bidi / control characters are made visible as ⟦U+XXXX⟧ (the server also rejects them).
+const PT_INVISIBLE = /[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u00ad\u061c\u115f\u1160\u180e\u200b-\u200f\u2028-\u202f\u2060-\u206f\u2800\u3164\ufeff\uffa0\ufff9-\ufffb]/g;
+function ptScriptBlock(inp) {
+  const src = String(inp.script).replace(PT_INVISIBLE, c => '⟦U+' + c.charCodeAt(0).toString(16).toUpperCase().padStart(4, '0') + '⟧');
+  const lines = src.split('\n');
+  const gutter = lines.map((_, i) => i + 1).join('\n');
+  const rest = {};
+  Object.keys(inp).forEach(k => { if (k !== 'script') rest[k] = inp[k]; });
+  return `<label style="margin-top:10px;">Script Python (đầy đủ, ${lines.length} dòng) — sẽ chạy đúng nguyên văn trong container riêng</label>
+    <div class="text-sm text-mono" style="margin:4px 0;word-break:break-all;">sha256: <strong>${escHtml(inp.script_sha256 || '(thiếu — không duyệt)')}</strong></div>
+    <div style="display:flex;border:1px solid var(--border);border-radius:6px;overflow:auto;">
+      <pre class="text-mono" style="margin:0;padding:8px;color:var(--text3);text-align:right;user-select:none;">${escHtml(gutter)}</pre>
+      <pre class="text-mono" style="margin:0;padding:8px;white-space:pre;flex:1;" data-script-full="1">${escHtml(src)}</pre>
+    </div>${ptCode(rest, 'Tham số còn lại')}`;
+}
+function ptToolInput(toolName, inp, label) {
+  if (toolName === 'poc_script' && inp && typeof inp === 'object' && typeof inp.script === 'string') return ptScriptBlock(inp);
+  return ptCode(inp, label);
+}
+
 // ─── Engagement list ──────────────────────────────────────────
 function ptOobShow(s) {
   const el = document.getElementById('pt-oob-status'); if (!el) return;
@@ -6170,7 +6191,7 @@ function renderRunDetail() {
         ${(a.votes || []).length ? `<div class="text-sm" style="margin-bottom:8px;color:var(--text2)">${(a.votes || []).map(v => `${v.decision === 'APPROVE' ? '✓' : '✗'} ${escHtml(v.voter || '?')}`).join(' · ')}</div>` : ''}
         ${a.rationale ? `<div class="text-sm" style="margin-bottom:8px;color:var(--text2)">💭 ${escHtml(a.rationale)}</div>` : ''}
         ${renderApprovalContext(a.context)}
-        ${ptCode(a.tool_input, 'Tham số (tool_input)')}
+        ${ptToolInput(a.tool_name, a.tool_input, 'Tham số (tool_input)')}
         <div class="flex mt-8" ${canWrite() ? '' : 'hidden'}>
           <button class="btn btn-sm" style="background:var(--low);color:#05210f;border:none;" onclick="decideApproval('${jsStr(a.id)}',true)">✓ Duyệt</button>
           <button class="btn btn-danger btn-sm" onclick="decideApproval('${jsStr(a.id)}',false)">✗ Từ chối</button>
@@ -6222,7 +6243,7 @@ function renderStep(s) {
     </summary>
     <div style="margin-top:10px;">
       ${s.thought && String(s.thought).length > 180 ? `<label>Suy luận</label><div class="text-sm" style="white-space:pre-wrap;line-height:1.6;color:var(--text2);">${escHtml(s.thought)}</div>` : ''}
-      ${ptCode(s.tool_input, 'Tham số (tool_input)')}
+      ${ptToolInput(s.tool_name, s.tool_input, 'Tham số (tool_input)')}
       ${ptCode(s.output, 'Kết quả (output)')}
       <div class="text-sm" style="color:var(--text3);margin-top:6px;">${fmtDate(s.created_at)}</div>
     </div>

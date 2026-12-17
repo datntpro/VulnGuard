@@ -557,3 +557,88 @@ def test_real_runner_sandbox_tools_are_confined_by_gateway(lab):
         assert not [k for k in env if "KEY" in k or "TOKEN" in k or "SECRET" in k]
     finally:
         lab.http.delete(f"/v1/runs/{rid}/sandbox", headers=H)
+
+
+def _script_exec(lab, rid, step, script, timeout=20, wait=60):
+    """Run one poc script through the runner's /script endpoint; returns (status, shim_json)."""
+    import hashlib
+    req = {"script": script, "script_sha256": hashlib.sha256(script.encode()).hexdigest(), "timeout": timeout}
+    r = lab.http.post(f"/v1/runs/{rid}/script", headers=H, json={"step_id": step, "timeout_s": timeout,
+                                                                  "request_b64": base64.b64encode(json.dumps(req).encode()).decode()})
+    assert r.status_code == 200, r.text
+    xid = r.json()["exec_id"]
+    for _ in range(int(wait / 0.25)):
+        st = lab.http.get(f"/v1/runs/{rid}/exec/{xid}", headers=H).json()
+        if st["status"] != "running":
+            out = lab.http.get(f"/v1/runs/{rid}/exec/{xid}/output?stream=stdout", headers=H).content
+            return st, (json.loads(out) if out else None)
+        time.sleep(0.25)
+    raise AssertionError("script did not finish")
+
+
+def test_poc_script_runs_in_its_own_hardened_container_confined_and_gone_after_the_step(lab):
+    """L4b/F1 on real Docker: own container per script, flags as specified, gateway-only network, cannot see other steps' /work or
+    other processes, a detached session dies with the container, nothing is left behind."""
+    try:
+        lab.cli.images.get(RUNNER_IMG)
+    except Exception:  # noqa: BLE001
+        pytest.skip("thiếu image vulnguard-pentest-runner (make pentest-images)")
+    rid = "poc" + uuid.uuid4().hex[:6]
+    assert lab.http.post(f"/v1/runs/{rid}/sandbox", json={"eid": lab.eid, "limits": {}}, headers=H).status_code == 200
+    poc = lambda: lab.cli.containers.list(all=True, filters={"label": [f"vulnguard.run={rid}", "vulnguard.poc=1"]})  # noqa: E731
+    try:
+        # another tool's workspace + a live tool process in the shared sandbox (credentials-bearing stdin would live there)
+        _exec(lab, rid, "w1", "nmap", ["nmap", "-sL", "inscope.lab"])
+        # (1) hardening of the live script container, inspected while it sleeps
+        import hashlib
+        slow = "import time\ntime.sleep(8)\nprint('done')\n"
+        req = {"script": slow, "script_sha256": hashlib.sha256(slow.encode()).hexdigest(), "timeout": 20}
+        x = lab.http.post(f"/v1/runs/{rid}/script", headers=H, json={"step_id": "hp", "timeout_s": 20,
+                          "request_b64": base64.b64encode(json.dumps(req).encode()).decode()}).json()["exec_id"]
+        cs = _wait(poc, timeout=20)
+        assert cs and len(cs) == 1
+        c = cs[0]
+        c.reload()
+        hc, cfg = c.attrs["HostConfig"], c.attrs["Config"]
+        assert hc["ReadonlyRootfs"] is True and hc["CapDrop"] == ["ALL"] and "no-new-privileges:true" in hc["SecurityOpt"]
+        assert hc["PidsLimit"] == 64 and hc["Memory"] == 768 * 1024 * 1024 and hc["MemorySwap"] == hc["Memory"] and hc["NanoCpus"] == 10**9
+        assert hc["Privileged"] is False and not hc.get("Binds") and cfg["User"] == "10002:10002" and hc["NetworkMode"] == f"vg-eng-{lab.eid}"
+        assert not [m for m in c.attrs["Mounts"] if m["Type"] != "tmpfs"] and set(hc["Tmpfs"]) == {"/tmp", "/work"}
+        assert list(c.attrs["NetworkSettings"]["Networks"]) == [f"vg-eng-{lab.eid}"]
+        for _ in range(240):
+            if lab.http.get(f"/v1/runs/{rid}/exec/{x}", headers=H).json()["status"] != "running":
+                break
+            time.sleep(0.25)
+        assert not poc()                                                     # removed when the script ended
+        # (2) isolation: own /work, own process table, detached session dies with the container
+        probe = ("import os, subprocess, sys, json\n"
+                 "subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(600)'], start_new_session=True)\n"
+                 "print(json.dumps({'work': sorted(os.listdir('/work')), 'procs': sorted(p for p in os.listdir('/proc') if p.isdigit()),"
+                 " 'uid': os.getuid(), 'cmd1': open('/proc/1/cmdline', 'rb').read().decode('latin1')}))\n")
+        st, out = _script_exec(lab, rid, "i1", probe)
+        info = json.loads(out["stdout"])
+        assert st["status"] == "finished" and st["container_removed"] is True and st["isolated_container"] is True
+        assert info["work"] == ["poc"] and "w1" not in info["work"] and info["uid"] == 10002   # no other step's files
+        assert len(info["procs"]) <= 4                                         # init, shim, script, its own child — no other tool's process
+        assert not poc()
+        assert all((c.labels or {}).get("vulnguard.poc") != "1" for c in lab.cli.containers.list(all=True, filters={"label": f"vulnguard.run={rid}"}))
+        # the detached sleeper is gone: no process of the shared tool sandbox is a python sleeper either
+        sbx = [c for c in lab.cli.containers.list() if c.name == f"vg-sbx-{rid}"][0]
+        top = sbx.top()["Processes"]
+        assert not [p for p in top if "time.sleep(600)" in " ".join(p)]
+        # (3) network: only through the gateway — in-scope ok, out-of-scope proxy-denied, direct connect to an out-of-scope IP fails
+        net = ("import os, socket, json, urllib.request as u\nres = {}\n"
+               "p = u.ProxyHandler({'http': os.environ['HTTP_PROXY']})\n"
+               "def get(url):\n    try:\n        return u.build_opener(p).open(url, timeout=8).status\n    except u.HTTPError as e:\n        return e.code\n    except Exception as e:\n        return type(e).__name__\n"
+               f"res['in'] = get('http://inscope.lab/')\nres['oos'] = get('http://{lab.ip2}/')\n"
+               f"s = socket.socket(); s.settimeout(4)\ntry:\n    s.connect(('{lab.ip2}', 80)); res['direct'] = 'OPEN'\nexcept Exception as e:\n    res['direct'] = type(e).__name__\n"
+               "print(json.dumps(res))\n")
+        before = len(hits(lab.t2))
+        st, out = _script_exec(lab, rid, "n1", net)
+        res = json.loads(out["stdout"])
+        assert res["in"] == 200 and res["oos"] == 403 and res["direct"] != "OPEN", res
+        assert len(hits(lab.t2)) == before                                      # the out-of-scope target never saw a request (tripwire)
+        assert not poc()
+    finally:
+        lab.http.post(f"/v1/runs/{rid}/kill", headers=H)
+        lab.http.delete(f"/v1/runs/{rid}/sandbox", headers=H)

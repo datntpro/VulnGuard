@@ -142,19 +142,18 @@ def test_output_flood_is_killed(tmp_path):
     assert len(r["stdout"]) == vg_script.OUT_CAP
 
 
-@pytest.mark.skipif(not LINUX, reason="RLIMIT_AS / RLIMIT_NPROC are enforced on Linux")
+@pytest.mark.skipif(not LINUX, reason="RLIMIT_AS is enforced on Linux")
 def test_memory_bomb_is_bounded(tmp_path):
     r = _run("x = bytearray(2 * 1024 * 1024 * 1024)\nprint('allocated')", tmp_path)
     assert r["exit_code"] != 0 and "allocated" not in r["stdout"] and "MemoryError" in r["stderr"]
 
 
-@pytest.mark.skipif(not LINUX, reason="RLIMIT_NPROC is enforced on Linux")
-def test_fork_bomb_is_bounded(tmp_path):
-    s = ("import os, time\nkids = 0\nfor _ in range(300):\n    try:\n        pid = os.fork()\n    except OSError:\n        break\n"
-         "    if pid == 0:\n        time.sleep(3)\n        os._exit(0)\n    kids += 1\nprint('forked', kids)\n")
-    r = _run(s, tmp_path, timeout=10)
-    forked = int(r["stdout"].split()[1]) if r["stdout"].startswith("forked") else 0
-    assert forked < vg_script.RLIMIT_NPROC_N
+def test_invisible_bidi_control_and_surrogate_scripts_refused(tmp_path):
+    for bad in ("print(1)\u202e", "x = 1\u200b", "\ufeffprint(1)", "print(1)\r\n", "print(1)\x1b[0m", "a = '\ud800'", "print(1)\u2028"):
+        with pytest.raises(vg_script.Refused):
+            vg_script.run_script({"script": bad, "script_sha256": "0" * 64, "timeout": 5}, str(tmp_path))
+    assert list(tmp_path.iterdir()) == []
+    assert _run("print('héllo ✓')\n\tx = 1".replace("\n\tx = 1", ""), tmp_path)["stdout"] == "héllo ✓\n"
 
 
 @pytest.mark.skipif(not LINUX, reason="RLIMIT_FSIZE behaviour checked on Linux")
