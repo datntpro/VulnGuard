@@ -34,3 +34,4 @@ nó. Danh sách dưới đây để rà soát tuân thủ — **cần kiểm tra
 - [ ] Ghi rõ trong tài liệu sản phẩm công cụ nào bắt buộc, công cụ nào tùy chọn.
 
 _Bảng này là điểm khởi đầu rà soát, không phải kết luận pháp lý._
+| `github/codeql-action/upload-sarif` (pinned by commit SHA, v4.39.7) | Tải SARIF của Pentest Agent CI mode lên GitHub code scanning (`.github/actions/vulnguard-pentest`, `examples/`) | MIT | GitHub Action chạy trong workflow của khách hàng, không đóng gói; ghim theo SHA. `actions/checkout` (MIT) chỉ xuất hiện trong workflow ví dụ |
