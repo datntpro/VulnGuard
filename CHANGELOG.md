@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+### Pentest: per-command receipts (L7b)
+- Each executed tool command now records a receipt on its step (`pentest_steps.receipt`, migration m0027; also returned by `GET /api/pentest/runs/{id}/steps`): runner image digest, runtime, sha256 of argv, stdout and stderr (of the raw output before redaction), byte sizes, exit code and timings. Only hashes are stored. The runner computes the output hashes inside the sandbox and returns them with the exec status; the local backend hashes the process output (no image digest).
+- Read-only addition: gating, scope checks, execution and tool results are unchanged, and a receipt failure never affects a run. The Markdown report gets a "Command receipts" appendix.
+- Tests: runner hashes match file contents, backend and step receipts carry the digest and hashes, blocked steps have none, results identical with and without a collector.
+
 ### OOB collector follow-ups (#214)
 - New `POST /api/pentest/oob/status/refresh` (ADMIN): re-runs the collector self-check on demand (bypassing the short self-check cache; `not_configured` when no collector is set; audited as `pentest.oob_recheck`) and returns only the code and time, like `GET /api/pentest/oob/status`. One run at a time; a second request within 30 s answers 429 with `Retry-After`. The Pentest page shows the status with a "Kiểm tra lại" button (ADMIN only).
 - `oob.scrub` now also masks a truncated write tag (plain or percent-encoded), the same rule as the egress gateway; the parity test covers it.

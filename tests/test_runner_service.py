@@ -52,6 +52,13 @@ class FakeContainer:
         if cmd[0] == "tail":
             data = self.files.get(cmd[3])
             return (1, b"") if data is None else (0, data[-int(cmd[2]):])
+        if cmd[0] == "sha256sum":   # L7b
+            import hashlib
+            data = self.files.get(cmd[1])
+            return (1, b"") if data is None else (0, hashlib.sha256(data).hexdigest().encode() + b"  " + cmd[1].encode() + b"\n")
+        if cmd[0] == "wc":
+            data = self.files.get(cmd[2])
+            return (1, b"") if data is None else (0, f"{len(data)} {cmd[2]}\n".encode())
         return (0, b"")  # sh -c kill
 
     def kill(self):
@@ -558,3 +565,30 @@ def test_sandbox_container_runs_with_init_to_reap_zombies():
     c, d, _ = _mk()
     _sandbox(c)
     assert d.containers_[0].kw["init"] is True
+
+
+# ── L7b: per-command receipts ──
+def test_exec_status_carries_receipt_fields():
+    import hashlib
+    digest = "a" * 64
+    c, d, _ = _mk(image=f"vg-runner@sha256:{digest}")
+    _sandbox(c)
+    xid = c.post("/v1/runs/r1/exec", headers=H, json={"step_id": "s1", "tool": "nmap", "argv": ["nmap", "-sV", "10.0.0.5"],
+                                                       "timeout_s": 30}).json()["exec_id"]
+    st = _wait(c, "r1", xid)
+    assert st["image_digest"] == f"sha256:{digest}" and st["runtime"] == "runc"
+    assert st["stdout_sha256"] == hashlib.sha256(b"hello-out").hexdigest() and st["stdout_bytes"] == 9
+    assert st["stderr_sha256"] == hashlib.sha256(b"").hexdigest() and st["stderr_bytes"] == 0
+    assert st["ended"] >= st["started"]
+
+
+def test_receipt_hash_failure_does_not_break_exec():
+    c, d, _ = _mk()
+    _sandbox(c)
+    cont = d.containers_[0]
+    orig = cont.exec_run
+    cont.exec_run = lambda cmd, **kw: (_ for _ in ()).throw(RuntimeError("boom")) if cmd[0] == "sha256sum" else orig(cmd, **kw)
+    xid = c.post("/v1/runs/r1/exec", headers=H, json={"step_id": "s1", "tool": "nmap", "argv": ["nmap", "10.0.0.5"],
+                                                       "timeout_s": 30}).json()["exec_id"]
+    st = _wait(c, "r1", xid)
+    assert st["status"] == "finished" and st["returncode"] == 0 and st["stdout_sha256"] is None
