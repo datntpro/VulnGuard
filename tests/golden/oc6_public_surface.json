@@ -51,6 +51,7 @@
   "POST /api/pentest/skill-packs",
   "DELETE /api/pentest/skill-packs/{pack_id}",
   "PUT /api/pentest/engagements/{eng_id}/skill-packs",
+  "PUT /api/pentest/engagements/{eng_id}/linked-projects",
   "POST /api/pentest/engagements/{eng_id}/runs",
   "GET /api/pentest/engagements/{eng_id}/runs",
   "GET /api/pentest/engagements/{eng_id}/graph",
@@ -290,6 +291,7 @@
    "/api/pentest/skill-packs": "3cbdb817ece51fd1",
    "/api/pentest/skill-packs/{pack_id}": "26f0d9ff0d03ddb9",
    "/api/pentest/engagements/{eng_id}/skill-packs": "05172a5e9021e699",
+   "/api/pentest/engagements/{eng_id}/linked-projects": "471c1036219ecf27",
    "/api/pentest/engagements/{eng_id}/runs": "51951e3be5d2698a",
    "/api/pentest/engagements/{eng_id}/graph": "7d174b5caa1869c1",
    "/api/pentest/runs/{run_id}/tasks": "74f7afcd843df686",
@@ -500,6 +502,7 @@
    "HTTPValidationError": "8066e2a0c5a412d6",
    "HealthCheck": "c6b67fedd58f3153",
    "LinkIn": "7d6d2a3d2dd2d3c8",
+   "LinkedProjects": "2b67f4cc294525ce",
    "LoginIn": "b0d9b660d96dcf71",
    "MessageCreate": "528167cf466427ed",
    "MessageOut": "e3d0b27502253b7f",
@@ -565,6 +568,6 @@
    "Workflow": "f9d6c7cee120d963"
   },
   "rest": "ace9f937674a12fa",
-  "whole": "c633f333642f52db"
+  "whole": "66d61fc586afbb61"
  }
 }
