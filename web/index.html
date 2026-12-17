@@ -6128,7 +6128,8 @@ function renderRunDetail() {
     ${pending.length ? `<div class="card" style="border-color:color-mix(in srgb,var(--high) 50%,var(--border));">
       <label style="margin:0 0 10px;color:var(--high);">✋ Hành động chờ duyệt (${pending.length}) — lan can an toàn</label>
       ${pending.map(a => `<div class="pt-approval">
-        <div class="pt-chips" style="margin-bottom:8px;"><strong class="text-mono">${escHtml(a.tool_name)}</strong>${ptRiskBadge(a.risk_tier)}<span class="tag">bước #${escHtml(a.step_number)}</span></div>
+        <div class="pt-chips" style="margin-bottom:8px;"><strong class="text-mono">${escHtml(a.tool_name)}</strong>${ptRiskBadge(a.risk_tier)}<span class="tag">bước #${escHtml(a.step_number)}</span>${(a.required_approvals || 1) > 1 ? `<span class="tag">${escHtml(a.approvals_count || 0)}/${escHtml(a.required_approvals)} lượt duyệt</span>` : ''}</div>
+        ${(a.votes || []).length ? `<div class="text-sm" style="margin-bottom:8px;color:var(--text2)">${(a.votes || []).map(v => `${v.decision === 'APPROVE' ? '✓' : '✗'} ${escHtml(v.voter || '?')}`).join(' · ')}</div>` : ''}
         ${a.rationale ? `<div class="text-sm" style="margin-bottom:8px;color:var(--text2)">💭 ${escHtml(a.rationale)}</div>` : ''}
         ${renderApprovalContext(a.context)}
         ${ptCode(a.tool_input, 'Tham số (tool_input)')}
