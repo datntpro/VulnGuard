@@ -96,7 +96,7 @@ def test_step_id_traversal_refused(fake_tools, step):
 
 def test_missing_binary_refused(fake_tools):
     with pytest.raises(vg_exec.ExecRefused, match="not found"):
-        vg_exec.run_step(["katana", "x"], step="s3", work_root=str(fake_tools))
+        vg_exec.run_step(["katana", "-u", "http://x"], step="s3", work_root=str(fake_tools))
 
 
 def test_env_is_scrubbed(monkeypatch, tmp_path):
